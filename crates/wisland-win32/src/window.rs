@@ -26,7 +26,7 @@ use windows::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
                 GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
-                SetThreadDpiAwarenessContext,
+                SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
             },
             Input::KeyboardAndMouse::{
                 ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -47,6 +47,15 @@ use crate::{
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn AttachConsole(dw_process_id: u32) -> i32;
+}
+
+/// Enables process-wide Per-Monitor DPI Awareness v2 so Win32 window bounds,
+/// `SetWindowRgn`, hit-testing, GDI screen capture, and Direct2D/DirectComposition
+/// all share one consistent physical-pixel coordinate space.
+pub fn enable_per_monitor_dpi() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
 }
 
 /// Attaches to the parent console when launched from a terminal in `windows_subsystem = "windows"` builds.
@@ -296,15 +305,16 @@ impl IslandWindow {
     }
 
     /// Restricts the OS-level clickable/hit-testable window region to the given logical rect
-    /// (plus a small margin) so transparent areas outside the island NEVER block mouse clicks
-    /// on other applications (Explorer, browsers, desktop, etc.).
+    /// (plus margin for drop shadow and anchored edge fillets) so transparent areas outside
+    /// the island NEVER block mouse clicks on other applications.
     pub fn set_input_region(&self, rect: RectF) {
         let scale = self.state.scale.get().max(0.5);
-        let pad = 14.0;
-        let left = ((rect.x - pad).max(0.0) * scale).floor() as i32;
-        let top = ((rect.y - pad).max(0.0) * scale).floor() as i32;
-        let right = ((rect.x + rect.w + pad) * scale).ceil() as i32;
-        let bottom = ((rect.y + rect.h + pad) * scale).ceil() as i32;
+        let (pw, ph) = self.physical_size();
+        let pad = 20.0;
+        let left = ((rect.x - pad) * scale).floor().clamp(0.0, pw as f32) as i32;
+        let top = ((rect.y - pad) * scale).floor().clamp(0.0, ph as f32) as i32;
+        let right = ((rect.x + rect.w + pad) * scale).ceil().clamp(0.0, pw as f32) as i32;
+        let bottom = ((rect.y + rect.h + pad) * scale).ceil().clamp(0.0, ph as f32) as i32;
         unsafe {
             let rgn = CreateRectRgn(left, top, right.max(left + 1), bottom.max(top + 1));
             if !rgn.is_invalid() {

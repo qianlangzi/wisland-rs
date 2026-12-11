@@ -48,7 +48,7 @@ use wisland_win32::{
     AudioEndpoint, ClashEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager,
     IslandInstance, IslandWindow, MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem,
     WinEvent, WpnDbPoller, attach_parent_console, capture_screen_region, clipboard_sequence,
-    discover_clash_endpoint,
+    discover_clash_endpoint, enable_per_monitor_dpi,
     expand_env_vars, launch_app, parse_clash_mode_json, process_working_set_mb, prompt_text,
     query_foreground_state, query_radios, read_clipboard_files, read_clipboard_image,
     read_clipboard_text, send_ctrl_v, view_text, write_clipboard_text,
@@ -84,6 +84,7 @@ enum AsyncMsg {
 
 fn main() {
     let t_start = Instant::now();
+    enable_per_monitor_dpi();
     let benchmark_mode = std::env::args().any(|a| a == "--benchmark");
     if benchmark_mode {
         attach_parent_console();
@@ -1099,37 +1100,51 @@ fn main() {
                 } => {
                     if dragging {
                         window.release_mouse_capture();
-                        let prev_edge = geom.edge;
                         geom.end_drag();
-                        if geom.edge != prev_edge {
-                            let (work_now, dpi_now) = IslandWindow::monitor_work_rect(
-                                isl_cfg.screen as usize,
-                                config.get_str("island.screen_name").unwrap_or_default(),
-                            );
-                            let (nx, ny) =
-                                compute_window_origin(work_now, win_w, win_h, geom.edge, 0.5);
-                            window.set_position(
-                                (nx * dpi_now).round() as i32,
-                                (ny * dpi_now).round() as i32,
-                            );
-                            let edge_str = match geom.edge {
-                                Edge::Top => "top",
-                                Edge::Bottom => "bottom",
-                                Edge::Left => "left",
-                                Edge::Right => "right",
-                            };
-                            config.set("island.edge", serde_json::json!(edge_str));
-                            let _ = config.save(&config_path);
-                            // Re-capture backdrop at the new screen edge immediately.
-                            let (pw, ph) = window.physical_size();
-                            let (px, py) = window.screen_origin();
-                            if let Some(bd) =
-                                capture_screen_region(px, py, pw as i32, ph as i32, 8)
-                            {
-                                last_sig = bd.signature;
-                                renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
-                                has_initial_backdrop = true;
-                            }
+                        let (work_now, dpi_now) = IslandWindow::monitor_work_rect(
+                            isl_cfg.screen as usize,
+                            config.get_str("island.screen_name").unwrap_or_default(),
+                        );
+                        let (ox, oy) = window.screen_origin();
+                        let screen_cx = ox as f32 / dpi_now + geom.cx.x;
+                        let screen_cy = oy as f32 / dpi_now + geom.cy.x;
+                        let new_pos = if geom.edge.is_horizontal() {
+                            ((screen_cx - work_now.x - win_w * 0.5)
+                                / (work_now.w - win_w).max(1.0))
+                            .clamp(0.0, 1.0)
+                        } else {
+                            ((screen_cy - work_now.y - win_h * 0.5)
+                                / (work_now.h - win_h).max(1.0))
+                            .clamp(0.0, 1.0)
+                        };
+                        let (nx, ny) =
+                            compute_window_origin(work_now, win_w, win_h, geom.edge, new_pos);
+                        window.set_position(
+                            (nx * dpi_now).round() as i32,
+                            (ny * dpi_now).round() as i32,
+                        );
+                        // Re-center the island cleanly on its anchored edge inside the moved window.
+                        if geom.edge.is_horizontal() {
+                            geom.cx.snap(win_w * 0.5);
+                        } else {
+                            geom.cy.snap(win_h * 0.5);
+                        }
+                        geom.snap_to(geom.edge);
+                        let edge_str = match geom.edge {
+                            Edge::Top => "top",
+                            Edge::Bottom => "bottom",
+                            Edge::Left => "left",
+                            Edge::Right => "right",
+                        };
+                        config.set("island.edge", serde_json::json!(edge_str));
+                        config.set("island.pos", serde_json::json!(new_pos));
+                        let _ = config.save(&config_path);
+                        let (pw, ph) = window.physical_size();
+                        let (px, py) = window.screen_origin();
+                        if let Some(bd) = capture_screen_region(px, py, pw as i32, ph as i32, 8) {
+                            last_sig = bd.signature;
+                            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+                            has_initial_backdrop = true;
                         }
                         let bb = body_bounds(&geom);
                         window.set_input_region(bb);
@@ -1676,6 +1691,7 @@ fn main() {
 
             let bb = body_bounds(&geom);
             if !dragging
+                && geom.mode == IslandMode::Anchored
                 && ((bb.x - last_input_rgn.x).abs() > 1.0
                     || (bb.y - last_input_rgn.y).abs() > 1.0
                     || (bb.w - last_input_rgn.w).abs() > 1.0

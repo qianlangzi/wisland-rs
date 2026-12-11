@@ -34,7 +34,7 @@ pub use text_dialog::{prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
     HitTestFn, IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,
-    process_working_set_mb,
+    enable_per_monitor_dpi, process_working_set_mb,
 };
 
 fn on_winrt<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
