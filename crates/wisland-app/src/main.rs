@@ -9,21 +9,26 @@ use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF, RectF};
 use wisland_core::state::{BREATH_BAND, IslandGeometry, IslandMode, WIN_H, WIN_W};
 use wisland_core::theme::{Glyphs, ThemeMode, ThemeState, kind_color, kind_light_color};
+use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
-    ActivityBanner, CompactRenderState, CompactViewMode, GlassFrame, GpuPreference,
-    LiquidGlassRenderer,
+    ActivityBanner, CardTone, ClipboardCardView, CompactRenderState, CompactViewMode,
+    ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LiquidGlassRenderer,
+    PageKey, layout_expanded_hit_zones,
 };
 use wisland_win32::tray::{
     CMD_EXIT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY,
     CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
 };
 use wisland_win32::{
-    AudioEndpoint, DirectCompositionHost, HotkeyManager, IslandWindow, MediaController,
-    MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller, capture_screen_region,
-    process_working_set_mb, query_foreground_state,
+    AudioEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager, IslandWindow,
+    MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller,
+    capture_screen_region, process_working_set_mb, query_foreground_state, read_clipboard_text,
+    send_ctrl_v, write_clipboard_text,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
+const HOTKEY_CLIPBOARD_ID: i32 = 2;
+const HOTKEY_TRANSLATE_ID: i32 = 3;
 const EXPANDED_CONTENT_H: f32 = 340.0;
 const DRAG_SLOP: f32 = 8.0;
 
@@ -87,6 +92,14 @@ fn main() {
         time_text: Local::now().format("%H:%M").to_string(),
         ..Default::default()
     };
+    let mut expanded = ExpandedRenderState::default();
+    if let Some(lang) = config.get_str("translate.target_language") {
+        expanded.translate.target_lang = lang.to_owned();
+    }
+    if let Some(model) = config.get_str("translate.model") {
+        expanded.translate.platform_label = model.to_owned();
+    }
+
     let (init_w, init_h) = compact.size_hint();
     let bounds = RectF {
         x: 0.0,
@@ -107,8 +120,14 @@ fn main() {
     }
 
     let mut hotkeys = HotkeyManager::default();
-    if let Some(toggle_spec) = config.get_str("hotkeys.toggle") {
-        let _ = hotkeys.register(window.hwnd(), HOTKEY_TOGGLE_ID, toggle_spec);
+    if let Some(spec) = config.get_str("hotkeys.toggle") {
+        let _ = hotkeys.register(window.hwnd(), HOTKEY_TOGGLE_ID, spec);
+    }
+    if let Some(spec) = config.get_str("hotkeys.clipboard") {
+        let _ = hotkeys.register(window.hwnd(), HOTKEY_CLIPBOARD_ID, spec);
+    }
+    if let Some(spec) = config.get_str("hotkeys.translate") {
+        let _ = hotkeys.register(window.hwnd(), HOTKEY_TRANSLATE_ID, spec);
     }
     let _tray = if !benchmark_mode {
         TrayIcon::new(&window, "Wisland (Rust)", default_tray_items()).ok()
@@ -118,7 +137,6 @@ fn main() {
 
     window.show();
 
-    // Render first frame immediately and measure cold start.
     let paths = geom.build_paths();
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
@@ -133,6 +151,8 @@ fn main() {
         use_backdrop: isl_cfg.exclude_from_capture,
         compact: Some(&compact),
         compact_alpha: 1.0,
+        expanded: None,
+        expanded_alpha: 0.0,
     };
     renderer
         .render_frame(&first_frame)
@@ -144,7 +164,7 @@ fn main() {
         cold_start_ms = format!("{cold_start_ms:.1}"),
         rss_mb = format!("{rss_mb:.1}"),
         gpu = %renderer.adapter_name(),
-        "Wisland M2 ready"
+        "Wisland M3 ready"
     );
 
     if benchmark_mode {
@@ -156,12 +176,26 @@ fn main() {
         return;
     }
 
-    // Lazily initialize Windows OS services AFTER first frame is on screen.
+    // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
     let audio = AudioEndpoint::default();
     let media = MediaController::default();
     let media_priority = extract_string_list(&config, "media.priority");
     let mut notify_poller = WpnDbPoller::new(extract_toast_apps(&config));
-    let _ = notify_poller.poll(); // Seed baseline so old toasts don't replay on startup.
+    let _ = notify_poller.poll();
+
+    let clip_path = PathBuf::from("data/clipboard.json");
+    let clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
+    let mut clip_store = ClipboardStore::load(&clip_path);
+    sync_clipboard_views(&clip_store, &mut expanded);
+
+    let knowledge_db = PathBuf::from("data/knowledge/knowledge.db");
+    let knowledge_store = knowledge_db
+        .parent()
+        .map(std::fs::create_dir_all)
+        .and_then(|_| KnowledgeStore::open(&knowledge_db).ok());
+    if let Some(store) = &knowledge_store {
+        sync_knowledge_views(store, &mut expanded);
+    }
 
     let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
     let hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
@@ -175,6 +209,7 @@ fn main() {
     let mut last_service_poll = Instant::now();
     let mut last_cycle = Instant::now();
     let mut last_sig: u64 = 0;
+    let mut last_clip_seen = String::new();
     let mut last_vol_key: Option<(u32, bool)> = None;
     let mut activity_until: Option<Instant> = None;
     let mut volume_until: Option<Instant> = None;
@@ -191,7 +226,6 @@ fn main() {
         last_tick = now;
         compact.anim_time_s = t_start.elapsed().as_secs_f32();
 
-        // Pet periodic blink + gentle gaze
         let phase = compact.anim_time_s % 4.2;
         compact.pet_blink = if phase > 4.02 {
             ((phase - 4.02) / 0.09).min(1.0)
@@ -209,10 +243,26 @@ fn main() {
         for ev in window.pump_events() {
             match ev {
                 WinEvent::Quit => running = false,
-                WinEvent::Hotkey { id } if id == HOTKEY_TOGGLE_ID => {
-                    geom.set_expanded(!geom.expanded, EXPANDED_CONTENT_H * scale);
-                    dirty = true;
-                }
+                WinEvent::Hotkey { id } => match id {
+                    HOTKEY_TOGGLE_ID => {
+                        geom.set_expanded(!geom.expanded, EXPANDED_CONTENT_H * scale);
+                        dirty = true;
+                    }
+                    HOTKEY_CLIPBOARD_ID => {
+                        expanded.active_tab = PageKey::Clipboard;
+                        geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
+                        dirty = true;
+                    }
+                    HOTKEY_TRANSLATE_ID => {
+                        expanded.active_tab = PageKey::Translate;
+                        if let Some(txt) = read_clipboard_text() {
+                            expanded.translate.source_text = txt;
+                        }
+                        geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
+                        dirty = true;
+                    }
+                    _ => {}
+                },
                 WinEvent::TrayCommand { id } => match id {
                     CMD_EXIT => running = false,
                     CMD_THEME_AUTO => {
@@ -273,8 +323,14 @@ fn main() {
                             ));
                             dirty = true;
                         }
-                    } else if !geom.expanded
-                        && isl_cfg.expand_mode == "hover"
+                    } else if geom.expanded {
+                        let zones = layout_expanded_hit_zones(body_bounds(&geom), &expanded);
+                        let hover = zones.hit_tab(logical);
+                        if hover != expanded.hover_tab {
+                            expanded.hover_tab = hover;
+                            dirty = true;
+                        }
+                    } else if isl_cfg.expand_mode == "hover"
                         && geom.mode == IslandMode::Anchored
                         && geom.hit_test(logical)
                     {
@@ -284,14 +340,44 @@ fn main() {
                 }
                 WinEvent::MouseUp {
                     button: MouseButton::Left,
+                    logical,
                     ..
                 } => {
                     if dragging {
                         geom.end_drag();
                         dirty = true;
                     } else if press_origin.is_some() {
-                        geom.set_expanded(!geom.expanded, EXPANDED_CONTENT_H * scale);
-                        dirty = true;
+                        if geom.expanded {
+                            let zones = layout_expanded_hit_zones(body_bounds(&geom), &expanded);
+                            if let Some(tab) = zones.hit_tab(logical) {
+                                expanded.active_tab = tab;
+                                if tab == PageKey::Knowledge {
+                                    if let Some(store) = &knowledge_store {
+                                        sync_knowledge_views(store, &mut expanded);
+                                    }
+                                }
+                                dirty = true;
+                            } else if let Some(clip_id) = zones.hit_clipboard_card(logical) {
+                                if let Some(item) =
+                                    clip_store.items().iter().find(|c| c.id == clip_id)
+                                {
+                                    let text = item.text.clone();
+                                    geom.set_expanded(false, EXPANDED_CONTENT_H * scale);
+                                    if write_clipboard_text(&text) {
+                                        send_ctrl_v();
+                                    }
+                                    dirty = true;
+                                }
+                            } else if zones.hit_translate_clipboard(logical) {
+                                if let Some(txt) = read_clipboard_text() {
+                                    expanded.translate.source_text = txt;
+                                    dirty = true;
+                                }
+                            }
+                        } else {
+                            geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
+                            dirty = true;
+                        }
                     }
                     press_origin = None;
                     dragging = false;
@@ -299,6 +385,7 @@ fn main() {
                 WinEvent::MouseLeave => {
                     if geom.expanded && !dragging && isl_cfg.expand_mode == "hover" {
                         geom.set_expanded(false, EXPANDED_CONTENT_H * scale);
+                        expanded.hover_tab = None;
                         dirty = true;
                     }
                 }
@@ -334,9 +421,9 @@ fn main() {
                 }
             }
 
-            // WASAPI volume change -> temporary Volume capsule
             if let Some(vol) = audio.volume_status() {
-                let key = ((vol.volume * 100.0).round() as u32, vol.muted);
+                expanded.volume_pct = (vol.volume * 100.0).round() as u32;
+                let key = (expanded.volume_pct, vol.muted);
                 if last_vol_key.is_some_and(|prev| prev != key) {
                     compact.volume = vol.volume;
                     compact.muted = vol.muted;
@@ -346,16 +433,34 @@ fn main() {
                 last_vol_key = Some(key);
             }
 
-            // WinRT media state
             if let Some(m) = media.poll_state(&media_priority) {
                 if m.title != compact.media_title
                     || m.artist != compact.media_artist
                     || m.playing != compact.media_playing
                 {
+                    expanded.media_summary = if m.title.is_empty() {
+                        "暂无正在播放的媒体".into()
+                    } else if m.artist.is_empty() {
+                        m.title.clone()
+                    } else {
+                        format!("{} · {}", m.title, m.artist)
+                    };
                     compact.media_title = m.title;
                     compact.media_artist = m.artist;
                     compact.media_playing = m.playing;
                     dirty = true;
+                }
+            }
+
+            // Clipboard monitor
+            if let Some(txt) = read_clipboard_text() {
+                if !txt.trim().is_empty() && txt != last_clip_seen {
+                    last_clip_seen = txt.clone();
+                    if clip_store.push_text(&txt, clip_max) {
+                        let _ = clip_store.save(&clip_path);
+                        sync_clipboard_views(&clip_store, &mut expanded);
+                        dirty = true;
+                    }
                 }
             }
 
@@ -379,6 +484,7 @@ fn main() {
                 if !compact.badges.contains(&note.kind) {
                     compact.badges.push(note.kind.clone());
                 }
+                expanded.msg_badge_count = compact.badges.len();
                 breath_color = kind_light_color(&note.kind);
                 geom.breath_alpha.to(1.0, Some(120.0), Some(0.9));
                 compact.pet_surprise = 1.0;
@@ -387,7 +493,6 @@ fn main() {
             }
         }
 
-        // Auto-cycle between Clock and Pet when idle.
         if auto_cycle_s > 0
             && !geom.expanded
             && !passthrough
@@ -404,7 +509,6 @@ fn main() {
             }
         }
 
-        // Resolve active compact mode by priority: Volume > Activity > Playing Media > Base View.
         let resolved_mode = if volume_until.is_some_and(|t| now < t) {
             CompactViewMode::Volume
         } else if activity_until.is_some_and(|t| now < t) {
@@ -427,17 +531,15 @@ fn main() {
             dirty = true;
         }
 
-        // Live WASAPI peak meter while media is playing.
         if compact.mode == CompactViewMode::Media && compact.media_playing {
             let p = audio.peak();
             compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
             dirty = true;
         }
-        if compact.mode == CompactViewMode::Pet {
+        if compact.mode == CompactViewMode::Pet && !geom.expanded {
             dirty = true;
         }
 
-        // Periodic backdrop sampling (only when exclude_from_capture is enabled).
         if isl_cfg.exclude_from_capture && now.duration_since(last_capture) >= blur_interval {
             last_capture = now;
             let (pw, ph) = window.physical_size();
@@ -475,6 +577,8 @@ fn main() {
                 use_backdrop: isl_cfg.exclude_from_capture,
                 compact: if geom.expanded { None } else { Some(&compact) },
                 compact_alpha: if geom.expanded { 0.0 } else { 1.0 },
+                expanded: if geom.expanded { Some(&expanded) } else { None },
+                expanded_alpha: if geom.expanded { 1.0 } else { 0.0 },
             };
             if let Err(err) = renderer.render_frame(&frame) {
                 warn!(%err, "render_frame error");
@@ -487,6 +591,54 @@ fn main() {
     }
 
     hotkeys.unregister_all(window.hwnd());
+}
+
+fn sync_clipboard_views(store: &ClipboardStore, expanded: &mut ExpandedRenderState) {
+    expanded.clipboard_cards = store
+        .items()
+        .iter()
+        .take(6)
+        .map(|item| ClipboardCardView {
+            id: item.id.clone(),
+            preview: item.text.chars().take(48).collect(),
+            is_image: item.kind == "image",
+            pinned: item.pinned,
+            time_label: if item.pinned { "已置顶".into() } else { "点击粘贴".into() },
+        })
+        .collect();
+}
+
+fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderState) {
+    let Ok(tasks) = store.list_active(None, None) else {
+        return;
+    };
+    expanded.knowledge_cards = tasks
+        .into_iter()
+        .take(6)
+        .map(|t| {
+            let state = t.state;
+            let tone = match state {
+                TaskState::Done => CardTone::Success,
+                TaskState::Remote | TaskState::Received => CardTone::Accent,
+                TaskState::Failed | TaskState::Conflict => CardTone::Danger,
+                _ => CardTone::Neutral,
+            };
+            let preview_src = t
+                .edited_body
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&t.body);
+            KnowledgeCardView {
+                id: t.id,
+                title: if t.name.is_empty() { "未命名材料".into() } else { t.name },
+                preview: preview_src.chars().take(44).collect(),
+                kind_label: t.kind,
+                state_label: state.label().into(),
+                state_tone: tone,
+                tags: t.user_tags,
+            }
+        })
+        .collect();
 }
 
 fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {

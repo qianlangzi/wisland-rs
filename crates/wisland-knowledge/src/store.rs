@@ -1,0 +1,530 @@
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::Digest;
+use uuid::Uuid;
+
+use crate::{
+    KnowledgeError, TaskState, classify_filename,
+    files::{StagedFile, fold, safe_name, source_hasher},
+    wire_json,
+};
+
+const BASE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY, digest TEXT UNIQUE, kind TEXT, name TEXT, path TEXT,
+    created REAL, state TEXT DEFAULT 'queued', error TEXT DEFAULT '',
+    remote TEXT DEFAULT '', result TEXT DEFAULT '', note_path TEXT DEFAULT '',
+    note_hash TEXT DEFAULT '', attempts INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
+    ack INTEGER DEFAULT 0, unlimited INTEGER DEFAULT 0, body TEXT DEFAULT '')";
+
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("body", "TEXT DEFAULT ''"),
+    ("disposition", "TEXT DEFAULT 'active'"),
+    ("removed_at", "REAL DEFAULT 0"),
+    ("cancel_pending", "INTEGER DEFAULT 0"),
+    ("sent", "INTEGER DEFAULT 0"),
+    ("stage", "TEXT DEFAULT ''"),
+    ("progress", "INTEGER DEFAULT -1"),
+    ("user_tags", "TEXT DEFAULT '[]'"),
+    ("instructions", "TEXT DEFAULT ''"),
+    ("metadata_version", "INTEGER DEFAULT 0"),
+    ("sent_version", "INTEGER DEFAULT -1"),
+    ("editing", "INTEGER DEFAULT 0"),
+    ("reprocess_pending", "INTEGER DEFAULT 0"),
+    ("edited_body", "TEXT DEFAULT NULL"),
+    ("edited_path", "TEXT DEFAULT ''"),
+    ("manual_note", "INTEGER DEFAULT 0"),
+    ("draft", "TEXT DEFAULT ''"),
+    ("processing_mode", "TEXT DEFAULT 'index'"),
+    ("search_text", "TEXT DEFAULT NULL"),
+    ("search_tags", "TEXT DEFAULT '[]'"),
+    ("interview_mode", "INTEGER DEFAULT 0"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnowledgeTask {
+    pub id: String,
+    pub digest: String,
+    pub kind: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub created: f64,
+    pub state: TaskState,
+    pub error: String,
+    pub remote: String,
+    pub result: String,
+    pub note_path: String,
+    pub note_hash: String,
+    pub attempts: i64,
+    pub retry_at: f64,
+    pub ack: bool,
+    pub unlimited: bool,
+    pub body: String,
+    pub disposition: String,
+    pub removed_at: f64,
+    pub cancel_pending: bool,
+    pub sent: bool,
+    pub stage: String,
+    pub progress: i64,
+    pub user_tags: Vec<String>,
+    pub instructions: String,
+    pub metadata_version: i64,
+    pub edited_body: Option<String>,
+    pub sent_version: i64,
+    pub manual_note: bool,
+    pub processing_mode: String,
+    pub interview_mode: bool,
+}
+
+impl KnowledgeTask {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        fn conversion(
+            row: &Row<'_>,
+            field: &str,
+            error: impl std::error::Error + Send + Sync + 'static,
+        ) -> rusqlite::Error {
+            rusqlite::Error::FromSqlConversionFailure(
+                row.as_ref().column_index(field).unwrap_or_default(),
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        }
+        Ok(Self {
+            id: row.get("id")?,
+            digest: row.get("digest")?,
+            kind: row.get("kind")?,
+            name: row.get("name")?,
+            path: PathBuf::from(row.get::<_, String>("path")?),
+            created: row.get("created")?,
+            state: row
+                .get::<_, String>("state")?
+                .parse()
+                .map_err(|error| conversion(row, "state", error))?,
+            error: row.get("error")?,
+            remote: row.get("remote")?,
+            result: row.get("result")?,
+            note_path: row.get("note_path")?,
+            note_hash: row.get("note_hash")?,
+            attempts: row.get("attempts")?,
+            retry_at: row.get("retry_at")?,
+            ack: row.get("ack")?,
+            unlimited: row.get("unlimited")?,
+            body: row.get("body")?,
+            disposition: row.get("disposition")?,
+            removed_at: row.get("removed_at")?,
+            cancel_pending: row.get("cancel_pending")?,
+            sent: row.get("sent")?,
+            stage: row.get("stage")?,
+            progress: row.get("progress")?,
+            user_tags: serde_json::from_str(&row.get::<_, String>("user_tags")?)
+                .map_err(|error| conversion(row, "user_tags", error))?,
+            instructions: row.get("instructions")?,
+            metadata_version: row.get("metadata_version")?,
+            edited_body: row.get("edited_body")?,
+            sent_version: row.get("sent_version")?,
+            manual_note: row.get("manual_note")?,
+            processing_mode: row.get("processing_mode")?,
+            interview_mode: row.get("interview_mode")?,
+        })
+    }
+}
+
+pub struct KnowledgeStore {
+    db: Connection,
+    root: PathBuf,
+}
+
+impl KnowledgeStore {
+    pub fn open(db_path: &Path) -> Result<Self, KnowledgeError> {
+        let parent = db_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut db = Connection::open(db_path)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(BASE_SCHEMA)?;
+        let columns = transaction
+            .prepare("PRAGMA table_info(tasks)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        for &(name, definition) in MIGRATIONS {
+            if !columns.contains(name) {
+                transaction
+                    .execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {name} {definition}"))?;
+            }
+        }
+        transaction.execute_batch("UPDATE tasks SET sent=1 WHERE remote!='' AND sent!=1;
+            UPDATE tasks SET sent_version=0 WHERE sent=1 AND metadata_version=0 AND sent_version<0;
+            CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS tasks_disposition_created ON tasks(disposition, created DESC, id DESC);")?;
+        let pending = transaction
+            .prepare("SELECT id FROM tasks WHERE search_text IS NULL")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in pending {
+            let task = transaction.query_row(
+                "SELECT * FROM tasks WHERE id=?",
+                [&id],
+                KnowledgeTask::from_row,
+            )?;
+            index_task(&transaction, &task)?;
+        }
+        transaction.commit()?;
+        Ok(Self {
+            db,
+            root: fs::canonicalize(parent)?,
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<KnowledgeTask>, KnowledgeError> {
+        get_task(&self.db, id)
+    }
+
+    pub fn enqueue_text(
+        &mut self,
+        text: &str,
+        name: Option<&str>,
+        user_tags: &[String],
+        instructions: &str,
+    ) -> Result<KnowledgeTask, KnowledgeError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || text.len() > 8 * 1024 * 1024 {
+            return Err(KnowledgeError::InvalidInput(
+                "text must be nonempty and no larger than 8 MiB",
+            ));
+        }
+        let name = name.filter(|name| !name.trim().is_empty()).map_or_else(
+            || {
+                format!(
+                    "{}.txt",
+                    safe_name(trimmed.lines().next().unwrap_or_default(), 60)
+                )
+            },
+            |name| safe_name(name, 72),
+        );
+        let kind = if !trimmed.contains('\n')
+            && trimmed
+                .split_once("://")
+                .is_some_and(|(_, rest)| !rest.starts_with('/') && !rest.is_empty())
+            && reqwest::Url::parse(trimmed)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        {
+            "url"
+        } else {
+            "text"
+        };
+        let root = self.root.clone();
+        self.enqueue(
+            Capture {
+                kind,
+                name: &name,
+                extension: "txt",
+                store_dir: &root,
+                body: text,
+                user_tags,
+                instructions,
+            },
+            text.as_bytes(),
+        )
+    }
+
+    pub fn enqueue_file(
+        &mut self,
+        src_path: &Path,
+        store_dir: &Path,
+        user_tags: &[String],
+        instructions: &str,
+    ) -> Result<KnowledgeTask, KnowledgeError> {
+        if !fs::symlink_metadata(src_path)?.is_file() {
+            return Err(KnowledgeError::UnsafePath(src_path.to_owned()));
+        }
+        let name = src_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| KnowledgeError::UnsafePath(src_path.to_owned()))?;
+        let kind = classify_filename(name)?;
+        let extension = src_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        self.enqueue(
+            Capture {
+                kind: kind.as_str(),
+                name,
+                extension: &extension,
+                store_dir,
+                body: "",
+                user_tags,
+                instructions,
+            },
+            File::open(src_path)?,
+        )
+    }
+
+    fn enqueue(
+        &mut self,
+        capture: Capture<'_>,
+        mut source: impl Read,
+    ) -> Result<KnowledgeTask, KnowledgeError> {
+        let (tags, instructions) = validate_metadata(capture.user_tags, capture.instructions)?;
+        fs::create_dir_all(capture.store_dir)?;
+        let directory = fs::canonicalize(capture.store_dir)?;
+        let (staged, mut output) = StagedFile::new(&directory)?;
+        let mut digest = source_hasher(capture.kind);
+        let mut buffer = vec![0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            size += read;
+            if size > 256 * 1024 * 1024 {
+                return Err(KnowledgeError::InvalidInput("source exceeds 256 MiB"));
+            }
+            digest.update(&buffer[..read]);
+            output.write_all(&buffer[..read])?;
+        }
+        output.sync_all()?;
+        drop(output);
+        let digest = format!("{:x}", digest.finalize());
+        let transaction = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(task) = transaction
+            .query_row(
+                "SELECT * FROM tasks WHERE digest=?",
+                [&digest],
+                KnowledgeTask::from_row,
+            )
+            .optional()?
+        {
+            return Ok(task);
+        }
+        let id = Uuid::new_v4().to_string();
+        let path = directory.join(format!("{id}.{}", capture.extension));
+        let db_path = path
+            .to_str()
+            .ok_or_else(|| KnowledgeError::UnsafePath(path.clone()))?;
+        let now = now();
+        transaction.execute("INSERT INTO tasks(id,digest,kind,name,path,created,body,retry_at,user_tags,instructions)
+            VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, digest, capture.kind, capture.name, db_path, now, capture.body, now, tags, instructions])?;
+        let task = transaction.query_row(
+            "SELECT * FROM tasks WHERE id=?",
+            [&id],
+            KnowledgeTask::from_row,
+        )?;
+        index_task(&transaction, &task)?;
+        staged.publish_new(&path)?;
+        if let Err(error) = transaction.commit() {
+            let _ = fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(task)
+    }
+
+    pub fn list_active(
+        &self,
+        query: Option<&str>,
+        kind_filter: Option<&str>,
+    ) -> Result<Vec<KnowledgeTask>, KnowledgeError> {
+        let query = fold(query.unwrap_or_default());
+        let terms = serde_json::to_string(&query.split_whitespace().collect::<Vec<_>>())?;
+        let mut statement = self.db.prepare("SELECT * FROM tasks WHERE disposition NOT IN ('trash','removed')
+            AND (?1 IS NULL OR kind=?1)
+            AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(coalesce(search_text,''),value)=0)
+            ORDER BY created DESC,id DESC")?;
+        Ok(statement
+            .query_map(
+                params![kind_filter.filter(|kind| !kind.is_empty()), terms],
+                KnowledgeTask::from_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn update_metadata(
+        &mut self,
+        id: &str,
+        user_tags: &[String],
+        instructions: &str,
+        edited_body: Option<&str>,
+    ) -> Result<bool, KnowledgeError> {
+        let (tags, instructions) = validate_metadata(user_tags, instructions)?;
+        let transaction = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(task) = get_task(&transaction, id)? else {
+            return Ok(false);
+        };
+        let body_changed = task.edited_body.as_deref() != edited_body;
+        let changed = task.user_tags != serde_json::from_str::<Vec<String>>(&tags)?
+            || task.instructions != instructions
+            || body_changed;
+        if !changed {
+            return Ok(false);
+        }
+        let state = if task.sent
+            && !task.result.is_empty()
+            && task.disposition == "active"
+            && matches!(task.state, TaskState::Done | TaskState::SourceOnly)
+        {
+            TaskState::Received
+        } else {
+            task.state
+        };
+        transaction.execute("UPDATE tasks SET user_tags=?, instructions=?, edited_body=?, metadata_version=metadata_version+1,
+            state=?, retry_at=?, editing=0, edited_path=CASE WHEN ? THEN '' ELSE edited_path END WHERE id=?",
+            params![tags, instructions, edited_body, state.as_str(), if task.sent { task.retry_at } else { now()+10.0 }, body_changed, id])?;
+        index_task(
+            &transaction,
+            &transaction.query_row(
+                "SELECT * FROM tasks WHERE id=?",
+                [id],
+                KnowledgeTask::from_row,
+            )?,
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    pub fn transition_state(
+        &mut self,
+        id: &str,
+        state: TaskState,
+        error: &str,
+    ) -> Result<(), KnowledgeError> {
+        self.db.execute(
+            "UPDATE tasks SET state=?,error=? WHERE id=?",
+            params![state.as_str(), error, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn soft_remove(&mut self, id: &str) -> Result<(), KnowledgeError> {
+        self.db.execute("UPDATE tasks SET disposition='removed', removed_at=?,
+            cancel_pending=CASE WHEN cancel_pending!=0 OR (disposition='active' AND (sent!=0 OR remote!='')) THEN 1 ELSE 0 END,
+            retry_at=0, stage='', progress=-1, reprocess_pending=0 WHERE id=? AND disposition!='removed'", params![now(), id])?;
+        Ok(())
+    }
+}
+
+struct Capture<'a> {
+    kind: &'a str,
+    name: &'a str,
+    extension: &'a str,
+    store_dir: &'a Path,
+    body: &'a str,
+    user_tags: &'a [String],
+    instructions: &'a str,
+}
+
+fn now() -> f64 {
+    Utc::now().timestamp_micros() as f64 / 1_000_000.0
+}
+
+fn get_task(db: &Connection, id: &str) -> Result<Option<KnowledgeTask>, KnowledgeError> {
+    Ok(db
+        .query_row(
+            "SELECT * FROM tasks WHERE id=?",
+            [id],
+            KnowledgeTask::from_row,
+        )
+        .optional()?)
+}
+
+fn validate_metadata(
+    tags: &[String],
+    instructions: &str,
+) -> Result<(String, String), KnowledgeError> {
+    if tags.len() > 10
+        || tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.trim().chars().count() > 32)
+    {
+        return Err(KnowledgeError::InvalidInput(
+            "use at most 10 tags, each 1–32 characters",
+        ));
+    }
+    if instructions.chars().count() > 1000 {
+        return Err(KnowledgeError::InvalidInput(
+            "instructions exceed 1,000 characters",
+        ));
+    }
+    let mut seen = HashSet::new();
+    let tags: Vec<_> = tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| seen.insert(*tag))
+        .collect();
+    let instructions = instructions.trim();
+    if wire_json::to_string(&json!({"tags": tags, "instructions": instructions, "version": 0}))?
+        .len()
+        > 4096
+    {
+        return Err(KnowledgeError::InvalidInput(
+            "tags and instructions exceed 4,096 bytes",
+        ));
+    }
+    Ok((wire_json::to_string(&tags)?, instructions.to_owned()))
+}
+
+fn index_task(db: &Connection, task: &KnowledgeTask) -> Result<(), KnowledgeError> {
+    let result: Value = serde_json::from_str(&task.result).unwrap_or(Value::Null);
+    let mut terms = vec![
+        task.name.as_str(),
+        &task.body,
+        task.edited_body.as_deref().unwrap_or_default(),
+        &task.instructions,
+    ];
+    terms.extend(
+        ["title", "summary", "original", "purpose", "content_text"]
+            .iter()
+            .filter_map(|field| result[*field].as_str()),
+    );
+    for field in ["interview_questions", "points", "tags"] {
+        terms.extend(
+            result[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        );
+    }
+    terms.extend(task.user_tags.iter().map(String::as_str));
+    let mut seen = HashSet::new();
+    let tags: Vec<_> = task
+        .user_tags
+        .iter()
+        .map(String::as_str)
+        .chain(
+            result["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty()),
+        )
+        .map(fold)
+        .filter(|tag| seen.insert(tag.clone()))
+        .collect();
+    db.execute(
+        "UPDATE tasks SET search_text=?,search_tags=? WHERE id=?",
+        params![
+            fold(&terms.join("\n")),
+            wire_json::to_string(&tags)?,
+            task.id
+        ],
+    )?;
+    Ok(())
+}

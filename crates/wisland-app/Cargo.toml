@@ -7,6 +7,7 @@ edition.workspace = true
 wisland-core.workspace = true
 wisland-win32.workspace = true
 wisland-services.workspace = true
+wisland-knowledge.workspace = true
 wisland-render.workspace = true
 chrono.workspace = true
 tokio.workspace = true

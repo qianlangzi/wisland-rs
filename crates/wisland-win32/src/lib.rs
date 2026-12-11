@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture;
+pub mod clipboard;
 pub mod dcomp;
 pub mod hotkey;
 pub mod media;
@@ -10,6 +11,10 @@ pub mod window;
 
 pub use audio::{AudioEndpoint, AudioStatus};
 pub use capture::{CapturedBackdrop, capture_screen_region, compute_luminance_and_sig};
+pub use clipboard::{
+    ClipboardItem, ClipboardStore, is_excluded_format_name, read_clipboard_text, send_ctrl_v,
+    write_clipboard_text,
+};
 pub use dcomp::DirectCompositionHost;
 pub use hotkey::{HotkeyManager, parse_hotkey};
 pub use media::{MediaController, MediaState, select_session_index};

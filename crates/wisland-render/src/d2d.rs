@@ -44,6 +44,7 @@ use wisland_core::state::{BREATH_STOPS, IslandPaths};
 use wisland_core::theme::{Palette, Rgba};
 
 use crate::compact::{CompactRenderState, TextFormats, d2d_color, paint_compact};
+use crate::expanded::{ExpandedRenderState, paint_expanded};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -74,6 +75,8 @@ pub struct GlassFrame<'a> {
     pub use_backdrop: bool,
     pub compact: Option<&'a CompactRenderState>,
     pub compact_alpha: f32,
+    pub expanded: Option<&'a ExpandedRenderState>,
+    pub expanded_alpha: f32,
 }
 
 pub struct LiquidGlassRenderer {
@@ -507,7 +510,7 @@ impl LiquidGlassRenderer {
             }
         }
 
-        // 4. CompactView content layer (Direct2D + DirectWrite)
+        // 4. CompactView / Expanded content layer (Direct2D + DirectWrite)
         if let Some(compact) = frame.compact {
             paint_compact(
                 &self.d2d_ctx,
@@ -516,6 +519,16 @@ impl LiquidGlassRenderer {
                 &frame.palette,
                 compact,
                 frame.compact_alpha,
+            );
+        }
+        if let Some(expanded) = frame.expanded {
+            paint_expanded(
+                &self.d2d_ctx,
+                &self.formats,
+                frame.body_rect,
+                &frame.palette,
+                expanded,
+                frame.expanded_alpha,
             );
         }
 

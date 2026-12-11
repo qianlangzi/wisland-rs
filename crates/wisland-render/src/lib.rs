@@ -1,9 +1,14 @@
 pub mod compact;
 pub mod d2d;
+pub mod expanded;
 pub mod popup;
 
 pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
 pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe_adapter_name};
+pub use expanded::{
+    CardTone, ClipboardCardView, ExpandedHitZones, ExpandedRenderState, KnowledgeCardView, PageKey,
+    TranslatePageView, layout_expanded_hit_zones,
+};
 pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 
 #[cfg(test)]
@@ -62,5 +67,23 @@ mod tests {
         assert_eq!(st.size_hint().1, 36.0);
         st.mode = CompactViewMode::Volume;
         assert_eq!(st.size_hint(), (260.0, 40.0));
+    }
+
+    #[test]
+    fn expanded_nav_places_search_left_of_settings_on_knowledge_tab() {
+        use crate::{ExpandedRenderState, PageKey, layout_expanded_hit_zones};
+        let body = RectF {
+            x: 130.0,
+            y: 0.0,
+            w: 640.0,
+            h: 400.0,
+        };
+        let mut state = ExpandedRenderState::default();
+        state.active_tab = PageKey::Knowledge;
+        let zones = layout_expanded_hit_zones(body, &state);
+        let search = zones.search_btn.expect("search button on knowledge tab");
+        let settings = zones.settings_btn.expect("settings button");
+        assert!(search.x + search.w < settings.x);
+        assert_eq!(zones.tabs.len(), 8);
     }
 }
