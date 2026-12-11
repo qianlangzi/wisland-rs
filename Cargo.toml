@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/wisland-core",
     "crates/wisland-win32",
+    "crates/wisland-services",
     "crates/wisland-render",
     "crates/wisland-app",
 ]
@@ -15,15 +16,18 @@ license = "MIT"
 [workspace.dependencies]
 wisland-core = { path = "crates/wisland-core" }
 wisland-win32 = { path = "crates/wisland-win32" }
+wisland-services = { path = "crates/wisland-services" }
 wisland-render = { path = "crates/wisland-render" }
 
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-bytemuck = { version = "1", features = ["derive"] }
-lyon_tessellation = "1"
-wgpu = "24"
 windows = "0.58"
+zstd = "0.13"

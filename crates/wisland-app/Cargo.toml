@@ -6,6 +6,9 @@ edition.workspace = true
 [dependencies]
 wisland-core.workspace = true
 wisland-win32.workspace = true
+wisland-services.workspace = true
 wisland-render.workspace = true
+chrono.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

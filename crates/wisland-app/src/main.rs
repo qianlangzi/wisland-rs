@@ -1,20 +1,26 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::Local;
 use tracing::{info, warn};
 use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF, RectF};
 use wisland_core::state::{BREATH_BAND, IslandGeometry, IslandMode, WIN_H, WIN_W};
-use wisland_core::theme::{ThemeMode, ThemeState, kind_light_color};
-use wisland_render::pipeline::{GlassFrame, GpuPreference, LiquidGlassRenderer};
+use wisland_core::theme::{Glyphs, ThemeMode, ThemeState, kind_color, kind_light_color};
+use wisland_render::{
+    ActivityBanner, CompactRenderState, CompactViewMode, GlassFrame, GpuPreference,
+    LiquidGlassRenderer,
+};
 use wisland_win32::tray::{
     CMD_EXIT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY,
     CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
 };
 use wisland_win32::{
-    DirectCompositionHost, HotkeyManager, IslandWindow, MouseButton, TrayIcon, TrayMenuItem,
-    WinEvent, capture_screen_region, process_working_set_mb,
+    AudioEndpoint, DirectCompositionHost, HotkeyManager, IslandWindow, MediaController,
+    MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller, capture_screen_region,
+    process_working_set_mb, query_foreground_state,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -47,7 +53,6 @@ fn main() {
     window.set_passthrough(isl_cfg.passthrough);
     let _ = window.set_exclude_from_capture(isl_cfg.exclude_from_capture);
 
-    // Position window along the configured edge of the primary monitor.
     let work = IslandWindow::primary_monitor_work_rect();
     let dpi = window.dpi_scale();
     let (win_x, win_y) = compute_window_origin(work, win_w, win_h, edge, pos_frac);
@@ -62,22 +67,37 @@ fn main() {
         GpuPreference::LowPower
     };
     let mut renderer = unsafe {
-        LiquidGlassRenderer::new_for_composition_visual(dcomp.visual_ptr(), phys_w, phys_h, gpu_pref)
+        LiquidGlassRenderer::new_for_composition_visual(
+            dcomp.visual_ptr(),
+            phys_w,
+            phys_h,
+            gpu_pref,
+            &isl_cfg.font_family,
+        )
     }
-    .expect("wgpu DirectComposition renderer init failed");
+    .expect("Direct2D/DirectComposition renderer init failed");
     dcomp.commit().expect("DirectComposition commit failed");
 
+    let mut compact = CompactRenderState {
+        mode: match isl_cfg.compact_view.as_str() {
+            "pet" => CompactViewMode::Pet,
+            "media" => CompactViewMode::Media,
+            _ => CompactViewMode::Clock,
+        },
+        time_text: Local::now().format("%H:%M").to_string(),
+        ..Default::default()
+    };
+    let (init_w, init_h) = compact.size_hint();
     let bounds = RectF {
         x: 0.0,
         y: 0.0,
         w: win_w,
         h: win_h,
     };
-    let mut geom = IslandGeometry::new(bounds, edge, 0.5, 180.0 * scale, 36.0 * scale);
+    let mut geom = IslandGeometry::new(bounds, edge, 0.5, init_w * scale, init_h * scale);
     geom.motion_mode = isl_cfg.motion;
     let mut theme = ThemeState::new(isl_cfg.theme);
 
-    // Shared hit-test state updated whenever geometry changes.
     let hit_geom = Arc::new(Mutex::new(geom.clone()));
     {
         let hit_geom = Arc::clone(&hit_geom);
@@ -86,7 +106,6 @@ fn main() {
         }));
     }
 
-    // Register global hotkey + system tray (skip tray in short benchmark runs).
     let mut hotkeys = HotkeyManager::default();
     if let Some(toggle_spec) = config.get_str("hotkeys.toggle") {
         let _ = hotkeys.register(window.hwnd(), HOTKEY_TOGGLE_ID, toggle_spec);
@@ -101,10 +120,10 @@ fn main() {
 
     // Render first frame immediately and measure cold start.
     let paths = geom.build_paths();
-    let body_rect = body_bounds(&geom);
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
-        body_rect,
+        dpi_scale: dpi,
+        body_rect: body_bounds(&geom),
         paths: &paths,
         palette: *theme.palette(),
         edge: geom.edge,
@@ -112,6 +131,8 @@ fn main() {
         breath_alpha: geom.breath_alpha.x,
         breath_band_px: breath_band_px(&geom),
         use_backdrop: isl_cfg.exclude_from_capture,
+        compact: Some(&compact),
+        compact_alpha: 1.0,
     };
     renderer
         .render_frame(&first_frame)
@@ -123,7 +144,7 @@ fn main() {
         cold_start_ms = format!("{cold_start_ms:.1}"),
         rss_mb = format!("{rss_mb:.1}"),
         gpu = %renderer.adapter_name(),
-        "Wisland M1 ready"
+        "Wisland M2 ready"
     );
 
     if benchmark_mode {
@@ -135,24 +156,55 @@ fn main() {
         return;
     }
 
-    // Interactive event & demand-driven 120fps render loop.
+    // Lazily initialize Windows OS services AFTER first frame is on screen.
+    let audio = AudioEndpoint::default();
+    let media = MediaController::default();
+    let media_priority = extract_string_list(&config, "media.priority");
+    let mut notify_poller = WpnDbPoller::new(extract_toast_apps(&config));
+    let _ = notify_poller.poll(); // Seed baseline so old toasts don't replay on startup.
+
+    let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
+    let hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+    let blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
+
     let mut running = true;
     let mut passthrough = isl_cfg.passthrough;
+    let mut base_view = compact.mode;
     let mut last_tick = Instant::now();
     let mut last_capture = Instant::now() - Duration::from_secs(10);
+    let mut last_service_poll = Instant::now();
+    let mut last_cycle = Instant::now();
     let mut last_sig: u64 = 0;
+    let mut last_vol_key: Option<(u32, bool)> = None;
+    let mut activity_until: Option<Instant> = None;
+    let mut volume_until: Option<Instant> = None;
+    let mut breath_color = kind_light_color("feishu");
     let mut dirty = true;
 
     let mut press_origin: Option<PointF> = None;
     let mut drag_offset: PointF = PointF::new(0.0, 0.0);
     let mut dragging = false;
 
-    let blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
-
     while running {
         let now = Instant::now();
         let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.05);
         last_tick = now;
+        compact.anim_time_s = t_start.elapsed().as_secs_f32();
+
+        // Pet periodic blink + gentle gaze
+        let phase = compact.anim_time_s % 4.2;
+        compact.pet_blink = if phase > 4.02 {
+            ((phase - 4.02) / 0.09).min(1.0)
+        } else {
+            0.0
+        };
+        compact.pet_look = (
+            (compact.anim_time_s * 0.45).sin() * 0.65,
+            (compact.anim_time_s * 0.3).cos() * 0.4,
+        );
+        if compact.pet_surprise > 0.01 {
+            compact.pet_surprise = (compact.pet_surprise - dt * 0.5).max(0.0);
+        }
 
         for ev in window.pump_events() {
             match ev {
@@ -193,6 +245,11 @@ fn main() {
                     }
                     _ => {}
                 },
+                WinEvent::MouseWheel { delta } if !geom.expanded => {
+                    base_view = cycle_compact_view(base_view, delta >= 0.0);
+                    last_cycle = now;
+                    dirty = true;
+                }
                 WinEvent::MouseDown {
                     button: MouseButton::Left,
                     logical,
@@ -245,9 +302,9 @@ fn main() {
                         dirty = true;
                     }
                 }
-                WinEvent::DpiChanged { .. } => {
+                WinEvent::DpiChanged { scale: new_dpi } => {
                     let (pw, ph) = window.physical_size();
-                    renderer.resize(pw, ph);
+                    renderer.resize(pw, ph, new_dpi);
                     dirty = true;
                 }
                 WinEvent::Wake => {
@@ -258,7 +315,129 @@ fn main() {
             }
         }
 
-        // Periodic backdrop sampling (only when exclude_from_capture is true to prevent recording flicker).
+        // Periodic OS service polling (~4 Hz).
+        if now.duration_since(last_service_poll) >= Duration::from_millis(250) {
+            last_service_poll = now;
+
+            let new_time = Local::now().format("%H:%M").to_string();
+            if new_time != compact.time_text {
+                compact.time_text = new_time;
+                dirty = true;
+            }
+
+            if hide_fullscreen {
+                let fg = query_foreground_state(window.hwnd());
+                if fg.is_fullscreen {
+                    window.hide();
+                } else {
+                    window.show();
+                }
+            }
+
+            // WASAPI volume change -> temporary Volume capsule
+            if let Some(vol) = audio.volume_status() {
+                let key = ((vol.volume * 100.0).round() as u32, vol.muted);
+                if last_vol_key.is_some_and(|prev| prev != key) {
+                    compact.volume = vol.volume;
+                    compact.muted = vol.muted;
+                    volume_until = Some(now + Duration::from_millis(1800));
+                    dirty = true;
+                }
+                last_vol_key = Some(key);
+            }
+
+            // WinRT media state
+            if let Some(m) = media.poll_state(&media_priority) {
+                if m.title != compact.media_title
+                    || m.artist != compact.media_artist
+                    || m.playing != compact.media_playing
+                {
+                    compact.media_title = m.title;
+                    compact.media_artist = m.artist;
+                    compact.media_playing = m.playing;
+                    dirty = true;
+                }
+            }
+
+            // Portable WPN notification polling
+            for note in notify_poller.poll() {
+                let title = if !note.sender.is_empty() {
+                    note.sender
+                } else {
+                    note.name
+                };
+                compact.activity = Some(ActivityBanner {
+                    glyph: if note.kind == "mail" {
+                        Glyphs::MAIL
+                    } else {
+                        Glyphs::MESSAGE
+                    },
+                    title,
+                    sub: note.body,
+                    accent: Some(kind_color(&note.kind)),
+                });
+                if !compact.badges.contains(&note.kind) {
+                    compact.badges.push(note.kind.clone());
+                }
+                breath_color = kind_light_color(&note.kind);
+                geom.breath_alpha.to(1.0, Some(120.0), Some(0.9));
+                compact.pet_surprise = 1.0;
+                activity_until = Some(now + Duration::from_secs(4));
+                dirty = true;
+            }
+        }
+
+        // Auto-cycle between Clock and Pet when idle.
+        if auto_cycle_s > 0
+            && !geom.expanded
+            && !passthrough
+            && now.duration_since(last_cycle) >= Duration::from_secs(auto_cycle_s)
+        {
+            last_cycle = now;
+            if matches!(base_view, CompactViewMode::Clock | CompactViewMode::Pet) {
+                base_view = if base_view == CompactViewMode::Clock {
+                    CompactViewMode::Pet
+                } else {
+                    CompactViewMode::Clock
+                };
+                dirty = true;
+            }
+        }
+
+        // Resolve active compact mode by priority: Volume > Activity > Playing Media > Base View.
+        let resolved_mode = if volume_until.is_some_and(|t| now < t) {
+            CompactViewMode::Volume
+        } else if activity_until.is_some_and(|t| now < t) {
+            CompactViewMode::Activity
+        } else if compact.media_playing && !compact.media_title.is_empty() {
+            CompactViewMode::Media
+        } else {
+            if geom.breath_alpha.target > 0.0 {
+                geom.breath_alpha.to(0.0, Some(60.0), Some(1.0));
+            }
+            base_view
+        };
+        if resolved_mode != compact.mode {
+            compact.mode = resolved_mode;
+            if !geom.expanded {
+                let (cw, ch) = compact.size_hint();
+                geom.w.to(cw * scale, None, None);
+                geom.h.to(ch * scale, None, None);
+            }
+            dirty = true;
+        }
+
+        // Live WASAPI peak meter while media is playing.
+        if compact.mode == CompactViewMode::Media && compact.media_playing {
+            let p = audio.peak();
+            compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
+            dirty = true;
+        }
+        if compact.mode == CompactViewMode::Pet {
+            dirty = true;
+        }
+
+        // Periodic backdrop sampling (only when exclude_from_capture is enabled).
         if isl_cfg.exclude_from_capture && now.duration_since(last_capture) >= blur_interval {
             last_capture = now;
             let (pw, ph) = window.physical_size();
@@ -285,27 +464,76 @@ fn main() {
             let paths = geom.build_paths();
             let frame = GlassFrame {
                 viewport_logical: (win_w, win_h),
+                dpi_scale: window.dpi_scale(),
                 body_rect: body_bounds(&geom),
                 paths: &paths,
                 palette: *theme.palette(),
                 edge: geom.edge,
-                breath_color: kind_light_color("feishu"),
+                breath_color,
                 breath_alpha: geom.breath_alpha.x,
                 breath_band_px: breath_band_px(&geom),
                 use_backdrop: isl_cfg.exclude_from_capture,
+                compact: if geom.expanded { None } else { Some(&compact) },
+                compact_alpha: if geom.expanded { 0.0 } else { 1.0 },
             };
             if let Err(err) = renderer.render_frame(&frame) {
                 warn!(%err, "render_frame error");
             }
             dirty = false;
-            std::thread::sleep(Duration::from_millis(8)); // ~120fps cap while animating
+            std::thread::sleep(Duration::from_millis(8));
         } else {
-            // Demand-driven idle: 0 GPU redraws, ultra-low CPU wakeup.
             std::thread::sleep(Duration::from_millis(16));
         }
     }
 
     hotkeys.unregister_all(window.hwnd());
+}
+
+fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
+    const ORDER: [CompactViewMode; 3] = [
+        CompactViewMode::Clock,
+        CompactViewMode::Pet,
+        CompactViewMode::Media,
+    ];
+    let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
+    let next = if forward {
+        (idx + 1) % ORDER.len()
+    } else {
+        (idx + ORDER.len() - 1) % ORDER.len()
+    };
+    ORDER[next]
+}
+
+fn extract_string_list(config: &Config, path: &str) -> Vec<String> {
+    config
+        .get(path)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_toast_apps(config: &Config) -> BTreeMap<String, ToastApp> {
+    let mut out = BTreeMap::new();
+    if let Some(map) = config.get("notify.toast_apps").and_then(|v| v.as_object()) {
+        for (app_id, val) in map {
+            let kind = val
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("other")
+                .to_owned();
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(app_id)
+                .to_owned();
+            out.insert(app_id.clone(), ToastApp { name, kind });
+        }
+    }
+    out
 }
 
 fn body_bounds(geom: &IslandGeometry) -> RectF {

@@ -1,15 +1,33 @@
-pub mod pipeline;
-pub mod tessellate;
+pub mod compact;
+pub mod d2d;
+pub mod popup;
+
+pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
+pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe_adapter_name};
+pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_DEBUG_LEVEL_NONE, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1CreateFactory, ID2D1Factory1,
+    };
     use wisland_core::shape::{Edge, RectF, anchored_path, drip_path, neck_path};
 
-    use crate::pipeline::{GpuPreference, probe_adapter_name};
-    use crate::tessellate::{tessellate_fill, tessellate_shadow, tessellate_stroke};
+    use crate::d2d::{GpuPreference, build_d2d_path, probe_adapter_name};
+    use crate::{CompactRenderState, CompactViewMode};
 
     #[test]
-    fn tessellates_anchored_liquid_contours_on_all_four_edges() {
+    fn builds_d2d_geometries_for_all_four_edges_and_neck() {
+        let factory: ID2D1Factory1 = unsafe {
+            D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                Some(&D2D1_FACTORY_OPTIONS {
+                    debugLevel: D2D1_DEBUG_LEVEL_NONE,
+                }),
+            )
+            .expect("D2D1 factory")
+        };
         let rect = RectF {
             x: 370.0,
             y: 0.0,
@@ -18,30 +36,31 @@ mod tests {
         };
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             let path = anchored_path(rect, edge, 13.0, 18.0);
-            let fill = tessellate_fill(&[&path], [1.0, 1.0, 1.0, 1.0]);
-            let stroke = tessellate_stroke(&[&path], 1.6, [0.0, 0.0, 0.0, 0.3], (0.0, 0.0));
-            let shadow = tessellate_shadow(&[&path]);
-            assert!(!fill.is_empty(), "fill should produce triangles for {edge:?}");
-            assert!(!stroke.is_empty(), "stroke should produce triangles for {edge:?}");
-            assert!(!shadow.is_empty(), "shadow should produce triangles for {edge:?}");
+            assert!(build_d2d_path(&factory, &path, (0.0, 0.0)).is_some());
         }
-    }
-
-    #[test]
-    fn tessellates_neck_and_drip_paths() {
         let neck = neck_path(Edge::Top, 0.0, 450.0, 160.0, 24.0, 0.4, 1.0, 13.0, 8.0);
         let drip = drip_path(Edge::Top, 0.0, 450.0, 6.0);
-        let fill = tessellate_fill(&[&neck, &drip], [1.0, 1.0, 1.0, 1.0]);
-        assert!(!fill.is_empty());
+        assert!(build_d2d_path(&factory, &neck, (0.0, 0.0)).is_some());
+        assert!(build_d2d_path(&factory, &drip, (0.0, 0.0)).is_some());
     }
 
     #[test]
-    fn low_power_adapter_selects_integrated_gpu() {
-        let name = probe_adapter_name(GpuPreference::LowPower).expect("DX12 adapter should exist");
-        println!("LowPower DX12 adapter: {name}");
+    fn low_power_dxgi_adapter_selects_integrated_gpu() {
+        let name = probe_adapter_name(GpuPreference::LowPower).expect("DXGI adapter");
+        println!("LowPower DXGI adapter: {name}");
         assert!(
             !name.to_ascii_lowercase().contains("nvidia"),
             "LowPower should prefer integrated GPU, got: {name}"
         );
+    }
+
+    #[test]
+    fn compact_size_hints_match_reference_heights() {
+        let mut st = CompactRenderState::default();
+        assert_eq!(st.size_hint().1, 34.0);
+        st.mode = CompactViewMode::Media;
+        assert_eq!(st.size_hint().1, 36.0);
+        st.mode = CompactViewMode::Volume;
+        assert_eq!(st.size_hint(), (260.0, 40.0));
     }
 }

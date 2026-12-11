@@ -1,0 +1,16 @@
+[package]
+name = "wisland-services"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wisland-core.workspace = true
+chrono.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zstd.workspace = true

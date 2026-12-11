@@ -1,0 +1,645 @@
+use std::ffi::c_void;
+
+use thiserror::Error;
+use tracing::info;
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB, D2D1_DEBUG_LEVEL_NONE,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_ENUM,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Effect, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+};
+use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIAdapter1, IDXGIDevice, IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
+};
+use windows::core::{IUnknown, Interface};
+use wisland_core::shape::{Edge, PathCmd, RectF};
+use wisland_core::state::{BREATH_STOPS, IslandPaths};
+use wisland_core::theme::{Palette, Rgba};
+
+use crate::compact::{CompactRenderState, TextFormats, d2d_color, paint_compact};
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error("Windows graphics error: {0}")]
+    Windows(#[from] windows::core::Error),
+    #[error("no compatible DXGI adapter found")]
+    NoAdapter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuPreference {
+    /// Defaults to integrated GPU (Intel Arc Graphics) so dGPU stays asleep.
+    #[default]
+    LowPower,
+    HighPerformance,
+}
+
+pub struct GlassFrame<'a> {
+    pub viewport_logical: (f32, f32),
+    pub dpi_scale: f32,
+    pub body_rect: RectF,
+    pub paths: &'a IslandPaths,
+    pub palette: Palette,
+    pub edge: Edge,
+    pub breath_color: Rgba,
+    pub breath_alpha: f32,
+    pub breath_band_px: f32,
+    pub use_backdrop: bool,
+    pub compact: Option<&'a CompactRenderState>,
+    pub compact_alpha: f32,
+}
+
+pub struct LiquidGlassRenderer {
+    _d3d_device: ID3D11Device,
+    d2d_factory: ID2D1Factory1,
+    _d2d_device: ID2D1Device,
+    d2d_ctx: ID2D1DeviceContext,
+    _dwrite: IDWriteFactory,
+    formats: TextFormats,
+    swap_chain: IDXGISwapChain1,
+    target_bitmap: Option<ID2D1Bitmap1>,
+    blur_effect: Option<ID2D1Effect>,
+    backdrop_bitmap: Option<ID2D1Bitmap1>,
+    adapter_name: String,
+    phys_width: u32,
+    phys_height: u32,
+}
+
+impl LiquidGlassRenderer {
+    /// Creates a Direct3D 11 + Direct2D 1.3 + DirectWrite renderer bound to an `IDCompositionVisual`.
+    ///
+    /// # Safety
+    /// `visual_ptr` must be a valid `IDCompositionVisual` pointer whose owning `IDCompositionDevice`
+    /// remains alive while this renderer exists.
+    pub unsafe fn new_for_composition_visual(
+        visual_ptr: *mut c_void,
+        phys_width: u32,
+        phys_height: u32,
+        pref: GpuPreference,
+        custom_font_family: &str,
+    ) -> Result<Self, RenderError> {
+        let (dxgi_factory, adapter, adapter_name) = select_dxgi_adapter(pref)?;
+        info!(adapter = %adapter_name, "selected DXGI D3D11/Direct2D GPU adapter");
+
+        let mut d3d_device: Option<ID3D11Device> = None;
+        let feature_levels = [D3D_FEATURE_LEVEL_11_0];
+        unsafe {
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_device),
+                None,
+                None,
+            )?;
+        }
+        let d3d_device = d3d_device.ok_or(RenderError::NoAdapter)?;
+        let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+
+        let d2d_factory: ID2D1Factory1 = unsafe {
+            D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                Some(&D2D1_FACTORY_OPTIONS {
+                    debugLevel: D2D1_DEBUG_LEVEL_NONE,
+                }),
+            )?
+        };
+        let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
+        let d2d_ctx = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
+        unsafe {
+            d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let formats = TextFormats::new(&dwrite, custom_font_family)?;
+
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: phys_width.max(1),
+            Height: phys_height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
+        };
+        let swap_chain = unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc, None)? };
+
+        // Bind swapchain to the caller's DirectComposition visual without stealing its refcount.
+        let visual: IDCompositionVisual = unsafe {
+            let unk = IUnknown::from_raw_borrowed(&visual_ptr)
+                .ok_or(RenderError::NoAdapter)?;
+            unk.cast()?
+        };
+        unsafe {
+            visual.SetContent(&swap_chain)?;
+        }
+
+        let blur_effect = unsafe { d2d_ctx.CreateEffect(&CLSID_D2D1GaussianBlur).ok() };
+        if let Some(effect) = &blur_effect {
+            let std_dev: f32 = 3.5;
+            let border_hard: u32 = 1; // D2D1_BORDER_MODE_HARD
+            unsafe {
+                let _ = effect.SetValue(
+                    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                    D2D1_PROPERTY_TYPE_FLOAT,
+                    &std_dev.to_ne_bytes(),
+                );
+                let _ = effect.SetValue(
+                    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                    D2D1_PROPERTY_TYPE_ENUM,
+                    &border_hard.to_ne_bytes(),
+                );
+            }
+        }
+
+        let mut renderer = Self {
+            _d3d_device: d3d_device,
+            d2d_factory,
+            _d2d_device: d2d_device,
+            d2d_ctx,
+            _dwrite: dwrite,
+            formats,
+            swap_chain,
+            target_bitmap: None,
+            blur_effect,
+            backdrop_bitmap: None,
+            adapter_name,
+            phys_width: phys_width.max(1),
+            phys_height: phys_height.max(1),
+        };
+        renderer.bind_swapchain_target(96.0)?;
+        Ok(renderer)
+    }
+
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter_name
+    }
+
+    fn bind_swapchain_target(&mut self, dpi: f32) -> Result<(), RenderError> {
+        unsafe {
+            self.d2d_ctx.SetTarget(None);
+            self.target_bitmap = None;
+            let surface: IDXGISurface = self.swap_chain.GetBuffer(0)?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let bmp = self
+                .d2d_ctx
+                .CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.d2d_ctx.SetTarget(&bmp);
+            self.d2d_ctx.SetDpi(dpi, dpi);
+            self.target_bitmap = Some(bmp);
+        }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, phys_width: u32, phys_height: u32, dpi_scale: f32) {
+        let w = phys_width.max(1);
+        let h = phys_height.max(1);
+        if self.phys_width == w && self.phys_height == h {
+            return;
+        }
+        self.phys_width = w;
+        self.phys_height = h;
+        unsafe {
+            self.d2d_ctx.SetTarget(None);
+            self.target_bitmap = None;
+            if self
+                .swap_chain
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())
+                .is_ok()
+            {
+                let _ = self.bind_swapchain_target(96.0 * dpi_scale.max(0.5));
+            }
+        }
+    }
+
+    pub fn upload_backdrop(&mut self, width: u32, height: u32, rgba: &[u8]) {
+        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+            return;
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height };
+        unsafe {
+            if let Ok(bmp) =
+                self.d2d_ctx
+                    .CreateBitmap(size, Some(rgba.as_ptr().cast()), width * 4, &props)
+            {
+                if let Some(effect) = &self.blur_effect {
+                    effect.SetInput(0, &bmp, true);
+                }
+                self.backdrop_bitmap = Some(bmp);
+            }
+        }
+    }
+
+    pub fn render_frame(&mut self, frame: &GlassFrame<'_>) -> Result<(), RenderError> {
+        let dpi = 96.0 * frame.dpi_scale.max(0.5);
+        unsafe {
+            self.d2d_ctx.SetDpi(dpi, dpi);
+            self.d2d_ctx.BeginDraw();
+            self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+        }
+
+        let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(3);
+        if let Some(g) = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 0.0)) {
+            geoms.push(g);
+        }
+        if let Some(neck) = &frame.paths.neck {
+            if let Some(g) = build_d2d_path(&self.d2d_factory, neck, (0.0, 0.0)) {
+                geoms.push(g);
+            }
+        }
+        if let Some(drip) = &frame.paths.drip {
+            if let Some(g) = build_d2d_path(&self.d2d_factory, drip, (0.0, 0.0)) {
+                geoms.push(g);
+            }
+        }
+
+        // 1. 3-layer soft drop shadow matching island.py::_stroke_shadow
+        for path_slice in [
+            Some(frame.paths.body.as_slice()),
+            frame.paths.neck.as_deref(),
+            frame.paths.drip.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(sg) = build_d2d_path(&self.d2d_factory, path_slice, (0.0, 1.5)) {
+                for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
+                    let col = D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: alpha_u8 as f32 / 255.0,
+                    };
+                    unsafe {
+                        if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&col, None) {
+                            self.d2d_ctx.DrawGeometry(&sg, &b, width, None);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Blurred backdrop + theme tint fill + breathing glow clipped to liquid contour
+        let bb = frame.body_rect;
+        for geom in &geoms {
+            // 2a. Blurred backdrop if active
+            if frame.use_backdrop {
+                if let (Some(effect), Some(bmp)) = (&self.blur_effect, &self.backdrop_bitmap) {
+                    unsafe {
+                        if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
+                            let lp = D2D1_LAYER_PARAMETERS1 {
+                                contentBounds: D2D_RECT_F {
+                                    left: 0.0,
+                                    top: 0.0,
+                                    right: frame.viewport_logical.0,
+                                    bottom: frame.viewport_logical.1,
+                                },
+                                geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: Matrix3x2::identity(),
+                                opacity: 1.0,
+                                ..Default::default()
+                            };
+                            self.d2d_ctx.PushLayer(&lp, &layer);
+                            let sz = bmp.GetSize();
+                            if sz.width > 0.0 && sz.height > 0.0 {
+                                let sx = frame.viewport_logical.0 / sz.width;
+                                let sy = frame.viewport_logical.1 / sz.height;
+                                self.d2d_ctx.SetTransform(&Matrix3x2 {
+                                    M11: sx,
+                                    M12: 0.0,
+                                    M21: 0.0,
+                                    M22: sy,
+                                    M31: 0.0,
+                                    M32: 0.0,
+                                });
+                                if let Ok(out_img) = effect.GetOutput() {
+                                    self.d2d_ctx.DrawImage(
+                                        &out_img,
+                                        None,
+                                        None,
+                                        D2D1_INTERPOLATION_MODE_LINEAR,
+                                        Default::default(),
+                                    );
+                                }
+                                self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                            }
+                            self.d2d_ctx.PopLayer();
+                            let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+                        }
+                    }
+                }
+            }
+
+            // 2b. Theme tint (solid or angled gradient for "sky")
+            unsafe {
+                if let Some(tint2) = frame.palette.tint2 {
+                    let stops = [
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: d2d_color(frame.palette.tint, 1.0),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: d2d_color(tint2, 1.0),
+                        },
+                    ];
+                    if let Some(gb) = make_linear_gradient(
+                        &self.d2d_ctx,
+                        &stops,
+                        D2D_POINT_2F { x: bb.x, y: bb.y },
+                        D2D_POINT_2F {
+                            x: bb.x + bb.w * 0.25,
+                            y: bb.y + bb.h,
+                        },
+                    ) {
+                        self.d2d_ctx.FillGeometry(geom, &gb, None);
+                    }
+                } else if let Ok(b) = self
+                    .d2d_ctx
+                    .CreateSolidColorBrush(&d2d_color(frame.palette.tint, 1.0), None)
+                {
+                    self.d2d_ctx.FillGeometry(geom, &b, None);
+                }
+            }
+
+            // 2c. Breathing glow band along anchored edge
+            if frame.breath_alpha > 0.005 {
+                let (p0, p1) = match frame.edge {
+                    Edge::Top => (
+                        D2D_POINT_2F { x: bb.x, y: bb.y },
+                        D2D_POINT_2F {
+                            x: bb.x,
+                            y: bb.y + frame.breath_band_px,
+                        },
+                    ),
+                    Edge::Bottom => (
+                        D2D_POINT_2F {
+                            x: bb.x,
+                            y: bb.y + bb.h,
+                        },
+                        D2D_POINT_2F {
+                            x: bb.x,
+                            y: bb.y + bb.h - frame.breath_band_px,
+                        },
+                    ),
+                    Edge::Left => (
+                        D2D_POINT_2F { x: bb.x, y: bb.y },
+                        D2D_POINT_2F {
+                            x: bb.x + frame.breath_band_px,
+                            y: bb.y,
+                        },
+                    ),
+                    Edge::Right => (
+                        D2D_POINT_2F {
+                            x: bb.x + bb.w,
+                            y: bb.y,
+                        },
+                        D2D_POINT_2F {
+                            x: bb.x + bb.w - frame.breath_band_px,
+                            y: bb.y,
+                        },
+                    ),
+                };
+                let stops: Vec<D2D1_GRADIENT_STOP> = BREATH_STOPS
+                    .iter()
+                    .map(|&(pos, a)| D2D1_GRADIENT_STOP {
+                        position: pos,
+                        color: d2d_color(frame.breath_color, a * frame.breath_alpha),
+                    })
+                    .collect();
+                unsafe {
+                    if let Some(gb) = make_linear_gradient(&self.d2d_ctx, &stops, p0, p1) {
+                        self.d2d_ctx.FillGeometry(geom, &gb, None);
+                    }
+                }
+            }
+
+            // 3. Outer 1.6px outline + inner 1.0px rim highlight gradient
+            unsafe {
+                if let Ok(ob) = self
+                    .d2d_ctx
+                    .CreateSolidColorBrush(&d2d_color(frame.palette.outline, 1.0), None)
+                {
+                    self.d2d_ctx.DrawGeometry(geom, &ob, 1.6, None);
+                }
+                let rim_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: d2d_color(frame.palette.rim1, 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: d2d_color(frame.palette.rim2, 1.0),
+                    },
+                ];
+                if let Some(rb) = make_linear_gradient(
+                    &self.d2d_ctx,
+                    &rim_stops,
+                    D2D_POINT_2F { x: 0.0, y: bb.y },
+                    D2D_POINT_2F {
+                        x: 0.0,
+                        y: bb.y + bb.h,
+                    },
+                ) {
+                    self.d2d_ctx.DrawGeometry(geom, &rb, 1.0, None);
+                }
+            }
+        }
+
+        // 4. CompactView content layer (Direct2D + DirectWrite)
+        if let Some(compact) = frame.compact {
+            paint_compact(
+                &self.d2d_ctx,
+                &self.formats,
+                frame.body_rect,
+                &frame.palette,
+                compact,
+                frame.compact_alpha,
+            );
+        }
+
+        unsafe {
+            self.d2d_ctx.EndDraw(None, None)?;
+            self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+}
+
+pub fn probe_adapter_name(pref: GpuPreference) -> Option<String> {
+    select_dxgi_adapter(pref).ok().map(|(_, _, name)| name)
+}
+
+fn select_dxgi_adapter(
+    pref: GpuPreference,
+) -> Result<(IDXGIFactory6, IDXGIAdapter1, String), RenderError> {
+    let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
+    let dxgi_pref = match pref {
+        GpuPreference::LowPower => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        GpuPreference::HighPerformance => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    };
+    let adapter: IDXGIAdapter1 = unsafe { factory.EnumAdapterByGpuPreference(0, dxgi_pref)? };
+    let desc = unsafe { adapter.GetDesc1()? };
+    let len = desc
+        .Description
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(desc.Description.len());
+    let name = String::from_utf16_lossy(&desc.Description[..len]);
+    Ok((factory, adapter, name))
+}
+
+pub(crate) fn build_d2d_path(
+    factory: &ID2D1Factory1,
+    cmds: &[PathCmd],
+    offset: (f32, f32),
+) -> Option<ID2D1PathGeometry> {
+    if cmds.is_empty() {
+        return None;
+    }
+    let geom = unsafe { factory.CreatePathGeometry().ok()? };
+    let sink = unsafe { geom.Open().ok()? };
+    let (ox, oy) = offset;
+    let mut open = false;
+    unsafe {
+        for &cmd in cmds {
+            match cmd {
+                PathCmd::MoveTo(p) => {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    }
+                    sink.BeginFigure(
+                        D2D_POINT_2F {
+                            x: p.x + ox,
+                            y: p.y + oy,
+                        },
+                        D2D1_FIGURE_BEGIN_FILLED,
+                    );
+                    open = true;
+                }
+                PathCmd::LineTo(p) => {
+                    if open {
+                        sink.AddLine(D2D_POINT_2F {
+                            x: p.x + ox,
+                            y: p.y + oy,
+                        });
+                    }
+                }
+                PathCmd::CubicTo(c1, c2, to) => {
+                    if open {
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: D2D_POINT_2F {
+                                x: c1.x + ox,
+                                y: c1.y + oy,
+                            },
+                            point2: D2D_POINT_2F {
+                                x: c2.x + ox,
+                                y: c2.y + oy,
+                            },
+                            point3: D2D_POINT_2F {
+                                x: to.x + ox,
+                                y: to.y + oy,
+                            },
+                        });
+                    }
+                }
+                PathCmd::Close => {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                }
+            }
+        }
+        if open {
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink.Close().ok()?;
+    }
+    Some(geom.into())
+}
+
+unsafe fn make_linear_gradient(
+    ctx: &ID2D1DeviceContext,
+    stops: &[D2D1_GRADIENT_STOP],
+    start: D2D_POINT_2F,
+    end: D2D_POINT_2F,
+) -> Option<ID2D1LinearGradientBrush> {
+    let sc = unsafe {
+        ctx.CreateGradientStopCollection(
+            stops,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        )
+        .ok()?
+    };
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: start,
+        endPoint: end,
+    };
+    unsafe { ctx.CreateLinearGradientBrush(&props, None, &sc).ok() }
+}

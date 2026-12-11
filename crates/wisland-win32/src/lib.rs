@@ -1,14 +1,48 @@
+pub mod audio;
 pub mod capture;
 pub mod dcomp;
 pub mod hotkey;
+pub mod media;
+pub mod notify;
+pub mod system;
 pub mod tray;
 pub mod window;
 
+pub use audio::{AudioEndpoint, AudioStatus};
 pub use capture::{CapturedBackdrop, capture_screen_region, compute_luminance_and_sig};
 pub use dcomp::DirectCompositionHost;
 pub use hotkey::{HotkeyManager, parse_hotkey};
+pub use media::{MediaController, MediaState, select_session_index};
+pub use notify::{NotificationItem, ToastApp, WpnDbPoller, extract_toast_texts, parse_toast_xml};
+pub use system::{
+    ForegroundWindowState, RadioState, foreign_topmost_blockers, nearest_free_center,
+    query_foreground_state, query_radios,
+};
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{HitTestFn, IslandWindow, MouseButton, WinEvent, process_working_set_mb};
+
+fn on_winrt<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+                let _apartment = Apartment;
+                Some(work())
+            })
+            .ok()?
+            .join()
+            .ok()?
+    })
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Win32Error {
