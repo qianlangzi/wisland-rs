@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture;
+pub mod clash_launch;
 pub mod clipboard;
 pub mod dcomp;
 pub mod hotkey;
@@ -11,6 +12,10 @@ pub mod window;
 
 pub use audio::{AudioEndpoint, AudioStatus};
 pub use capture::{CapturedBackdrop, capture_screen_region, compute_luminance_and_sig};
+pub use clash_launch::{
+    ClashEndpoint, ClashMode, LauncherEntry, discover_clash_endpoint, expand_env_vars, launch_app,
+    parse_clash_controller_yaml, parse_clash_mode_json,
+};
 pub use clipboard::{
     ClipboardItem, ClipboardStore, is_excluded_format_name, read_clipboard_text, send_ctrl_v,
     write_clipboard_text,

@@ -1,5 +1,7 @@
 pub mod dsh;
+pub mod funds;
 pub mod lyrics;
+pub mod stocks;
 pub mod translate;
 pub mod weather;
 

@@ -1,6 +1,7 @@
 pub mod compact;
 pub mod d2d;
 pub mod expanded;
+pub mod pages_m4;
 pub mod popup;
 
 pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
@@ -8,6 +9,10 @@ pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe
 pub use expanded::{
     CardTone, ClipboardCardView, ExpandedHitZones, ExpandedRenderState, KnowledgeCardView, PageKey,
     TranslatePageView, layout_expanded_hit_zones,
+};
+pub use pages_m4::{
+    LauncherTileView, M4PagesData, MessageHistoryRow, StockRowView, WeatherHourView,
+    WeatherPageView,
 };
 pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 

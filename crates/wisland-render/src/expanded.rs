@@ -11,6 +11,10 @@ use wisland_core::state::{NAV_H, PAD};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
 use crate::compact::{TextFormats, d2d_color};
+use crate::pages_m4::{
+    M4PagesData, paint_controls_page, paint_home_page, paint_messages_page, paint_stocks_page,
+    paint_weather_page,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageKey {
@@ -127,6 +131,7 @@ pub struct ExpandedRenderState {
     pub translate: TranslatePageView,
     pub media_summary: String,
     pub volume_pct: u32,
+    pub m4: M4PagesData,
 }
 
 impl Default for ExpandedRenderState {
@@ -149,6 +154,7 @@ impl Default for ExpandedRenderState {
             },
             media_summary: "暂无正在播放的媒体".into(),
             volume_pct: 50,
+            m4: M4PagesData::default(),
         }
     }
 }
@@ -307,8 +313,8 @@ pub fn paint_expanded(
     let zones = layout_expanded_hit_zones(body, state);
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
-    let text3 = d2d_color(palette.text, palette.t3 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
+    let _ = text1;
 
     // 1. Top NavBar
     for &(key, r) in &zones.tabs {
@@ -392,87 +398,11 @@ pub fn paint_expanded(
         PageKey::Knowledge => paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha),
         PageKey::Clipboard => paint_clipboard_page(ctx, formats, content, &zones, palette, state, alpha),
         PageKey::Translate => paint_translate_page(ctx, formats, content, &zones, palette, state, alpha),
-        PageKey::Home => {
-            let card = RectF {
-                x: content.x,
-                y: content.y,
-                w: content.w,
-                h: 96.0,
-            };
-            fill_rounded(ctx, card, 14.0, d2d_color(palette.card, alpha));
-            draw_text_aligned(
-                ctx,
-                &formats.time_bold,
-                "媒体与快捷中心",
-                RectF {
-                    x: card.x + 16.0,
-                    y: card.y + 12.0,
-                    w: card.w - 32.0,
-                    h: 24.0,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-            draw_text_aligned(
-                ctx,
-                &formats.body_medium,
-                &state.media_summary,
-                RectF {
-                    x: card.x + 16.0,
-                    y: card.y + 44.0,
-                    w: card.w - 32.0,
-                    h: 24.0,
-                },
-                text2,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-        }
-        PageKey::Controls => {
-            let card = RectF {
-                x: content.x,
-                y: content.y,
-                w: content.w,
-                h: 84.0,
-            };
-            fill_rounded(ctx, card, 14.0, d2d_color(palette.card, alpha));
-            let label = format!("系统音量：{}%", state.volume_pct);
-            draw_text_aligned(
-                ctx,
-                &formats.body_medium,
-                &label,
-                RectF {
-                    x: card.x + 16.0,
-                    y: card.y + 14.0,
-                    w: card.w - 32.0,
-                    h: 24.0,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-        }
-        other => {
-            let card = RectF {
-                x: content.x,
-                y: content.y,
-                w: content.w,
-                h: 96.0,
-            };
-            fill_rounded(ctx, card, 14.0, d2d_color(palette.card, alpha));
-            let title = format!("{}板块（M4 接入实时数据）", other.label());
-            draw_text_aligned(
-                ctx,
-                &formats.body_medium,
-                &title,
-                RectF {
-                    x: card.x + 16.0,
-                    y: card.y + 34.0,
-                    w: card.w - 32.0,
-                    h: 26.0,
-                },
-                text3,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
+        PageKey::Home => paint_home_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Messages => paint_messages_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
     }
 }
 

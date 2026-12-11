@@ -12,8 +12,8 @@ use wisland_core::theme::{Glyphs, ThemeMode, ThemeState, kind_color, kind_light_
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
     ActivityBanner, CardTone, ClipboardCardView, CompactRenderState, CompactViewMode,
-    ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LiquidGlassRenderer,
-    PageKey, layout_expanded_hit_zones,
+    ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LauncherTileView,
+    LiquidGlassRenderer, MessageHistoryRow, PageKey, layout_expanded_hit_zones,
 };
 use wisland_win32::tray::{
     CMD_EXIT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY,
@@ -22,8 +22,8 @@ use wisland_win32::tray::{
 use wisland_win32::{
     AudioEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager, IslandWindow,
     MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller,
-    capture_screen_region, process_working_set_mb, query_foreground_state, read_clipboard_text,
-    send_ctrl_v, write_clipboard_text,
+    capture_screen_region, discover_clash_endpoint, expand_env_vars, process_working_set_mb,
+    query_foreground_state, query_radios, read_clipboard_text, send_ctrl_v, write_clipboard_text,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -98,6 +98,17 @@ fn main() {
     }
     if let Some(model) = config.get_str("translate.model") {
         expanded.translate.platform_label = model.to_owned();
+    }
+    if let Some(city) = config.get_str("weather.city") {
+        expanded.m4.weather.city = city.to_owned();
+    }
+    expanded.m4.launcher = extract_launcher_tiles(&config);
+    expanded.m4.clash_mode = "rule".into();
+    if let Some(clash_dir) = config.get_str("clash.config_dir") {
+        let dir = PathBuf::from(expand_env_vars(clash_dir));
+        if discover_clash_endpoint(&dir).is_some() {
+            info!(?dir, "discovered Clash controller endpoint");
+        }
     }
 
     let (init_w, init_h) = compact.size_hint();
@@ -182,6 +193,9 @@ fn main() {
     let media_priority = extract_string_list(&config, "media.priority");
     let mut notify_poller = WpnDbPoller::new(extract_toast_apps(&config));
     let _ = notify_poller.poll();
+    let radios = query_radios();
+    expanded.m4.wifi_on = radios.wifi.unwrap_or(false);
+    expanded.m4.bt_on = radios.bluetooth.unwrap_or(false);
 
     let clip_path = PathBuf::from("data/clipboard.json");
     let clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
@@ -445,6 +459,14 @@ fn main() {
                     } else {
                         format!("{} · {}", m.title, m.artist)
                     };
+                    expanded.m4.media_title = m.title.clone();
+                    expanded.m4.media_artist = m.artist.clone();
+                    expanded.m4.media_playing = m.playing;
+                    expanded.m4.media_progress = if m.duration_s > 0.0 {
+                        (m.position_s / m.duration_s).clamp(0.0, 1.0) as f32
+                    } else {
+                        0.0
+                    };
                     compact.media_title = m.title;
                     compact.media_artist = m.artist;
                     compact.media_playing = m.playing;
@@ -477,10 +499,20 @@ fn main() {
                     } else {
                         Glyphs::MESSAGE
                     },
-                    title,
-                    sub: note.body,
+                    title: title.clone(),
+                    sub: note.body.clone(),
                     accent: Some(kind_color(&note.kind)),
                 });
+                expanded.m4.msg_history.insert(
+                    0,
+                    MessageHistoryRow {
+                        kind: note.kind.clone(),
+                        title,
+                        body: note.body,
+                        time_label: Local::now().format("%H:%M").to_string(),
+                    },
+                );
+                expanded.m4.msg_history.truncate(20);
                 if !compact.badges.contains(&note.kind) {
                     compact.badges.push(note.kind.clone());
                 }
@@ -654,6 +686,22 @@ fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMod
         (idx + ORDER.len() - 1) % ORDER.len()
     };
     ORDER[next]
+}
+
+fn extract_launcher_tiles(config: &Config) -> Vec<LauncherTileView> {
+    config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.to_owned();
+                    let path = item.get("path")?.as_str()?.to_owned();
+                    Some(LauncherTileView { name, path })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn extract_string_list(config: &Config, path: &str) -> Vec<String> {
