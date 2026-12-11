@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod compact;
 pub mod d2d;
 pub mod expanded;

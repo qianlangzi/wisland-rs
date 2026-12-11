@@ -17,8 +17,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_ENUM,
-    D2D1_PROPERTY_TYPE_FLOAT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Effect, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1CreateFactory,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -34,17 +35,19 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIAdapter1, IDXGIDevice, IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice,
+    IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
 };
 use windows::core::{IUnknown, Interface};
 use wisland_core::shape::{Edge, PathCmd, RectF};
 use wisland_core::state::{BREATH_STOPS, IslandPaths};
 use wisland_core::theme::{Palette, Rgba};
 
+use crate::brand::BrandIcons;
 use crate::compact::{CompactRenderState, TextFormats, d2d_color, paint_compact};
 use crate::expanded::{ExpandedRenderState, paint_expanded};
+use crate::popup::{PopupItem, paint_popup_card};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -86,6 +89,7 @@ pub struct LiquidGlassRenderer {
     d2d_ctx: ID2D1DeviceContext,
     _dwrite: IDWriteFactory,
     formats: TextFormats,
+    brands: BrandIcons,
     swap_chain: IDXGISwapChain1,
     target_bitmap: Option<ID2D1Bitmap1>,
     blur_effect: Option<ID2D1Effect>,
@@ -96,6 +100,59 @@ pub struct LiquidGlassRenderer {
 }
 
 impl LiquidGlassRenderer {
+    /// Shares the island's GPU device with an independent popup swapchain.
+    ///
+    /// # Safety
+    /// The visual must remain alive for the lifetime of the popup surface.
+    pub unsafe fn popup_surface(
+        &self,
+        visual: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        let device: IDXGIDevice = self._d3d_device.cast()?;
+        let factory: IDXGIFactory6 = unsafe { device.GetAdapter()?.GetParent()? };
+        let swap_chain = composition_swapchain(&factory, &self._d3d_device, visual, width, height)?;
+        let mut surface = Self {
+            _d3d_device: self._d3d_device.clone(),
+            d2d_factory: self.d2d_factory.clone(),
+            _d2d_device: self._d2d_device.clone(),
+            d2d_ctx: unsafe {
+                self._d2d_device
+                    .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
+            },
+            _dwrite: self._dwrite.clone(),
+            formats: self.formats.clone(),
+            brands: self.brands.clone(),
+            swap_chain,
+            target_bitmap: None,
+            blur_effect: None,
+            backdrop_bitmap: None,
+            adapter_name: self.adapter_name.clone(),
+            phys_width: width.max(1),
+            phys_height: height.max(1),
+        };
+        surface.bind_swapchain_target(96.0)?;
+        Ok(surface)
+    }
+
+    pub fn render_popup(
+        &self,
+        rect: RectF,
+        dpi: f32,
+        palette: &Palette,
+        item: &PopupItem,
+    ) -> Result<(), RenderError> {
+        unsafe {
+            self.d2d_ctx.SetDpi(96.0 * dpi, 96.0 * dpi);
+            self.d2d_ctx.BeginDraw();
+            self.d2d_ctx.Clear(Some(&D2D1_COLOR_F::default()));
+            paint_popup_card(&self.d2d_ctx, &self.formats, rect, palette, item);
+            self.d2d_ctx.EndDraw(None, None)?;
+            self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
     /// Creates a Direct3D 11 + Direct2D 1.3 + DirectWrite renderer bound to an `IDCompositionVisual`.
     ///
     /// # Safety
@@ -145,34 +202,15 @@ impl LiquidGlassRenderer {
 
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let formats = TextFormats::new(&dwrite, custom_font_family)?;
+        let brands = BrandIcons::load(&d2d_ctx);
 
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: phys_width.max(1),
-            Height: phys_height.max(1),
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: false.into(),
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
-        };
-        let swap_chain = unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc, None)? };
-
-        // Bind swapchain to the caller's DirectComposition visual without stealing its refcount.
-        let visual: IDCompositionVisual = unsafe {
-            let unk = IUnknown::from_raw_borrowed(&visual_ptr)
-                .ok_or(RenderError::NoAdapter)?;
-            unk.cast()?
-        };
-        unsafe {
-            visual.SetContent(&swap_chain)?;
-        }
+        let swap_chain = composition_swapchain(
+            &dxgi_factory,
+            &d3d_device,
+            visual_ptr,
+            phys_width,
+            phys_height,
+        )?;
 
         let blur_effect = unsafe { d2d_ctx.CreateEffect(&CLSID_D2D1GaussianBlur).ok() };
         if let Some(effect) = &blur_effect {
@@ -199,6 +237,7 @@ impl LiquidGlassRenderer {
             d2d_ctx,
             _dwrite: dwrite,
             formats,
+            brands,
             swap_chain,
             target_bitmap: None,
             blur_effect,
@@ -351,11 +390,13 @@ impl LiquidGlassRenderer {
             }
         }
 
-        // 2. Blurred backdrop + theme tint fill + breathing glow clipped to liquid contour
+        // 2. Blurred backdrop + theme tint fill + vertical sheen + breathing glow clipped to liquid contour
         let bb = frame.body_rect;
+        let has_backdrop =
+            frame.use_backdrop && self.blur_effect.is_some() && self.backdrop_bitmap.is_some();
         for geom in &geoms {
-            // 2a. Blurred backdrop if active
-            if frame.use_backdrop {
+            // 2a. Blurred backdrop if active; otherwise neutral fallback matching island.py:1561
+            if has_backdrop {
                 if let (Some(effect), Some(bmp)) = (&self.blur_effect, &self.backdrop_bitmap) {
                     unsafe {
                         if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
@@ -366,7 +407,9 @@ impl LiquidGlassRenderer {
                                     right: frame.viewport_logical.0,
                                     bottom: frame.viewport_logical.1,
                                 },
-                                geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                                geometricMask: std::mem::ManuallyDrop::new(Some(
+                                    geom.clone().into(),
+                                )),
                                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                 maskTransform: Matrix3x2::identity(),
                                 opacity: 1.0,
@@ -401,6 +444,13 @@ impl LiquidGlassRenderer {
                         }
                     }
                 }
+            } else {
+                unsafe {
+                    let fallback = d2d_color(Rgba::new(128, 128, 128, 200), 1.0);
+                    if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&fallback, None) {
+                        self.d2d_ctx.FillGeometry(geom, &b, None);
+                    }
+                }
             }
 
             // 2b. Theme tint (solid or angled gradient for "sky")
@@ -432,6 +482,34 @@ impl LiquidGlassRenderer {
                     .CreateSolidColorBrush(&d2d_color(frame.palette.tint, 1.0), None)
                 {
                     self.d2d_ctx.FillGeometry(geom, &b, None);
+                }
+
+                // 2b+. Vertical glass sheen matching island.py:1565-1569
+                let top_a = if frame.palette.dark { 14 } else { 26 };
+                let sheen_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: d2d_color(Rgba::new(255, 255, 255, top_a), 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.5,
+                        color: d2d_color(Rgba::new(255, 255, 255, 0), 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: d2d_color(Rgba::new(255, 255, 255, 10), 1.0),
+                    },
+                ];
+                if let Some(sb) = make_linear_gradient(
+                    &self.d2d_ctx,
+                    &sheen_stops,
+                    D2D_POINT_2F { x: 0.0, y: bb.y },
+                    D2D_POINT_2F {
+                        x: 0.0,
+                        y: bb.y + bb.h,
+                    },
+                ) {
+                    self.d2d_ctx.FillGeometry(geom, &sb, None);
                 }
             }
 
@@ -516,17 +594,86 @@ impl LiquidGlassRenderer {
                 ) {
                     self.d2d_ctx.DrawGeometry(geom, &rb, 1.0, None);
                 }
+
+                // 3b. Idle ambient rim shimmer gliding along far edge (island.py:1633-1644)
+                if frame.expanded_alpha < 0.05 {
+                    let t = frame.compact.map(|c| c.anim_time_s).unwrap_or(0.0);
+                    let ph = (t * 0.55).sin() * 0.5 + 0.5;
+                    let pt = match frame.edge {
+                        Edge::Top => D2D_POINT_2F {
+                            x: bb.x + bb.w * ph,
+                            y: bb.y + bb.h,
+                        },
+                        Edge::Bottom => D2D_POINT_2F {
+                            x: bb.x + bb.w * ph,
+                            y: bb.y,
+                        },
+                        Edge::Left => D2D_POINT_2F {
+                            x: bb.x + bb.w,
+                            y: bb.y + bb.h * ph,
+                        },
+                        Edge::Right => D2D_POINT_2F {
+                            x: bb.x,
+                            y: bb.y + bb.h * ph,
+                        },
+                    };
+                    let radius = (bb.w.max(bb.h) * 0.35).max(60.0);
+                    let shimmer_a = if frame.palette.dark { 55 } else { 80 };
+                    let shimmer_stops = [
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: d2d_color(Rgba::new(255, 255, 255, shimmer_a), 1.0),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: d2d_color(Rgba::new(255, 255, 255, 0), 1.0),
+                        },
+                    ];
+                    if let Some(rad) =
+                        make_radial_gradient(&self.d2d_ctx, &shimmer_stops, pt, radius)
+                    {
+                        self.d2d_ctx.DrawGeometry(geom, &rad, 1.0, None);
+                    }
+                }
             }
         }
 
-        // 4. CompactView / Expanded content layer (Direct2D + DirectWrite)
+        // 4. CompactView / Expanded content layer clipped to unified contour
+        let clip_geom = geoms.first();
+        let mut pushed_clip = false;
+        let mut mask_slot: Option<std::mem::ManuallyDrop<Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry>>> = None;
+        if let Some(geom) = clip_geom {
+            unsafe {
+                if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
+                    let lp = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: frame.viewport_logical.0,
+                            bottom: frame.viewport_logical.1,
+                        },
+                        geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.0,
+                        ..Default::default()
+                    };
+                    self.d2d_ctx.PushLayer(&lp, &layer);
+                    mask_slot = Some(lp.geometricMask);
+                    pushed_clip = true;
+                }
+            }
+        }
+
         if let Some(compact) = frame.compact {
             paint_compact(
                 &self.d2d_ctx,
                 &self.formats,
+                &self.brands,
                 frame.body_rect,
                 &frame.palette,
                 compact,
+                frame.edge,
                 frame.compact_alpha,
             );
         }
@@ -534,6 +681,7 @@ impl LiquidGlassRenderer {
             paint_expanded(
                 &self.d2d_ctx,
                 &self.formats,
+                &self.brands,
                 frame.body_rect,
                 &frame.palette,
                 expanded,
@@ -541,11 +689,53 @@ impl LiquidGlassRenderer {
             );
         }
 
+        if pushed_clip {
+            unsafe {
+                self.d2d_ctx.PopLayer();
+            }
+            if let Some(m) = mask_slot {
+                let _ = std::mem::ManuallyDrop::into_inner(m);
+            }
+        }
+
         unsafe {
             self.d2d_ctx.EndDraw(None, None)?;
             self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())
+    }
+}
+
+fn composition_swapchain(
+    factory: &IDXGIFactory6,
+    device: &ID3D11Device,
+    visual: *mut c_void,
+    width: u32,
+    height: u32,
+) -> Result<IDXGISwapChain1, RenderError> {
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: width.max(1),
+        Height: height.max(1),
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Stereo: false.into(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        Flags: 0,
+    };
+    unsafe {
+        let swap_chain = factory.CreateSwapChainForComposition(device, &desc, None)?;
+        let visual: IDCompositionVisual = IUnknown::from_raw_borrowed(&visual)
+            .ok_or(RenderError::NoAdapter)?
+            .cast()?;
+        visual.SetContent(&swap_chain)?;
+        Ok(swap_chain)
     }
 }
 
@@ -686,4 +876,30 @@ unsafe fn make_linear_gradient(
         endPoint: end,
     };
     unsafe { ctx.CreateLinearGradientBrush(&props, None, &sc).ok() }
+}
+
+unsafe fn make_radial_gradient(
+    ctx: &ID2D1DeviceContext,
+    stops: &[D2D1_GRADIENT_STOP],
+    center: D2D_POINT_2F,
+    radius: f32,
+) -> Option<ID2D1RadialGradientBrush> {
+    let sc = unsafe {
+        ctx.CreateGradientStopCollection(
+            stops,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        )
+        .ok()?
+    };
+    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+        center,
+        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe { ctx.CreateRadialGradientBrush(&props, None, &sc).ok() }
 }

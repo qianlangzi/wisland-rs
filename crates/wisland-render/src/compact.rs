@@ -1,17 +1,25 @@
-use wisland_core::shape::RectF;
-use wisland_core::theme::{Glyphs, Palette, Rgba, kind_color};
+use wisland_core::shape::{Edge, RectF};
+use wisland_core::theme::{Glyphs, Palette, Rgba};
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_DEMI_BOLD,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_DEMI_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{PCWSTR, w};
+
+use crate::brand::{BrandIcons, paint_kind_icon};
+
+const BADGE_ICON: f32 = 18.0;
+const IDLE_ICON_GAP: f32 = 5.0;
+const V_ICON: f32 = 12.0;
+const V_ICON_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompactViewMode {
@@ -77,10 +85,52 @@ impl Default for CompactRenderState {
 }
 
 impl CompactRenderState {
-    /// Returns the compact pill `(width, height)` matching `wisland/ui/compact.py`.
+    /// Returns the horizontal compact pill `(width, height)` matching `wisland/ui/compact.py`.
     pub fn size_hint(&self) -> (f32, f32) {
-        let nb = self.badges.len() as f32;
-        let badge_extra = if nb > 0.0 { nb * 18.0 + (nb - 1.0) * 5.0 + 12.0 } else { 0.0 };
+        self.size_hint_for_edge(Edge::Top)
+    }
+
+    /// Returns the compact pill `(width, height)` for horizontal (`Top`/`Bottom`) or vertical
+    /// (`Left`/`Right`) edge docking, matching `wisland/ui/compact.py::size_hint`.
+    pub fn size_hint_for_edge(&self, edge: Edge) -> (f32, f32) {
+        let nb = self.badges.len().min(6) as f32;
+        if matches!(edge, Edge::Left | Edge::Right) {
+            let strip = if nb > 0.0 {
+                nb * V_ICON + (nb - 1.0) * V_ICON_GAP
+            } else {
+                0.0
+            };
+            let extra = if strip > 0.0 { strip + 12.0 } else { 0.0 };
+            return match self.mode {
+                CompactViewMode::Volume => (44.0, 140.0),
+                CompactViewMode::Activity => {
+                    let has_sub = self.activity.as_ref().is_some_and(|a| !a.sub.is_empty());
+                    if has_sub { (80.0, 138.0) } else { (72.0, 116.0) }
+                }
+                CompactViewMode::Media => {
+                    if !self.media_playing && self.media_title.is_empty() {
+                        (52.0, 96.0 + extra)
+                    } else {
+                        (58.0, 150.0 + extra)
+                    }
+                }
+                CompactViewMode::Pet => (50.0, 100.0 + extra),
+                CompactViewMode::Clock => {
+                    let h = if self.weather_temp.is_some() {
+                        (18.0 + 5.0 + strip + 5.0 + 14.0 + 10.0).max(100.0)
+                    } else {
+                        (18.0 + 5.0 + strip + 10.0).max(86.0)
+                    };
+                    (42.0, h)
+                }
+            };
+        }
+
+        let badge_extra = if nb > 0.0 {
+            nb * BADGE_ICON + (nb - 1.0) * IDLE_ICON_GAP + 12.0
+        } else {
+            0.0
+        };
         match self.mode {
             CompactViewMode::Volume => (260.0, 40.0),
             CompactViewMode::Activity => {
@@ -89,7 +139,7 @@ impl CompactRenderState {
                     .as_ref()
                     .map(|a| a.title.chars().count() + a.sub.chars().count())
                     .unwrap_or(8) as f32;
-                ((120.0 + chars * 11.0).clamp(220.0, 440.0), 40.0)
+                ((120.0 + chars * 11.0).clamp(220.0, 460.0), 40.0)
             }
             CompactViewMode::Media => {
                 if !self.media_playing && self.media_title.is_empty() {
@@ -106,7 +156,7 @@ impl CompactRenderState {
                 let base = if self.weather_temp.is_some() {
                     214.0
                 } else {
-                    156.0
+                    150.0
                 };
                 (base + badge_extra, 34.0)
             }
@@ -114,12 +164,21 @@ impl CompactRenderState {
     }
 }
 
+#[derive(Clone)]
 pub struct TextFormats {
     pub time_bold: IDWriteTextFormat,
+    pub nav_bold: IDWriteTextFormat,
+    pub title_sm: IDWriteTextFormat,
     pub body_medium: IDWriteTextFormat,
     pub body_sub: IDWriteTextFormat,
+    pub label_sm: IDWriteTextFormat,
+    pub num_big: IDWriteTextFormat,
+    pub temp_hero: IDWriteTextFormat,
+    pub icon_xs: IDWriteTextFormat,
     pub icon_sm: IDWriteTextFormat,
     pub icon_md: IDWriteTextFormat,
+    pub icon_lg: IDWriteTextFormat,
+    pub icon_hero: IDWriteTextFormat,
 }
 
 impl TextFormats {
@@ -128,6 +187,11 @@ impl TextFormats {
             custom_family.trim()
         } else {
             "Microsoft YaHei UI"
+        };
+        let num_family = if !custom_family.trim().is_empty() {
+            custom_family.trim()
+        } else {
+            "Segoe UI Variable Display"
         };
         let make = |family: &str, size: f32, weight| -> windows::core::Result<IDWriteTextFormat> {
             let fam_w: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
@@ -150,10 +214,18 @@ impl TextFormats {
         };
         Ok(Self {
             time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
-            body_medium: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
+            title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
+            body_medium: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
             body_sub: make(ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            label_sm: make(ui_family, 10.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
+            temp_hero: make(num_family, 44.0, DWRITE_FONT_WEIGHT_LIGHT)?,
+            icon_xs: make("Segoe Fluent Icons", 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             icon_sm: make("Segoe Fluent Icons", 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             icon_md: make("Segoe Fluent Icons", 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_lg: make("Segoe Fluent Icons", 18.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_hero: make("Segoe Fluent Icons", 42.0, DWRITE_FONT_WEIGHT_NORMAL)?,
         })
     }
 }
@@ -195,18 +267,26 @@ fn draw_text(
 }
 
 /// Renders the Wisland compact pill content (Clock / Pet / Media / Volume / Activity)
-/// directly onto the Direct2D GPU context with DirectWrite crisp typography.
+/// directly onto the Direct2D GPU context with DirectWrite typography and brand icon chips.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_compact(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
+    brands: &BrandIcons,
     body: RectF,
     palette: &Palette,
     state: &CompactRenderState,
+    edge: Edge,
     alpha: f32,
 ) {
-    if alpha <= 0.01 || body.w < 40.0 || body.h < 22.0 {
+    if alpha <= 0.01 || body.w < 32.0 || body.h < 22.0 {
         return;
     }
+    if matches!(edge, Edge::Left | Edge::Right) {
+        paint_compact_vertical(ctx, formats, brands, body, palette, state, alpha);
+        return;
+    }
+
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
 
@@ -218,7 +298,7 @@ pub fn paint_compact(
                 &formats.time_bold,
                 &state.time_text,
                 D2D_RECT_F {
-                    left: body.x + 16.0,
+                    left: body.x + 18.0,
                     top: body.y,
                     right: body.x + 84.0,
                     bottom: body.y + body.h,
@@ -227,8 +307,24 @@ pub fn paint_compact(
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             );
 
-            // Center: unread notification source dots/chips
-            paint_badges(ctx, body, &state.badges, alpha);
+            // Center: unread notification source brand chips
+            let right_w = if state.weather_temp.is_some() {
+                72.0
+            } else {
+                14.0
+            };
+            paint_badges(
+                ctx,
+                brands,
+                RectF {
+                    x: body.x + 74.0,
+                    y: body.y,
+                    w: (body.w - 74.0 - right_w).max(0.0),
+                    h: body.h,
+                },
+                &state.badges,
+                alpha,
+            );
 
             // Right: weather glyph + temperature
             if let Some(temp) = &state.weather_temp {
@@ -254,7 +350,7 @@ pub fn paint_compact(
                     D2D_RECT_F {
                         left: body.x + body.w - 44.0,
                         top: body.y,
-                        right: body.x + body.w - 14.0,
+                        right: body.x + body.w - 16.0,
                         bottom: body.y + body.h,
                     },
                     text1,
@@ -263,21 +359,72 @@ pub fn paint_compact(
             }
         }
         CompactViewMode::Pet => {
-            paint_pet_face(ctx, body, palette, state, alpha);
-            paint_badges(
+            let nb = state.badges.len().min(6) as f32;
+            let badge_w = if nb > 0.0 {
+                nb * BADGE_ICON + (nb - 1.0) * IDLE_ICON_GAP + 14.0
+            } else {
+                0.0
+            };
+            let cx = body.x + (body.w - badge_w) * 0.5;
+            let cy = body.y + body.h * 0.5;
+            paint_pet_eyes(
                 ctx,
-                RectF {
-                    x: body.x + body.w - 54.0,
-                    y: body.y,
-                    w: 44.0,
-                    h: body.h,
-                },
-                &state.badges,
+                cx,
+                cy,
+                0.76,
+                state.pet_look,
+                state.pet_blink,
+                state.pet_surprise,
+                palette,
                 alpha,
             );
+            if badge_w > 0.0 {
+                paint_badges(
+                    ctx,
+                    brands,
+                    RectF {
+                        x: body.x + body.w - badge_w - 6.0,
+                        y: body.y,
+                        w: badge_w,
+                        h: body.h,
+                    },
+                    &state.badges,
+                    alpha,
+                );
+            }
         }
         CompactViewMode::Media => {
-            // Left: rounded music accent chip
+            if !state.media_playing && state.media_title.is_empty() {
+                draw_text(
+                    ctx,
+                    &formats.icon_sm,
+                    &Glyphs::MUSIC.to_string(),
+                    D2D_RECT_F {
+                        left: body.x + 16.0,
+                        top: body.y,
+                        right: body.x + 36.0,
+                        bottom: body.y + body.h,
+                    },
+                    text2,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+                draw_text(
+                    ctx,
+                    &formats.body_medium,
+                    "未在播放",
+                    D2D_RECT_F {
+                        left: body.x + 40.0,
+                        top: body.y,
+                        right: body.x + body.w - 16.0,
+                        bottom: body.y + body.h,
+                    },
+                    text2,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                );
+                return;
+            }
+
+            // Left: soft rounded cover chip matching compact.py
             let chip_r = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: body.x + 10.0,
@@ -288,9 +435,9 @@ pub fn paint_compact(
                 radiusX: 6.0,
                 radiusY: 6.0,
             };
+            let chip_bg = d2d_color(palette.card, (1.4 * alpha).min(1.0));
             unsafe {
-                if let Ok(b) = ctx.CreateSolidColorBrush(&d2d_color(palette.on, 0.85 * alpha), None)
-                {
+                if let Ok(b) = ctx.CreateSolidColorBrush(&chip_bg, None) {
                     ctx.FillRoundedRectangle(&chip_r, &b);
                 }
             }
@@ -299,11 +446,18 @@ pub fn paint_compact(
                 &formats.icon_sm,
                 &Glyphs::MUSIC.to_string(),
                 chip_r.rect,
-                d2d_color(palette.on_fg, alpha),
+                d2d_color(palette.text, 0.85 * alpha),
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
 
-            // Center: lyric line or title - artist
+            let nb = state.badges.len().min(6) as f32;
+            let badge_w = if nb > 0.0 {
+                nb * BADGE_ICON + (nb - 1.0) * IDLE_ICON_GAP + 8.0
+            } else {
+                0.0
+            };
+
+            // Center: lyric line or title · artist
             let label = state
                 .lyric_line
                 .as_deref()
@@ -323,23 +477,56 @@ pub fn paint_compact(
                 D2D_RECT_F {
                     left: body.x + 40.0,
                     top: body.y,
-                    right: body.x + body.w - 58.0,
+                    right: body.x + body.w - 76.0 - badge_w,
+                    bottom: body.y + body.h,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+
+            // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional badges
+            let eq_x = body.x + body.w - 68.0 - badge_w;
+            paint_equalizer(
+                ctx,
+                eq_x,
+                body.y + body.h * 0.5,
+                state.audio_peak,
+                state.media_playing,
+                state.anim_time_s,
+                d2d_color(palette.text, 0.82 * alpha),
+            );
+            let play_glyph = if state.media_playing {
+                Glyphs::PAUSE
+            } else {
+                Glyphs::PLAY
+            };
+            draw_text(
+                ctx,
+                &formats.icon_xs,
+                &play_glyph.to_string(),
+                D2D_RECT_F {
+                    left: eq_x + 28.0,
+                    top: body.y,
+                    right: eq_x + 52.0,
                     bottom: body.y + body.h,
                 },
                 text1,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
-
-            // Right: 4-bar live WASAPI equalizer
-            paint_equalizer(
-                ctx,
-                body.x + body.w - 48.0,
-                body.y + body.h * 0.5,
-                state.audio_peak,
-                state.media_playing,
-                state.anim_time_s,
-                d2d_color(palette.on, alpha),
-            );
+            if badge_w > 0.0 {
+                paint_badges(
+                    ctx,
+                    brands,
+                    RectF {
+                        x: body.x + body.w - badge_w - 8.0,
+                        y: body.y,
+                        w: badge_w,
+                        h: body.h,
+                    },
+                    &state.badges,
+                    alpha,
+                );
+            }
         }
         CompactViewMode::Volume => {
             let icon = if state.muted || state.volume <= 0.001 {
@@ -365,41 +552,49 @@ pub fn paint_compact(
 
             let bar_x = body.x + 44.0;
             let bar_w = (body.w - 98.0).max(40.0);
-            let bar_y = body.y + (body.h - 6.0) * 0.5;
+            let bar_y = body.y + (body.h - 5.0) * 0.5;
             let track = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: bar_x,
                     top: bar_y,
                     right: bar_x + bar_w,
-                    bottom: bar_y + 6.0,
+                    bottom: bar_y + 5.0,
                 },
-                radiusX: 3.0,
-                radiusY: 3.0,
+                radiusX: 2.5,
+                radiusY: 2.5,
             };
-            let fill_w = bar_w * if state.muted { 0.0 } else { state.volume.clamp(0.0, 1.0) };
+            let fill_w = bar_w
+                * if state.muted {
+                    0.0
+                } else {
+                    state.volume.clamp(0.0, 1.0)
+                };
             let fill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: bar_x,
                     top: bar_y,
                     right: bar_x + fill_w.max(0.0),
-                    bottom: bar_y + 6.0,
+                    bottom: bar_y + 5.0,
                 },
-                radiusX: 3.0,
-                radiusY: 3.0,
+                radiusX: 2.5,
+                radiusY: 2.5,
             };
             unsafe {
                 if let Ok(tb) = ctx.CreateSolidColorBrush(&d2d_color(palette.track, alpha), None) {
                     ctx.FillRoundedRectangle(&track, &tb);
                 }
                 if fill_w > 1.0 {
-                    if let Ok(fb) =
-                        ctx.CreateSolidColorBrush(&d2d_color(palette.fill, alpha), None)
+                    if let Ok(fb) = ctx.CreateSolidColorBrush(&d2d_color(palette.fill, alpha), None)
                     {
                         ctx.FillRoundedRectangle(&fill, &fb);
                     }
                 }
             }
-            let pct = format!("{}%", (state.volume.clamp(0.0, 1.0) * 100.0).round() as u32);
+            let pct = if state.muted {
+                "静音".to_string()
+            } else {
+                format!("{}%", (state.volume.clamp(0.0, 1.0) * 100.0).round() as u32)
+            };
             draw_text(
                 ctx,
                 &formats.body_sub,
@@ -453,61 +648,433 @@ pub fn paint_compact(
     }
 }
 
-fn paint_badges(ctx: &ID2D1DeviceContext, rect: RectF, badges: &[String], alpha: f32) {
-    if badges.is_empty() {
-        return;
-    }
-    let r = 4.0_f32;
-    let gap = 12.0_f32;
-    let total = (badges.len() as f32 - 1.0) * gap;
-    let mut cx = rect.x + rect.w * 0.5 - total * 0.5;
-    let cy = rect.y + rect.h * 0.5;
-    for kind in badges.iter().take(6) {
-        let col = d2d_color(kind_color(kind), alpha);
-        unsafe {
-            if let Ok(b) = ctx.CreateSolidColorBrush(&col, None) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cx, y: cy },
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &b,
-                );
-            }
-        }
-        cx += gap;
-    }
-}
-
-fn paint_pet_face(
+fn paint_compact_vertical(
     ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    brands: &BrandIcons,
     body: RectF,
     palette: &Palette,
     state: &CompactRenderState,
     alpha: f32,
 ) {
-    let cx = body.x + body.w * 0.5 + state.pet_look.0 * 6.0;
-    let cy = body.y + body.h * 0.5 + state.pet_look.1 * 2.5;
-    let eye_gap = 12.0;
-    let eye_w = 5.5 + state.pet_surprise * 1.5;
-    let open = (1.0 - state.pet_blink.clamp(0.0, 0.92)).max(0.12);
-    let eye_h = (11.0 + state.pet_surprise * 3.0) * open;
+    let text1 = d2d_color(palette.text, alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * alpha);
+    let cx = body.x + body.w * 0.5;
 
-    let col = d2d_color(palette.text, 0.95 * alpha);
+    match state.mode {
+        CompactViewMode::Clock => {
+            let n = state.badges.len().min(6);
+            let strip = if n > 0 {
+                n as f32 * V_ICON + (n - 1) as f32 * V_ICON_GAP
+            } else {
+                0.0
+            };
+            let has_w = state.weather_temp.is_some();
+            let block = 18.0
+                + if n > 0 { 5.0 + strip } else { 0.0 }
+                + if has_w { 19.0 } else { 0.0 };
+            let y0 = body.y + (body.h - block) * 0.5;
+            draw_text(
+                ctx,
+                &formats.nav_bold,
+                &state.time_text,
+                D2D_RECT_F {
+                    left: body.x + 2.0,
+                    top: y0,
+                    right: body.x + body.w - 2.0,
+                    bottom: y0 + 18.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let mut cur_y = y0 + 22.0;
+            for kind in state.badges.iter().take(6) {
+                paint_kind_icon(
+                    ctx,
+                    brands,
+                    RectF {
+                        x: cx - V_ICON * 0.5,
+                        y: cur_y,
+                        w: V_ICON,
+                        h: V_ICON,
+                    },
+                    kind,
+                    alpha,
+                );
+                cur_y += V_ICON + V_ICON_GAP;
+            }
+            if let Some(temp) = &state.weather_temp {
+                let wy = if n > 0 { cur_y + 3.0 } else { y0 + 20.0 };
+                draw_text(
+                    ctx,
+                    &formats.label_sm,
+                    temp,
+                    D2D_RECT_F {
+                        left: body.x + 2.0,
+                        top: wy,
+                        right: body.x + body.w - 2.0,
+                        bottom: wy + 15.0,
+                    },
+                    text2,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+        }
+        CompactViewMode::Pet => {
+            paint_pet_eyes(
+                ctx,
+                cx,
+                body.y + 44.0,
+                0.62,
+                state.pet_look,
+                state.pet_blink,
+                state.pet_surprise,
+                palette,
+                alpha,
+            );
+            paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
+        }
+        CompactViewMode::Media => {
+            let chip = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 14.0,
+                    top: body.y + 10.0,
+                    right: cx + 14.0,
+                    bottom: body.y + 38.0,
+                },
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
+            unsafe {
+                if let Ok(b) =
+                    ctx.CreateSolidColorBrush(&d2d_color(palette.card, (1.4 * alpha).min(1.0)), None)
+                {
+                    ctx.FillRoundedRectangle(&chip, &b);
+                }
+            }
+            draw_text(
+                ctx,
+                &formats.icon_sm,
+                &Glyphs::MUSIC.to_string(),
+                chip.rect,
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let title = if state.media_title.is_empty() {
+                "未在播放"
+            } else {
+                state.media_title.as_str()
+            };
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                title,
+                D2D_RECT_F {
+                    left: body.x + 4.0,
+                    top: body.y + 44.0,
+                    right: body.x + body.w - 4.0,
+                    bottom: body.y + 62.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            paint_equalizer(
+                ctx,
+                cx - 10.0,
+                body.y + 84.0,
+                state.audio_peak,
+                state.media_playing,
+                state.anim_time_s,
+                d2d_color(palette.text, 0.82 * alpha),
+            );
+            let play_glyph = if state.media_playing {
+                Glyphs::PAUSE
+            } else {
+                Glyphs::PLAY
+            };
+            draw_text(
+                ctx,
+                &formats.icon_xs,
+                &play_glyph.to_string(),
+                D2D_RECT_F {
+                    left: cx - 11.0,
+                    top: body.y + 98.0,
+                    right: cx + 11.0,
+                    bottom: body.y + 120.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
+        }
+        CompactViewMode::Volume => {
+            let icon = if state.muted || state.volume <= 0.001 {
+                Glyphs::MUTE
+            } else {
+                Glyphs::VOLUME
+            };
+            draw_text(
+                ctx,
+                &formats.icon_sm,
+                &icon.to_string(),
+                D2D_RECT_F {
+                    left: body.x,
+                    top: body.y + 10.0,
+                    right: body.x + body.w,
+                    bottom: body.y + 30.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let val = if state.muted {
+                "静音".to_string()
+            } else {
+                format!("{}", (state.volume.clamp(0.0, 1.0) * 100.0).round() as u32)
+            };
+            draw_text(
+                ctx,
+                &formats.body_sub,
+                &val,
+                D2D_RECT_F {
+                    left: body.x,
+                    top: body.y + 30.0,
+                    right: body.x + body.w,
+                    bottom: body.y + 48.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let track_h = (body.h - 84.0).max(20.0);
+            let track = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 2.5,
+                    top: body.y + 52.0,
+                    right: cx + 2.5,
+                    bottom: body.y + 52.0 + track_h,
+                },
+                radiusX: 2.5,
+                radiusY: 2.5,
+            };
+            let fill_h = if state.muted {
+                0.0
+            } else {
+                track_h * state.volume.clamp(0.0, 1.0)
+            };
+            unsafe {
+                if let Ok(tb) = ctx.CreateSolidColorBrush(&d2d_color(palette.track, alpha), None) {
+                    ctx.FillRoundedRectangle(&track, &tb);
+                }
+                if fill_h > 1.0 {
+                    let fill = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: track.rect.left,
+                            top: track.rect.bottom - fill_h,
+                            right: track.rect.right,
+                            bottom: track.rect.bottom,
+                        },
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    };
+                    if let Ok(fb) = ctx.CreateSolidColorBrush(&d2d_color(palette.text, alpha), None)
+                    {
+                        ctx.FillRoundedRectangle(&fill, &fb);
+                    }
+                }
+            }
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                "音量",
+                D2D_RECT_F {
+                    left: body.x,
+                    top: body.y + body.h - 20.0,
+                    right: body.x + body.w,
+                    bottom: body.y + body.h - 6.0,
+                },
+                text3,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+        CompactViewMode::Activity => {
+            if let Some(act) = &state.activity {
+                let acc = act.accent.unwrap_or(palette.on);
+                draw_text(
+                    ctx,
+                    &formats.icon_md,
+                    &act.glyph.to_string(),
+                    D2D_RECT_F {
+                        left: body.x,
+                        top: body.y + 18.0,
+                        right: body.x + body.w,
+                        bottom: body.y + 42.0,
+                    },
+                    d2d_color(acc, alpha),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+                draw_text(
+                    ctx,
+                    &formats.label_sm,
+                    &act.title,
+                    D2D_RECT_F {
+                        left: body.x + 4.0,
+                        top: body.y + 46.0,
+                        right: body.x + body.w - 4.0,
+                        bottom: body.y + 68.0,
+                    },
+                    text1,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+                if !act.sub.is_empty() {
+                    draw_text(
+                        ctx,
+                        &formats.label_sm,
+                        &act.sub,
+                        D2D_RECT_F {
+                            left: body.x + 4.0,
+                            top: body.y + 70.0,
+                            right: body.x + body.w - 4.0,
+                            bottom: body.y + 92.0,
+                        },
+                        text2,
+                        DWRITE_TEXT_ALIGNMENT_CENTER,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn paint_v_badge_column(
+    ctx: &ID2D1DeviceContext,
+    brands: &BrandIcons,
+    body: RectF,
+    badges: &[String],
+    alpha: f32,
+) {
+    if badges.is_empty() {
+        return;
+    }
+    let n = badges.len().min(6);
+    let strip = n as f32 * V_ICON + (n - 1) as f32 * V_ICON_GAP;
+    let x = body.x + body.w * 0.5 - V_ICON * 0.5;
+    let mut y = body.y + body.h - 6.0 - strip;
+    for kind in badges.iter().take(6) {
+        paint_kind_icon(
+            ctx,
+            brands,
+            RectF {
+                x,
+                y,
+                w: V_ICON,
+                h: V_ICON,
+            },
+            kind,
+            alpha,
+        );
+        y += V_ICON + V_ICON_GAP;
+    }
+}
+
+fn paint_badges(
+    ctx: &ID2D1DeviceContext,
+    brands: &BrandIcons,
+    rect: RectF,
+    badges: &[String],
+    alpha: f32,
+) {
+    if badges.is_empty() || rect.w < BADGE_ICON {
+        return;
+    }
+    let n = badges.len().min(6);
+    let total = n as f32 * BADGE_ICON + (n - 1) as f32 * IDLE_ICON_GAP;
+    let mut x = rect.x + (rect.w - total) * 0.5;
+    let y = rect.y + (rect.h - BADGE_ICON) * 0.5;
+    for kind in badges.iter().take(6) {
+        paint_kind_icon(
+            ctx,
+            brands,
+            RectF {
+                x,
+                y,
+                w: BADGE_ICON,
+                h: BADGE_ICON,
+            },
+            kind,
+            alpha,
+        );
+        x += BADGE_ICON + IDLE_ICON_GAP;
+    }
+}
+
+/// Shared minimalist glowing-eyes PetFace matching `wisland/ui/compact.py::PetFace`
+/// (used in both CompactView Pet mode at scale ~0.76 and HomePage PetWidget at scale 2.3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_pet_eyes(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    look: (f32, f32),
+    blink: f32,
+    surprise: f32,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let lx = look.0.clamp(-1.0, 1.0);
+    let ly = look.1.clamp(-1.0, 1.0);
+    let b = blink.clamp(0.0, 0.92);
+    let wide = surprise.clamp(-0.3, 1.0);
+    let base_w = 11.0 * s;
+    let base_h = 15.0 * s;
+    let gap = 15.0 * s;
+
+    let eye_col = d2d_color(palette.text, 0.95 * alpha);
+    let glow_col = if palette.dark {
+        d2d_color(palette.on, 0.22 * alpha)
+    } else {
+        d2d_color(Rgba::new(0, 0, 0, 0), 0.0)
+    };
+
     unsafe {
-        if let Ok(brush) = ctx.CreateSolidColorBrush(&col, None) {
-            for sign in [-1.0_f32, 1.0_f32] {
-                let ex = cx + sign * eye_gap;
+        let eye_brush = ctx.CreateSolidColorBrush(&eye_col, None).ok();
+        let glow_brush = if palette.dark {
+            ctx.CreateSolidColorBrush(&glow_col, None).ok()
+        } else {
+            None
+        };
+        if let Some(brush) = eye_brush {
+            for side in [-1.0_f32, 1.0_f32] {
+                let curious = 1.0 + 0.22 * (lx * side).max(0.0);
+                let w = base_w * (1.0 + 0.12 * wide) * (1.0 + 0.25 * b);
+                let h = (base_h * curious * (1.0 + 0.18 * wide) * (1.0 - 0.88 * b)).max(2.0 * s);
+                let ex = cx + side * (gap * 0.5 + base_w * 0.5) + lx * 5.0 * s;
+                let ey = cy + ly * 3.0 * s;
+                let rad = (w * 0.48).min(h * 0.48);
+
+                if let Some(gb) = &glow_brush {
+                    let grr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: ex - w * 0.5 - 2.2 * s,
+                            top: ey - h * 0.5 - 2.2 * s,
+                            right: ex + w * 0.5 + 2.2 * s,
+                            bottom: ey + h * 0.5 + 2.2 * s,
+                        },
+                        radiusX: rad + 2.2 * s,
+                        radiusY: rad + 2.2 * s,
+                    };
+                    ctx.FillRoundedRectangle(&grr, gb);
+                }
+
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: ex - eye_w * 0.5,
-                        top: cy - eye_h * 0.5,
-                        right: ex + eye_w * 0.5,
-                        bottom: cy + eye_h * 0.5,
+                        left: ex - w * 0.5,
+                        top: ey - h * 0.5,
+                        right: ex + w * 0.5,
+                        bottom: ey + h * 0.5,
                     },
-                    radiusX: eye_w * 0.5,
-                    radiusY: eye_w * 0.5,
+                    radiusX: rad,
+                    radiusY: rad,
                 };
                 ctx.FillRoundedRectangle(&rr, &brush);
             }
@@ -533,17 +1100,17 @@ fn paint_equalizer(
         if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
             for i in 0..4 {
                 let phase = (t * 6.5 + i as f32 * 1.15).sin() * 0.5 + 0.5;
-                let h = 4.0 + 12.0 * amp * (0.35 + 0.65 * phase);
-                let bx = x + i as f32 * 6.0;
+                let h = 3.0 + 11.0 * amp * (0.35 + 0.65 * phase);
+                let bx = x + i as f32 * 5.6;
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: bx,
                         top: cy - h * 0.5,
-                        right: bx + 3.0,
+                        right: bx + 2.6,
                         bottom: cy + h * 0.5,
                     },
-                    radiusX: 1.5,
-                    radiusY: 1.5,
+                    radiusX: 1.3,
+                    radiusY: 1.3,
                 };
                 ctx.FillRoundedRectangle(&rr, &brush);
             }

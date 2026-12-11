@@ -1,6 +1,6 @@
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -10,6 +10,7 @@ use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{NAV_H, PAD};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
+use crate::brand::BrandIcons;
 use crate::compact::{TextFormats, d2d_color};
 use crate::pages_m4::{
     M4PagesData, paint_controls_page, paint_home_page, paint_messages_page, paint_stocks_page,
@@ -80,6 +81,20 @@ impl PageKey {
             Self::Knowledge => Glyphs::BOLT,
         }
     }
+
+    /// Preferred page content height matching `wisland/ui/pages/*.py`.
+    pub const fn preferred_height(self) -> f32 {
+        match self {
+            Self::Home => 240.0,
+            Self::Messages => 270.0,
+            Self::Stocks => 330.0,
+            Self::Weather => 318.0,
+            Self::Controls => 202.0,
+            Self::Clipboard => 400.0,
+            Self::Translate => 330.0,
+            Self::Knowledge => 400.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +132,7 @@ pub struct TranslatePageView {
     pub source_text: String,
     pub result_text: String,
     pub busy: bool,
+    pub can_copy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +145,8 @@ pub struct ExpandedRenderState {
     pub knowledge_query: String,
     pub knowledge_cards: Vec<KnowledgeCardView>,
     pub clipboard_cards: Vec<ClipboardCardView>,
+    pub knowledge_offset: usize,
+    pub clipboard_offset: usize,
     pub translate: TranslatePageView,
     pub media_summary: String,
     pub volume_pct: u32,
@@ -147,12 +165,15 @@ impl Default for ExpandedRenderState {
             knowledge_query: String::new(),
             knowledge_cards: Vec::new(),
             clipboard_cards: Vec::new(),
+            knowledge_offset: 0,
+            clipboard_offset: 0,
             translate: TranslatePageView {
                 platform_label: "DeepSeek · deepseek-flash".into(),
                 target_lang: "简体中文".into(),
                 source_text: String::new(),
                 result_text: String::new(),
                 busy: false,
+                can_copy: false,
             },
             media_summary: "暂无正在播放的媒体".into(),
             volume_pct: 50,
@@ -171,11 +192,17 @@ pub struct ExpandedHitZones {
     pub knowledge_cards: Vec<(String, RectF)>,
     pub knowledge_filters: Vec<(&'static str, RectF)>,
     pub translate_clip_btn: Option<RectF>,
+    pub translate_source: Option<RectF>,
+    pub translate_copy_btn: Option<RectF>,
     pub media_prev: Option<RectF>,
     pub media_play: Option<RectF>,
     pub media_next: Option<RectF>,
+    pub media_timeline: Option<RectF>,
+    pub message_tiles: Vec<(String, RectF)>,
     pub launcher_tiles: Vec<(String, RectF)>,
     pub stock_subtabs: Vec<(usize, RectF)>,
+    pub stock_action_btn: Option<RectF>,
+    pub stock_research_report: Option<RectF>,
     pub volume_slider: Option<RectF>,
     pub clash_modes: Vec<(&'static str, RectF)>,
 }
@@ -195,11 +222,30 @@ impl ExpandedHitZones {
             .map(|(id, _)| id.as_str())
     }
 
+    pub fn hit_knowledge_card(&self, pt: PointF) -> Option<&str> {
+        self.knowledge_cards
+            .iter()
+            .find(|(_, rect)| contains(*rect, pt))
+            .map(|(id, _)| id.as_str())
+    }
+
     pub fn hit_knowledge_filter(&self, pt: PointF) -> Option<&'static str> {
         self.knowledge_filters
             .iter()
             .find(|(_, r)| contains(*r, pt))
             .map(|(f, _)| *f)
+    }
+
+    pub fn hit_media_timeline(&self, pt: PointF) -> Option<f64> {
+        let rect = self.media_timeline?;
+        contains(rect, pt).then(|| f64::from(((pt.x - rect.x) / rect.w).clamp(0.0, 1.0)))
+    }
+
+    pub fn hit_message(&self, pt: PointF) -> Option<&str> {
+        self.message_tiles
+            .iter()
+            .find(|(_, rect)| contains(*rect, pt))
+            .map(|(kind, _)| kind.as_str())
     }
 
     pub fn hit_launcher(&self, pt: PointF) -> Option<&str> {
@@ -214,6 +260,15 @@ impl ExpandedHitZones {
             .iter()
             .find(|(_, r)| contains(*r, pt))
             .map(|(i, _)| *i)
+    }
+
+    pub fn hit_stock_action(&self, pt: PointF) -> bool {
+        self.stock_action_btn.is_some_and(|rect| contains(rect, pt))
+    }
+
+    pub fn hit_stock_research_report(&self, pt: PointF) -> bool {
+        self.stock_research_report
+            .is_some_and(|rect| contains(rect, pt))
     }
 
     pub fn hit_volume_ratio(&self, pt: PointF) -> Option<f32> {
@@ -248,6 +303,18 @@ impl ExpandedHitZones {
         self.translate_clip_btn.is_some_and(|r| contains(r, pt))
     }
 
+    pub fn hit_search(&self, pt: PointF) -> bool {
+        self.search_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_source(&self, pt: PointF) -> bool {
+        self.translate_source.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_copy(&self, pt: PointF) -> bool {
+        self.translate_copy_btn.is_some_and(|r| contains(r, pt))
+    }
+
     pub fn hit_settings(&self, pt: PointF) -> bool {
         self.settings_btn.is_some_and(|r| contains(r, pt))
     }
@@ -264,7 +331,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
     let nav_h = NAV_H;
 
     // Right-aligned settings button (+ search button immediately to its left on Knowledge page)
-    let btn_s = 28.0;
+    let btn_s = 30.0;
     let btn_y = nav_y + (nav_h - btn_s) * 0.5;
     let settings_r = RectF {
         x: body.x + body.w - PAD - btn_s,
@@ -273,21 +340,44 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         h: btn_s,
     };
     zones.settings_btn = Some(settings_r);
+    let mut right_reserved = btn_s + 6.0;
     if state.active_tab == PageKey::Knowledge {
         zones.search_btn = Some(RectF {
-            x: settings_r.x - 6.0 - btn_s,
+            x: settings_r.x - 4.0 - btn_s,
             y: btn_y,
             w: btn_s,
             h: btn_s,
         });
+        right_reserved += btn_s + 4.0;
     }
 
-    // Tabs row (left-to-right starting at body.x + PAD)
-    let mut tx = body.x + PAD;
-    let tab_h = 30.0;
-    let tab_y = nav_y + (nav_h - tab_h) * 0.5;
-    for &key in &state.visible_tabs {
-        let w = if key == state.active_tab { 74.0 } else { 34.0 };
+    // Centered NavBar tabs matching wisland/ui/nav.py (ICON_W=34, GAP=16, only active expands)
+    let tab_h = nav_h - 4.0;
+    let tab_y = nav_y + 2.0;
+    let widths: Vec<f32> = state
+        .visible_tabs
+        .iter()
+        .map(|&k| {
+            if k == state.active_tab {
+                34.0 + (k.label().chars().count() as f32) * 13.0 + 26.0
+            } else {
+                34.0
+            }
+        })
+        .collect();
+    let n = widths.len();
+    let sum_w: f32 = widths.iter().sum();
+    let avail_w = (body.w - PAD * 2.0 - right_reserved - 8.0).max(120.0);
+    let gap = if n > 1 {
+        ((avail_w - sum_w) / (n as f32 - 1.0)).clamp(6.0, 16.0)
+    } else {
+        0.0
+    };
+    let total_w = sum_w + gap * (n.saturating_sub(1) as f32);
+    let ideal_left = body.x + (body.w - total_w) * 0.5;
+    let max_left = body.x + body.w - PAD - right_reserved - total_w;
+    let mut tx = ideal_left.min(max_left).max(body.x + PAD + 2.0);
+    for (&key, &w) in state.visible_tabs.iter().zip(&widths) {
         zones.tabs.push((
             key,
             RectF {
@@ -297,7 +387,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
                 h: tab_h,
             },
         ));
-        tx += w + 8.0;
+        tx += w + gap;
     }
 
     let content = RectF {
@@ -317,7 +407,13 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             let row_gap = 10.0;
             let card_w = (content.w - col_gap) * 0.5;
             let card_h = 84.0;
-            for (i, item) in state.clipboard_cards.iter().take(6).enumerate() {
+            for (i, item) in state
+                .clipboard_cards
+                .iter()
+                .skip(state.clipboard_offset)
+                .take(6)
+                .enumerate()
+            {
                 let col = (i % 2) as f32;
                 let row = (i / 2) as f32;
                 let r = RectF {
@@ -352,7 +448,13 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             let card_w = (content.w - col_gap) * 0.5;
             let card_h = 92.0;
             let start_y = content.y + filter_h + 8.0;
-            for (i, item) in state.knowledge_cards.iter().take(6).enumerate() {
+            for (i, item) in state
+                .knowledge_cards
+                .iter()
+                .skip(state.knowledge_offset)
+                .take(6)
+                .enumerate()
+            {
                 let col = (i % 2) as f32;
                 let row = (i / 2) as f32;
                 let r = RectF {
@@ -367,6 +469,16 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Translate => {
+            let (source, result) = translate_cards(content);
+            zones.translate_source = Some(source);
+            if state.translate.can_copy {
+                zones.translate_copy_btn = Some(RectF {
+                    x: result.x + result.w - 84.0,
+                    y: result.y + 8.0,
+                    w: 76.0,
+                    h: 25.0,
+                });
+            }
             zones.translate_clip_btn = Some(RectF {
                 x: content.x + content.w - 104.0,
                 y: content.y,
@@ -374,44 +486,74 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
                 h: 28.0,
             });
         }
+        PageKey::Messages => {
+            let count = state.m4.msg_counts.len().clamp(1, 6);
+            let gap = 8.0;
+            let slot = (content.w - gap * (count as f32 - 1.0)) / count as f32;
+            for (index, (kind, _, _)) in state.m4.msg_counts.iter().take(6).enumerate() {
+                zones.message_tiles.push((
+                    kind.clone(),
+                    RectF {
+                        x: content.x + index as f32 * (slot + gap),
+                        y: content.y,
+                        w: slot,
+                        h: 84.0,
+                    },
+                ));
+            }
+        }
         PageKey::Home => {
-            let media_w = (content.w - 10.0) * 0.68;
+            // Left MediaCard (w=200, h=156) matching pages/home.py
+            let media_w = 200.0;
+            if !state.m4.media_title.is_empty() {
+                zones.media_timeline = Some(crate::pages_m4::media_timeline(content, media_w));
+            }
             let cx = content.x + media_w * 0.5;
-            let ctl_y = content.y + 96.0;
+            let ctl_y = content.y + 114.0;
             zones.media_prev = Some(RectF {
-                x: cx - 46.0 - 16.0,
-                y: ctl_y,
-                w: 32.0,
-                h: 28.0,
+                x: cx - 44.0 - 17.0,
+                y: ctl_y + 3.0,
+                w: 34.0,
+                h: 34.0,
             });
             zones.media_play = Some(RectF {
-                x: cx - 16.0,
+                x: cx - 20.0,
                 y: ctl_y,
-                w: 32.0,
-                h: 28.0,
+                w: 40.0,
+                h: 40.0,
             });
             zones.media_next = Some(RectF {
-                x: cx + 46.0 - 16.0,
-                y: ctl_y,
-                w: 32.0,
-                h: 28.0,
+                x: cx + 44.0 - 17.0,
+                y: ctl_y + 3.0,
+                w: 34.0,
+                h: 34.0,
             });
-            let mut lx = content.x + 14.0;
-            let ly = content.y + 136.0 + 10.0 + 36.0;
-            for tile in state.m4.launcher.iter().take(6) {
+            // Bottom LaunchStrip (y = content.y + 166, 44x44 icons, first slot is '+' button)
+            let mut lx = content.x + 50.0;
+            let ly = content.y + 166.0;
+            for tile in state.m4.launcher.iter().take(10) {
                 zones.launcher_tiles.push((
                     tile.path.clone(),
                     RectF {
                         x: lx,
                         y: ly,
-                        w: 88.0,
-                        h: 36.0,
+                        w: 44.0,
+                        h: 44.0,
                     },
                 ));
-                lx += 96.0;
+                lx += 50.0;
             }
         }
         PageKey::Stocks => {
+            zones.stock_action_btn =
+                crate::pages_m4::stock_action(content, state.m4.stock_subtab).map(|(rect, _)| rect);
+            if state.m4.stock_subtab == 4 {
+                zones.stock_research_report = Some(RectF {
+                    y: content.y + 80.0,
+                    h: (content.h - 80.0).max(0.0),
+                    ..content
+                });
+            }
             let mut sx = content.x;
             for i in 0..5 {
                 zones.stock_subtabs.push((
@@ -427,21 +569,26 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Controls => {
+            // Left column (w = content.w - 280): Volume thick pill slider at top
+            let left_w = (content.w - 280.0).max(200.0);
             zones.volume_slider = Some(RectF {
-                x: content.x + 100.0,
-                y: content.y + 12.0,
-                w: (content.w - 160.0).max(60.0),
-                h: 34.0,
+                x: content.x,
+                y: content.y,
+                w: left_w,
+                h: 38.0,
             });
-            let clash_y = content.y + 138.0 + 56.0 + 11.0;
+            // Clash Verge Segmented (w=168, h=28) inside Clash card (y = content.y + 88 + 44)
+            let seg_x = content.x + 14.0;
+            let seg_y = content.y + 88.0 + 48.0;
+            let seg_w = 56.0;
             for (i, key) in ["rule", "global", "direct"].iter().enumerate() {
                 zones.clash_modes.push((
                     *key,
                     RectF {
-                        x: content.x + content.w - 236.0 + i as f32 * 76.0,
-                        y: clash_y,
-                        w: 68.0,
-                        h: 32.0,
+                        x: seg_x + i as f32 * seg_w,
+                        y: seg_y,
+                        w: seg_w,
+                        h: 28.0,
                     },
                 ));
             }
@@ -456,6 +603,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
 pub fn paint_expanded(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
+    brands: &BrandIcons,
     body: RectF,
     palette: &Palette,
     state: &ExpandedRenderState,
@@ -465,25 +613,40 @@ pub fn paint_expanded(
         return;
     }
     let zones = layout_expanded_hit_zones(body, state);
-    let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
-    let _ = text1;
 
-    // 1. Top NavBar
+    // 1. Top NavBar matching wisland/ui/nav.py
     for &(key, r) in &zones.tabs {
         let active = key == state.active_tab;
         let hovered = state.hover_tab == Some(key);
+        let rad = r.h * 0.5;
         if active {
-            fill_rounded(ctx, r, 15.0, d2d_color(palette.pill, alpha));
+            fill_rounded(ctx, r, rad, d2d_color(palette.pill, alpha));
+            // Subtle rim_top highlight stroke matching nav.py::_paint_pill
+            let rim_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: r.x + 0.5,
+                    top: r.y + 0.5,
+                    right: r.x + r.w - 0.5,
+                    bottom: r.y + r.h - 0.5,
+                },
+                radiusX: (rad - 0.5).max(1.0),
+                radiusY: (rad - 0.5).max(1.0),
+            };
+            unsafe {
+                if let Ok(rb) = ctx.CreateSolidColorBrush(&d2d_color(palette.rim1, 0.45 * alpha), None) {
+                    ctx.DrawRoundedRectangle(&rim_rr, &rb, 1.0, None);
+                }
+            }
             draw_text_aligned(
                 ctx,
-                &formats.icon_sm,
+                &formats.icon_md,
                 &key.glyph().to_string(),
                 RectF {
-                    x: r.x + 8.0,
+                    x: r.x,
                     y: r.y,
-                    w: 18.0,
+                    w: 34.0,
                     h: r.h,
                 },
                 pill_fg,
@@ -491,10 +654,10 @@ pub fn paint_expanded(
             );
             draw_text_aligned(
                 ctx,
-                &formats.body_medium,
+                &formats.nav_bold,
                 key.label(),
                 RectF {
-                    x: r.x + 28.0,
+                    x: r.x + 30.0,
                     y: r.y,
                     w: r.w - 34.0,
                     h: r.h,
@@ -504,16 +667,34 @@ pub fn paint_expanded(
             );
         } else {
             if hovered {
-                fill_rounded(ctx, r, 15.0, d2d_color(palette.hover, alpha));
+                fill_rounded(ctx, r, rad, d2d_color(palette.hover, 0.8 * alpha));
             }
+            let icon_a = if hovered { 0.95 } else { 0.55 };
             draw_text_aligned(
                 ctx,
-                &formats.icon_sm,
+                &formats.icon_md,
                 &key.glyph().to_string(),
                 r,
-                text2,
+                d2d_color(palette.text, icon_a * alpha),
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
+        }
+
+        // Unread red badge dot on Messages tab matching nav.py:471-475
+        if key == PageKey::Messages && state.msg_badge_count > 0 {
+            let dot = D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: r.x + 17.0 + 7.0,
+                    y: r.y + 8.0,
+                },
+                radiusX: 3.2,
+                radiusY: 3.2,
+            };
+            unsafe {
+                if let Ok(b) = ctx.CreateSolidColorBrush(&d2d_color(Rgba::rgb(0xff453a), alpha), None) {
+                    ctx.FillEllipse(&dot, &b);
+                }
+            }
         }
     }
 
@@ -554,11 +735,19 @@ pub fn paint_expanded(
     }
 
     match state.active_tab {
-        PageKey::Knowledge => paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha),
-        PageKey::Clipboard => paint_clipboard_page(ctx, formats, content, &zones, palette, state, alpha),
-        PageKey::Translate => paint_translate_page(ctx, formats, content, &zones, palette, state, alpha),
+        PageKey::Knowledge => {
+            paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha)
+        }
+        PageKey::Clipboard => {
+            paint_clipboard_page(ctx, formats, content, &zones, palette, state, alpha)
+        }
+        PageKey::Translate => {
+            paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
+        }
         PageKey::Home => paint_home_page(ctx, formats, content, palette, state, alpha),
-        PageKey::Messages => paint_messages_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Messages => {
+            paint_messages_page(ctx, formats, brands, content, palette, state, alpha)
+        }
         PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
         PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
         PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
@@ -600,7 +789,14 @@ fn paint_knowledge_page(
             text2
         };
         fill_rounded(ctx, r, 13.0, bg);
-        draw_text_aligned(ctx, &formats.body_sub, f, r, fg, DWRITE_TEXT_ALIGNMENT_CENTER);
+        draw_text_aligned(
+            ctx,
+            &formats.body_sub,
+            f,
+            r,
+            fg,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
         fx += 56.0;
     }
 
@@ -623,7 +819,12 @@ fn paint_knowledge_page(
         return;
     }
 
-    for (card, (_, r)) in state.knowledge_cards.iter().zip(&zones.knowledge_cards) {
+    for (card, (_, r)) in state
+        .knowledge_cards
+        .iter()
+        .skip(state.knowledge_offset)
+        .zip(&zones.knowledge_cards)
+    {
         fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
         draw_text_aligned(
             ctx,
@@ -716,7 +917,12 @@ fn paint_clipboard_page(
         return;
     }
 
-    for (card, (_, r)) in state.clipboard_cards.iter().zip(&zones.clipboard_cards) {
+    for (card, (_, r)) in state
+        .clipboard_cards
+        .iter()
+        .skip(state.clipboard_offset)
+        .zip(&zones.clipboard_cards)
+    {
         fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
         let prefix = if card.pinned { "★ " } else { "" };
         let title = if card.is_image {
@@ -751,6 +957,24 @@ fn paint_clipboard_page(
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
     }
+}
+
+fn translate_cards(content: RectF) -> (RectF, RectF) {
+    // Source & Result cards
+    let card_h = ((content.h - 48.0) * 0.5).max(80.0);
+    let src_r = RectF {
+        x: content.x,
+        y: content.y + 38.0,
+        w: content.w,
+        h: card_h,
+    };
+    let dst_r = RectF {
+        x: content.x,
+        y: src_r.y + card_h + 10.0,
+        w: content.w,
+        h: card_h,
+    };
+    (src_r, dst_r)
 }
 
 fn paint_translate_page(
@@ -797,32 +1021,23 @@ fn paint_translate_page(
         draw_text_aligned(
             ctx,
             &formats.body_sub,
-            if state.translate.busy { "翻译中…" } else { "翻译剪贴板" },
+            if state.translate.busy {
+                "翻译中…"
+            } else {
+                "翻译剪贴板"
+            },
             btn,
             d2d_color(palette.on_fg, alpha),
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
     }
 
-    // Source & Result cards
-    let card_h = ((content.h - 48.0) * 0.5).max(80.0);
-    let src_r = RectF {
-        x: content.x,
-        y: content.y + 38.0,
-        w: content.w,
-        h: card_h,
-    };
-    let dst_r = RectF {
-        x: content.x,
-        y: src_r.y + card_h + 10.0,
-        w: content.w,
-        h: card_h,
-    };
+    let (src_r, dst_r) = translate_cards(content);
     fill_rounded(ctx, src_r, 12.0, d2d_color(palette.card, 0.85 * alpha));
     fill_rounded(ctx, dst_r, 12.0, d2d_color(palette.card, alpha));
 
     let src_display = if state.translate.source_text.is_empty() {
-        "按 Ctrl+Alt+J 或点击右上角「翻译剪贴板」开始翻译"
+        "点击输入原文，或使用右上角的「翻译剪贴板」"
     } else {
         state.translate.source_text.as_str()
     };
@@ -841,7 +1056,11 @@ fn paint_translate_page(
             w: src_r.w - 28.0,
             h: src_r.h - 20.0,
         },
-        if state.translate.source_text.is_empty() { text3 } else { text2 },
+        if state.translate.source_text.is_empty() {
+            text3
+        } else {
+            text2
+        },
         DWRITE_TEXT_ALIGNMENT_LEADING,
     );
     draw_text_aligned(
@@ -851,12 +1070,32 @@ fn paint_translate_page(
         RectF {
             x: dst_r.x + 14.0,
             y: dst_r.y + 10.0,
-            w: dst_r.w - 28.0,
+            w: dst_r.w
+                - if zones.translate_copy_btn.is_some() {
+                    104.0
+                } else {
+                    28.0
+                },
             h: dst_r.h - 20.0,
         },
-        if state.translate.result_text.is_empty() { text3 } else { text1 },
+        if state.translate.result_text.is_empty() {
+            text3
+        } else {
+            text1
+        },
         DWRITE_TEXT_ALIGNMENT_LEADING,
     );
+    if let Some(button) = zones.translate_copy_btn {
+        fill_rounded(ctx, button, 12.0, d2d_color(palette.on, alpha));
+        draw_text_aligned(
+            ctx,
+            &formats.body_sub,
+            "复制译文",
+            button,
+            d2d_color(palette.on_fg, alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    }
 }
 
 fn fill_rounded(ctx: &ID2D1DeviceContext, r: RectF, radius: f32, color: D2D1_COLOR_F) {
