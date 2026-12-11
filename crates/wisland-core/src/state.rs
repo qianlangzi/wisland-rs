@@ -1,0 +1,426 @@
+use crate::shape::{
+    Edge, PathCmd, PointF, RectF, anchored_path, body_path, body_points, deform, drip_path,
+    flatten_path, neck_path, point_in_polygon, poly_path,
+};
+use crate::spring::{Spring, clamp, lerp, smooth};
+use crate::theme::MotionMode;
+
+pub const WIN_W: f32 = 900.0;
+pub const WIN_H: f32 = 680.0;
+pub const EXP_W: f32 = 640.0;
+pub const PAD: f32 = 12.0;
+pub const NAV_H: f32 = 36.0;
+pub const FILLET: f32 = 13.0;
+pub const MINI_LENGTH: f32 = 44.0;
+pub const MINI_DEPTH: f32 = 10.0;
+pub const BREAK: f32 = 64.0;
+pub const JOIN: f32 = 30.0;
+pub const EDGE_MARGIN: f32 = 6.0;
+pub const BREATH_STOPS: [(f32, f32); 6] = [
+    (0.00, 1.00),
+    (0.07, 0.92),
+    (0.17, 0.55),
+    (0.30, 0.26),
+    (0.52, 0.09),
+    (1.00, 0.00),
+];
+pub const BREATH_BAND: (f32, f32, f32) = (0.55, 10.0, 34.0);
+
+const EDGES: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IslandMode {
+    #[default]
+    Anchored,
+    Dragging,
+    Snapping,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IslandPaths {
+    pub body: Vec<PathCmd>,
+    pub neck: Option<Vec<PathCmd>>,
+    pub drip: Option<Vec<PathCmd>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IslandGeometry {
+    pub cx: Spring,
+    pub cy: Spring,
+    pub w: Spring,
+    pub h: Spring,
+    pub radius: Spring,
+    pub neck_strength: Spring,
+    pub drip_r: Spring,
+    pub breath_alpha: Spring,
+    pub edge: Edge,
+    pub expanded: bool,
+    pub mode: IslandMode,
+    pub motion_mode: MotionMode,
+    bounds: RectF,
+    compact_size: (f32, f32),
+    neck_edge: Option<Edge>,
+    drip_origin: Option<(Edge, f32, f32)>,
+}
+
+impl Default for IslandGeometry {
+    fn default() -> Self {
+        Self::new(
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: WIN_W,
+                h: WIN_H,
+            },
+            Edge::Top,
+            0.5,
+            160.0,
+            36.0,
+        )
+    }
+}
+
+impl IslandGeometry {
+    /// Creates an anchored island in logical coordinates shared by the bounds,
+    /// interaction points, and returned paths. `position` is the along-edge fraction.
+    pub fn new(bounds: RectF, edge: Edge, position: f32, width: f32, height: f32) -> Self {
+        let along_span = if edge.is_horizontal() {
+            bounds.w
+        } else {
+            bounds.h
+        };
+        let along_start = if edge.is_horizontal() {
+            bounds.x
+        } else {
+            bounds.y
+        };
+        let along = along_start + along_span * clamp(position, 0.0, 1.0);
+        let along = clamp_along(bounds, edge, along, width, height);
+        let depth = if edge.is_horizontal() { height } else { width };
+        let center = edge.map(edge.line(bounds), along, depth / 2.0);
+        Self {
+            cx: Spring::new(center.x, 900.0, 0.78, 0.2),
+            cy: Spring::new(center.y, 900.0, 0.78, 0.2),
+            w: Spring::new(width, 300.0, 0.62, 0.2),
+            h: Spring::new(height, 300.0, 0.62, 0.2),
+            radius: Spring::new(base_radius(width, height), 300.0, 0.62, 0.2),
+            neck_strength: Spring::new(1.0, 520.0, 1.0, 0.01),
+            drip_r: Spring::new(0.0, 160.0, 0.45, 0.05),
+            breath_alpha: Spring::default(),
+            edge,
+            expanded: false,
+            mode: IslandMode::Anchored,
+            motion_mode: MotionMode::Full,
+            bounds,
+            compact_size: (width, height),
+            neck_edge: Some(edge),
+            drip_origin: None,
+        }
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool, content_height: f32) {
+        self.expanded = expanded;
+        let (width, height) = if expanded {
+            (EXP_W, PAD - 2.0 + NAV_H + 8.0 + content_height + PAD)
+        } else {
+            self.compact_size
+        };
+        self.w.to(width, None, None);
+        self.h.to(height, None, None);
+        self.radius.to(base_radius(width, height), None, None);
+        if self.mode == IslandMode::Snapping {
+            self.snap_to(self.edge);
+        }
+    }
+
+    pub fn begin_drag(&mut self) {
+        self.mode = IslandMode::Dragging;
+        self.cx.tune(900.0, 0.78);
+        self.cy.tune(900.0, 0.78);
+        self.drag_to(PointF::new(self.cx.x, self.cy.x));
+    }
+
+    pub fn drag_to(&mut self, center: PointF) {
+        if self.motion_mode == MotionMode::Quiet {
+            self.cx.snap(center.x);
+            self.cy.snap(center.y);
+        } else {
+            self.cx.to(center.x, None, None);
+            self.cy.to(center.y, None, None);
+        }
+    }
+
+    pub fn end_drag(&mut self) {
+        let rect = self.rect();
+        let weight =
+            |edge: Edge| self.gap(edge, rect) * if edge.is_horizontal() { 1.0 } else { 1.35 };
+        let edge = EDGES
+            .into_iter()
+            .min_by(|&lhs, &rhs| weight(lhs).total_cmp(&weight(rhs)))
+            .unwrap();
+        self.snap_to(edge);
+    }
+
+    pub fn snap_to(&mut self, edge: Edge) {
+        if self.neck_edge.is_some_and(|current| current != edge) {
+            self.break_neck();
+        }
+        self.edge = edge;
+        self.mode = IslandMode::Snapping;
+        let along = clamp_along(
+            self.bounds,
+            edge,
+            edge.along(PointF::new(self.cx.x, self.cy.x)),
+            self.w.target,
+            self.h.target,
+        );
+        let depth = if edge.is_horizontal() {
+            self.h.target
+        } else {
+            self.w.target
+        };
+        let target = edge.map(edge.line(self.bounds), along, depth / 2.0);
+        let (x_tune, y_tune) = if edge.is_horizontal() {
+            ((240.0, 0.74), (300.0, 0.38))
+        } else {
+            ((300.0, 0.38), (240.0, 0.74))
+        };
+        self.cx.to(target.x, Some(x_tune.0), Some(x_tune.1));
+        self.cy.to(target.y, Some(y_tune.0), Some(y_tune.1));
+    }
+
+    pub fn step(&mut self, dt: f32) -> bool {
+        for spring in [
+            &mut self.cx,
+            &mut self.cy,
+            &mut self.w,
+            &mut self.h,
+            &mut self.radius,
+            &mut self.neck_strength,
+            &mut self.drip_r,
+            &mut self.breath_alpha,
+        ] {
+            spring.step(dt);
+            if spring.is_at_rest() {
+                spring.snap(spring.target);
+            }
+        }
+        if self.drip_r.is_at_rest() {
+            self.drip_origin = None;
+        }
+        match self.mode {
+            IslandMode::Anchored => self.align_anchored(),
+            IslandMode::Dragging => {
+                let body = self.rect();
+                if self
+                    .neck_edge
+                    .is_some_and(|edge| self.gap(edge, body) > BREAK)
+                {
+                    self.break_neck();
+                }
+                if self.neck_edge.is_none() {
+                    let edge = EDGES
+                        .into_iter()
+                        .min_by(|&lhs, &rhs| self.gap(lhs, body).total_cmp(&self.gap(rhs, body)))
+                        .unwrap();
+                    if self.gap(edge, body) < JOIN {
+                        self.join_neck(edge);
+                    }
+                }
+            }
+            IslandMode::Snapping => {
+                if self.neck_edge.is_none() && self.gap(self.edge, self.rect()) < JOIN {
+                    self.join_neck(self.edge);
+                }
+                if [self.cx, self.cy, self.w, self.h]
+                    .iter()
+                    .all(Spring::is_at_rest)
+                {
+                    self.mode = IslandMode::Anchored;
+                    self.align_anchored();
+                }
+            }
+        }
+        [
+            self.cx,
+            self.cy,
+            self.w,
+            self.h,
+            self.radius,
+            self.neck_strength,
+            self.drip_r,
+            self.breath_alpha,
+        ]
+        .iter()
+        .any(|spring| !spring.is_at_rest())
+    }
+
+    pub fn build_paths(&self) -> IslandPaths {
+        let mut body = self.rect();
+        if self.mode == IslandMode::Snapping {
+            let squash = (-self.gap(self.edge, body)).max(0.0);
+            if squash > 0.0 {
+                let along = self.edge.along(body.center());
+                if self.edge.is_horizontal() {
+                    body.h = (body.h * 0.62).max(body.h - squash);
+                    body.w += squash * 1.1;
+                } else {
+                    body.w = (body.w * 0.62).max(body.w - squash);
+                    body.h += squash * 1.1;
+                }
+                let depth = if self.edge.is_horizontal() {
+                    body.h
+                } else {
+                    body.w
+                };
+                let center = self
+                    .edge
+                    .map(self.edge.line(self.bounds), along, depth / 2.0);
+                body.x = center.x - body.w / 2.0;
+                body.y = center.y - body.h / 2.0;
+            }
+        }
+        let radius = clamp(self.radius.x, 0.0, base_radius(body.w, body.h));
+        let depth = if self.edge.is_horizontal() {
+            body.h
+        } else {
+            body.w
+        };
+        let fillet = FILLET.min((depth - radius).max(0.0));
+        let mut radii = [radius; 4];
+        let mut neck = None;
+        let body_path = if self.mode == IslandMode::Anchored {
+            anchored_path(body, self.edge, fillet, radius)
+        } else {
+            if let Some(edge) = self.neck_edge {
+                let gap = self.gap(edge, body).max(0.0);
+                let stretch = clamp(gap / BREAK, 0.0, 1.0);
+                let strength = clamp(self.neck_strength.x, 0.0, 1.0);
+                let corner = lerp(radius, radius * smooth(stretch * 1.8), strength);
+                radii = edge
+                    .edge_corners()
+                    .map(|attached| if attached { corner } else { radius });
+                let length = if edge.is_horizontal() { body.w } else { body.h };
+                let path = neck_path(
+                    edge,
+                    edge.line(self.bounds),
+                    edge.along(body.center()),
+                    length,
+                    gap,
+                    stretch,
+                    strength,
+                    fillet,
+                    corner,
+                );
+                neck = (!path.is_empty()).then_some(path);
+            }
+            if self.motion_mode != MotionMode::Quiet && self.cx.v.hypot(self.cy.v) > 30.0 {
+                let center = body.center();
+                let points = body_points(body, radii, 4.0);
+                let half_extent = body.w.min(body.h) / 2.0 + 12.0;
+                poly_path(&deform(
+                    &points,
+                    center.x,
+                    center.y,
+                    self.cx.v,
+                    self.cy.v,
+                    half_extent,
+                    None,
+                ))
+            } else {
+                body_path(body, radii)
+            }
+        };
+        let drip = self.drip_origin.and_then(|(edge, line, center)| {
+            let path = drip_path(edge, line, center, self.drip_r.x);
+            (!path.is_empty()).then_some(path)
+        });
+        IslandPaths {
+            body: body_path,
+            neck,
+            drip,
+        }
+    }
+
+    pub fn hit_test(&self, logical_pt: PointF) -> bool {
+        let paths = self.build_paths();
+        std::iter::once(paths.body)
+            .chain(paths.neck)
+            .chain(paths.drip)
+            .any(|path| point_in_polygon(logical_pt, &flatten_path(&path, 0.25)))
+    }
+
+    fn rect(&self) -> RectF {
+        let width = self.w.x.max(1.0);
+        let height = self.h.x.max(1.0);
+        RectF {
+            x: self.cx.x - width / 2.0,
+            y: self.cy.x - height / 2.0,
+            w: width,
+            h: height,
+        }
+    }
+
+    fn gap(&self, edge: Edge, body: RectF) -> f32 {
+        let difference = edge.line(body) - edge.line(self.bounds);
+        match edge {
+            Edge::Top | Edge::Left => difference,
+            Edge::Bottom | Edge::Right => -difference,
+        }
+    }
+
+    fn align_anchored(&mut self) {
+        let body = self.rect();
+        let along = clamp_along(
+            self.bounds,
+            self.edge,
+            self.edge.along(body.center()),
+            body.w,
+            body.h,
+        );
+        let depth = if self.edge.is_horizontal() {
+            body.h
+        } else {
+            body.w
+        };
+        let center = self
+            .edge
+            .map(self.edge.line(self.bounds), along, depth / 2.0);
+        self.cx.snap(center.x);
+        self.cy.snap(center.y);
+        self.neck_edge = Some(self.edge);
+        self.neck_strength.snap(1.0);
+    }
+
+    fn break_neck(&mut self) {
+        if let Some(edge) = self.neck_edge.take() {
+            self.drip_origin = Some((
+                edge,
+                edge.line(self.bounds),
+                edge.along(self.rect().center()),
+            ));
+            self.drip_r.snap(7.5);
+            self.drip_r.to(0.0, None, None);
+            self.neck_strength.snap(0.0);
+        }
+    }
+
+    fn join_neck(&mut self, edge: Edge) {
+        self.neck_edge = Some(edge);
+        self.neck_strength.to(1.0, None, None);
+    }
+}
+
+fn base_radius(width: f32, height: f32) -> f32 {
+    (width / 2.0).min(height / 2.0).min(30.0)
+}
+
+fn clamp_along(bounds: RectF, edge: Edge, along: f32, width: f32, height: f32) -> f32 {
+    let (start, span, length) = if edge.is_horizontal() {
+        (bounds.x, bounds.w, width)
+    } else {
+        (bounds.y, bounds.h, height)
+    };
+    let inset = (length / 2.0 + FILLET + EDGE_MARGIN).min(span / 2.0);
+    clamp(along, start + inset, start + span - inset)
+}

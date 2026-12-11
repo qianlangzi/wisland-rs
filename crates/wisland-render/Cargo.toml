@@ -1,0 +1,12 @@
+[package]
+name = "wisland-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wisland-core.workspace = true
+bytemuck.workspace = true
+lyon_tessellation.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true

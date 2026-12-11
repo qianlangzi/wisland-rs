@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wisland-core",
+    "crates/wisland-win32",
+    "crates/wisland-render",
+    "crates/wisland-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+wisland-core = { path = "crates/wisland-core" }
+wisland-win32 = { path = "crates/wisland-win32" }
+wisland-render = { path = "crates/wisland-render" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+bytemuck = { version = "1", features = ["derive"] }
+lyon_tessellation = "1"
+wgpu = "24"
+windows = "0.58"

@@ -1,0 +1,11 @@
+[package]
+name = "wisland-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wisland-core.workspace = true
+wisland-win32.workspace = true
+wisland-render.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

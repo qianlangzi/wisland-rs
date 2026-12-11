@@ -1,0 +1,7 @@
+/target/
+config.json
+data/
+models/
+server/.env
+*.log
+*.pdb
