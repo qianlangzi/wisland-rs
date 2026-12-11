@@ -4,27 +4,32 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF, RectF};
-use wisland_core::state::{BREATH_BAND, IslandGeometry, IslandMode, NAV_H, PAD, WIN_H, WIN_W};
+use wisland_core::state::{BREATH_BAND, EXP_W, IslandGeometry, IslandMode, NAV_H, PAD, WIN_H, WIN_W};
 use wisland_core::theme::{Glyphs, MotionMode, ThemeMode, ThemeState, kind_color, kind_light_color};
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
     ActivityBanner, CardTone, ClipboardCardView, CompactRenderState, CompactViewMode,
     ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LauncherTileView,
-    LiquidGlassRenderer, MessageHistoryRow, PageKey, SettingRowView, layout_expanded_hit_zones,
-    layout_settings_hit_zones,
+    LiquidGlassRenderer, MessageHistoryRow, PageKey, SettingRowView, StockRowView,
+    layout_expanded_hit_zones, layout_settings_hit_zones,
 };
+use wisland_services::stocks::StockService;
+use wisland_services::translate::{TranslateConfig, TranslateProtocol, TranslateService};
+use wisland_services::weather::WeatherSnapshot;
 use wisland_win32::tray::{
     CMD_EXIT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY,
     CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
 };
 use wisland_win32::{
-    AudioEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager, IslandWindow,
-    MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller,
-    capture_screen_region, discover_clash_endpoint, expand_env_vars, process_working_set_mb,
-    query_foreground_state, query_radios, read_clipboard_text, send_ctrl_v, write_clipboard_text,
+    AudioEndpoint, ClashEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager,
+    IslandWindow, MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem, WinEvent,
+    WpnDbPoller, capture_screen_region, discover_clash_endpoint, expand_env_vars, launch_app,
+    process_working_set_mb, query_foreground_state, query_radios, read_clipboard_text, send_ctrl_v,
+    write_clipboard_text,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -32,6 +37,18 @@ const HOTKEY_CLIPBOARD_ID: i32 = 2;
 const HOTKEY_TRANSLATE_ID: i32 = 3;
 const EXPANDED_CONTENT_H: f32 = 340.0;
 const DRAG_SLOP: f32 = 8.0;
+
+enum AsyncMsg {
+    Stocks(Vec<StockRowView>),
+    Weather {
+        temp_text: String,
+        condition: String,
+        glyph: char,
+        details: String,
+    },
+    Translated(Result<String, String>),
+    ClashMode(String),
+}
 
 fn main() {
     let t_start = Instant::now();
@@ -84,6 +101,20 @@ fn main() {
     .expect("Direct2D/DirectComposition renderer init failed");
     dcomp.commit().expect("DirectComposition commit failed");
 
+    // Capture initial screen backdrop BEFORE showing the window so frosted glass works out-of-the-box
+    // even when exclude_from_capture == false (zero flicker).
+    let mut has_initial_backdrop = false;
+    let mut theme = ThemeState::new(isl_cfg.theme);
+    if !benchmark_mode {
+        let px = (win_x * dpi).round() as i32;
+        let py = (win_y * dpi).round() as i32;
+        if let Some(bd) = capture_screen_region(px, py, phys_w as i32, phys_h as i32, 8) {
+            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+            theme.feed_luminance(bd.luminance, 0.0);
+            has_initial_backdrop = true;
+        }
+    }
+
     let mut compact = CompactRenderState {
         mode: match isl_cfg.compact_view.as_str() {
             "pet" => CompactViewMode::Pet,
@@ -108,12 +139,17 @@ fn main() {
     expanded.settings.gpu_label = renderer.adapter_name().to_owned();
     expanded.settings.custom_build = PathBuf::from("CUSTOM_BUILD").exists();
     sync_settings_rows(&config, &mut expanded.settings);
-    if let Some(clash_dir) = config.get_str("clash.config_dir") {
-        let dir = PathBuf::from(expand_env_vars(clash_dir));
-        if discover_clash_endpoint(&dir).is_some() {
-            info!(?dir, "discovered Clash controller endpoint");
-        }
-    }
+
+    let clash_endpoint: Option<ClashEndpoint> = config
+        .get_str("clash.config_dir")
+        .map(|d| PathBuf::from(expand_env_vars(d)))
+        .and_then(|dir| {
+            let ep = discover_clash_endpoint(&dir);
+            if ep.is_some() {
+                info!(?dir, "discovered Clash controller endpoint");
+            }
+            ep
+        });
 
     let (init_w, init_h) = compact.size_hint();
     let bounds = RectF {
@@ -124,7 +160,6 @@ fn main() {
     };
     let mut geom = IslandGeometry::new(bounds, edge, 0.5, init_w * scale, init_h * scale);
     geom.motion_mode = isl_cfg.motion;
-    let mut theme = ThemeState::new(isl_cfg.theme);
 
     let hit_geom = Arc::new(Mutex::new(geom.clone()));
     {
@@ -163,7 +198,7 @@ fn main() {
         breath_color: kind_light_color("feishu"),
         breath_alpha: geom.breath_alpha.x,
         breath_band_px: breath_band_px(&geom),
-        use_backdrop: isl_cfg.exclude_from_capture,
+        use_backdrop: isl_cfg.exclude_from_capture || has_initial_backdrop,
         compact: Some(&compact),
         compact_alpha: 1.0,
         expanded: None,
@@ -179,7 +214,7 @@ fn main() {
         cold_start_ms = format!("{cold_start_ms:.1}"),
         rss_mb = format!("{rss_mb:.1}"),
         gpu = %renderer.adapter_name(),
-        "Wisland M3 ready"
+        "Wisland ready"
     );
 
     if benchmark_mode {
@@ -189,6 +224,83 @@ fn main() {
         );
         hotkeys.unregister_all(window.hwnd());
         return;
+    }
+
+    // Background Tokio runtime for non-blocking network services (Stocks, Weather, Translate, Clash).
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let (tx, mut rx) = mpsc::unbounded_channel::<AsyncMsg>();
+
+    // Spawn periodic Stocks poller
+    {
+        let watchlist = extract_string_list(&config, "stocks.watchlist");
+        let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(3);
+        let tx = tx.clone();
+        rt.spawn(async move {
+            let Ok(svc) = StockService::new() else { return };
+            loop {
+                if !watchlist.is_empty() {
+                    if let Ok(quotes) = svc.fetch_quotes(&watchlist).await {
+                        let rows = quotes
+                            .into_iter()
+                            .map(|q| StockRowView {
+                                code: q.code,
+                                name: q.name,
+                                price: format!("{:.2}", q.price),
+                                pct_text: format!("{:+.2}%", q.pct),
+                                is_up: q.pct >= 0.0,
+                            })
+                            .collect();
+                        let _ = tx.send(AsyncMsg::Stocks(rows));
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(interval_s)).await;
+            }
+        });
+    }
+
+    // Spawn periodic Open-Meteo Weather poller
+    {
+        let lat = config.get_f64("weather.lat").unwrap_or(31.2304);
+        let lon = config.get_f64("weather.lon").unwrap_or(121.4737);
+        let interval_min = config.get_u64("weather.interval_min").unwrap_or(15).max(5);
+        let tx = tx.clone();
+        rt.spawn(async move {
+            let client = reqwest::Client::new();
+            let url = format!(
+                "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code,is_day"
+            );
+            loop {
+                if let Ok(resp) = client.get(&url).send().await {
+                    if let Ok(text) = resp.text().await {
+                        if let Ok(snap) = WeatherSnapshot::from_open_meteo_json(&text) {
+                            let temp_text = format!("{}°", snap.temperature.round() as i32);
+                            let glyph = if snap.weather_code == 0 {
+                                Glyphs::SUN
+                            } else {
+                                Glyphs::CLOUD
+                            };
+                            let details = format!(
+                                "体感 {}°  ·  湿度 {}%  ·  风速 {:.1} km/h",
+                                snap.apparent_temperature.unwrap_or(0.0).round() as i32,
+                                snap.relative_humidity_2m.unwrap_or(0.0).round() as i32,
+                                snap.wind_speed_10m.unwrap_or(0.0)
+                            );
+                            let _ = tx.send(AsyncMsg::Weather {
+                                temp_text,
+                                condition: weather_code_zh(snap.weather_code as u32).into(),
+                                glyph,
+                                details,
+                            });
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(interval_min * 60)).await;
+            }
+        });
     }
 
     // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
@@ -206,10 +318,10 @@ fn main() {
     let mut clip_store = ClipboardStore::load(&clip_path);
     sync_clipboard_views(&clip_store, &mut expanded);
 
-    let knowledge_db = PathBuf::from("data/knowledge/knowledge.db");
-    let knowledge_store = knowledge_db
-        .parent()
-        .map(std::fs::create_dir_all)
+    let knowledge_dir = PathBuf::from("data/knowledge");
+    let knowledge_db = knowledge_dir.join("knowledge.db");
+    let mut knowledge_store = std::fs::create_dir_all(&knowledge_dir)
+        .ok()
         .and_then(|_| KnowledgeStore::open(&knowledge_db).ok());
     if let Some(store) = &knowledge_store {
         sync_knowledge_views(store, &mut expanded);
@@ -217,6 +329,8 @@ fn main() {
 
     let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
     let hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+    let hover_expand_ms = config.get_u64("island.hover_expand_ms").unwrap_or(120);
+    let collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
     let blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
 
     let mut running = true;
@@ -231,6 +345,8 @@ fn main() {
     let mut last_vol_key: Option<(u32, bool)> = None;
     let mut activity_until: Option<Instant> = None;
     let mut volume_until: Option<Instant> = None;
+    let mut hover_enter_at: Option<Instant> = None;
+    let mut hover_leave_at: Option<Instant> = None;
     let mut breath_color = kind_light_color("feishu");
     let mut dirty = true;
 
@@ -243,6 +359,42 @@ fn main() {
         let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.05);
         last_tick = now;
         compact.anim_time_s = t_start.elapsed().as_secs_f32();
+
+        // Drain async background messages (Stocks / Weather / Translate / Clash)
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                AsyncMsg::Stocks(rows) => {
+                    expanded.m4.stocks = rows;
+                    dirty = true;
+                }
+                AsyncMsg::Weather {
+                    temp_text,
+                    condition,
+                    glyph,
+                    details,
+                } => {
+                    compact.weather_glyph = Some(glyph);
+                    compact.weather_temp = Some(temp_text.clone());
+                    expanded.m4.weather.temp_text = temp_text;
+                    expanded.m4.weather.condition = condition;
+                    expanded.m4.weather.glyph = glyph;
+                    expanded.m4.weather.details = details;
+                    dirty = true;
+                }
+                AsyncMsg::Translated(res) => {
+                    expanded.translate.busy = false;
+                    expanded.translate.result_text = match res {
+                        Ok(t) => t,
+                        Err(e) => format!("翻译失败：{e}"),
+                    };
+                    dirty = true;
+                }
+                AsyncMsg::ClashMode(mode) => {
+                    expanded.m4.clash_mode = mode;
+                    dirty = true;
+                }
+            }
+        }
 
         let phase = compact.anim_time_s % 4.2;
         compact.pet_blink = if phase > 4.02 {
@@ -263,20 +415,24 @@ fn main() {
                 WinEvent::Quit => running = false,
                 WinEvent::Hotkey { id } => match id {
                     HOTKEY_TOGGLE_ID => {
+                        hover_enter_at = None;
+                        hover_leave_at = None;
                         geom.set_expanded(!geom.expanded, EXPANDED_CONTENT_H * scale);
                         dirty = true;
                     }
                     HOTKEY_CLIPBOARD_ID => {
                         expanded.active_tab = PageKey::Clipboard;
+                        expanded.settings.open = false;
                         geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
                         dirty = true;
                     }
                     HOTKEY_TRANSLATE_ID => {
                         expanded.active_tab = PageKey::Translate;
-                        if let Some(txt) = read_clipboard_text() {
-                            expanded.translate.source_text = txt;
-                        }
+                        expanded.settings.open = false;
                         geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
+                        if let Some(txt) = read_clipboard_text() {
+                            spawn_translation(&rt, &config, txt, &mut expanded, &tx);
+                        }
                         dirty = true;
                     }
                     _ => {}
@@ -313,10 +469,38 @@ fn main() {
                     }
                     _ => {}
                 },
+                WinEvent::FilesDropped(paths) => {
+                    let files_dir = knowledge_dir.join("files");
+                    let mut added = 0usize;
+                    if let Some(store) = &mut knowledge_store {
+                        for path in paths {
+                            if store.enqueue_file(&path, &files_dir, &[], "").is_ok() {
+                                added += 1;
+                            }
+                        }
+                        sync_knowledge_views(store, &mut expanded);
+                    }
+                    if added > 0 {
+                        compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::CHECK,
+                            title: format!("已收集 {added} 份材料到知识库"),
+                            sub: String::new(),
+                            accent: Some(theme.palette().on),
+                        });
+                        activity_until = Some(now + Duration::from_secs(3));
+                        dirty = true;
+                    }
+                }
                 WinEvent::MouseWheel { delta } if !geom.expanded => {
                     base_view = cycle_compact_view(base_view, delta >= 0.0);
                     last_cycle = now;
                     dirty = true;
+                }
+                WinEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                } => {
+                    window.show_context_menu();
                 }
                 WinEvent::MouseDown {
                     button: MouseButton::Left,
@@ -326,12 +510,15 @@ fn main() {
                     press_origin = Some(logical);
                     drag_offset = PointF::new(geom.cx.x - logical.x, geom.cy.x - logical.y);
                     dragging = false;
+                    hover_leave_at = None;
                 }
                 WinEvent::MouseMove { logical, .. } => {
+                    hover_leave_at = None;
                     if let Some(origin) = press_origin {
                         let dist = (logical.x - origin.x).hypot(logical.y - origin.y);
                         if !dragging && dist >= DRAG_SLOP {
                             dragging = true;
+                            window.set_mouse_capture();
                             geom.begin_drag();
                         }
                         if dragging {
@@ -352,8 +539,9 @@ fn main() {
                         && geom.mode == IslandMode::Anchored
                         && geom.hit_test(logical)
                     {
-                        geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
-                        dirty = true;
+                        if hover_enter_at.is_none() {
+                            hover_enter_at = Some(now);
+                        }
                     }
                 }
                 WinEvent::MouseUp {
@@ -362,6 +550,7 @@ fn main() {
                     ..
                 } => {
                     if dragging {
+                        window.release_mouse_capture();
                         geom.end_drag();
                         dirty = true;
                     } else if press_origin.is_some() {
@@ -410,6 +599,47 @@ fn main() {
                                     }
                                 }
                                 dirty = true;
+                            } else if zones.hit_media_prev(logical) {
+                                let _ = media.prev(&media_priority);
+                            } else if zones.hit_media_play(logical) {
+                                let _ = media.play_pause(&media_priority);
+                            } else if zones.hit_media_next(logical) {
+                                let _ = media.next(&media_priority);
+                            } else if let Some(path) = zones.hit_launcher(logical) {
+                                let _ = launch_app(path);
+                            } else if let Some(sub) = zones.hit_stock_subtab(logical) {
+                                expanded.m4.stock_subtab = sub;
+                                dirty = true;
+                            } else if let Some(ratio) = zones.hit_volume_ratio(logical) {
+                                if audio.set_volume(ratio) {
+                                    expanded.volume_pct = (ratio * 100.0).round() as u32;
+                                    dirty = true;
+                                }
+                            } else if let Some(mode) = zones.hit_clash_mode(logical) {
+                                expanded.m4.clash_mode = mode.to_owned();
+                                if let Some(ep) = clash_endpoint.clone() {
+                                    let mode_s = mode.to_owned();
+                                    let tx = tx.clone();
+                                    rt.spawn(async move {
+                                        let client = reqwest::Client::new();
+                                        let mut req = client
+                                            .patch(format!("{}/configs", ep.base_url))
+                                            .json(&serde_json::json!({ "mode": mode_s }));
+                                        if !ep.secret.is_empty() {
+                                            req = req.bearer_auth(ep.secret);
+                                        }
+                                        if req.send().await.is_ok() {
+                                            let _ = tx.send(AsyncMsg::ClashMode(mode_s));
+                                        }
+                                    });
+                                }
+                                dirty = true;
+                            } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
+                                expanded.knowledge_filter = filter.to_owned();
+                                if let Some(store) = &knowledge_store {
+                                    sync_knowledge_views(store, &mut expanded);
+                                }
+                                dirty = true;
                             } else if let Some(clip_id) = zones.hit_clipboard_card(logical) {
                                 if let Some(item) =
                                     clip_store.items().iter().find(|c| c.id == clip_id)
@@ -423,7 +653,7 @@ fn main() {
                                 }
                             } else if zones.hit_translate_clipboard(logical) {
                                 if let Some(txt) = read_clipboard_text() {
-                                    expanded.translate.source_text = txt;
+                                    spawn_translation(&rt, &config, txt, &mut expanded, &tx);
                                     dirty = true;
                                 }
                             }
@@ -436,10 +666,9 @@ fn main() {
                     dragging = false;
                 }
                 WinEvent::MouseLeave => {
+                    hover_enter_at = None;
                     if geom.expanded && !dragging && isl_cfg.expand_mode == "hover" {
-                        geom.set_expanded(false, EXPANDED_CONTENT_H * scale);
-                        expanded.hover_tab = None;
-                        dirty = true;
+                        hover_leave_at = Some(now);
                     }
                 }
                 WinEvent::DpiChanged { scale: new_dpi } => {
@@ -452,6 +681,26 @@ fn main() {
                     dirty = true;
                 }
                 _ => {}
+            }
+        }
+
+        // Apply debounced hover expand & collapse delays (eliminates border flicker).
+        if let Some(t) = hover_enter_at {
+            if !geom.expanded && now.duration_since(t) >= Duration::from_millis(hover_expand_ms) {
+                hover_enter_at = None;
+                geom.set_expanded(true, EXPANDED_CONTENT_H * scale);
+                dirty = true;
+            }
+        }
+        if let Some(t) = hover_leave_at {
+            if geom.expanded
+                && !dragging
+                && now.duration_since(t) >= Duration::from_millis(collapse_delay_ms)
+            {
+                hover_leave_at = None;
+                expanded.hover_tab = None;
+                geom.set_expanded(false, EXPANDED_CONTENT_H * scale);
+                dirty = true;
             }
         }
 
@@ -513,7 +762,6 @@ fn main() {
                 }
             }
 
-            // Clipboard monitor
             if let Some(txt) = read_clipboard_text() {
                 if !txt.trim().is_empty() && txt != last_clip_seen {
                     last_clip_seen = txt.clone();
@@ -525,7 +773,6 @@ fn main() {
                 }
             }
 
-            // Portable WPN notification polling
             for note in notify_poller.poll() {
                 let title = if !note.sender.is_empty() {
                     note.sender
@@ -635,6 +882,12 @@ fn main() {
                 *guard = geom.clone();
             }
             let paths = geom.build_paths();
+            // Smooth crossfade based on current width so expanded UI never squishes inside the pill.
+            let (cw, _) = compact.size_hint();
+            let exp_t = ((geom.w.x - cw * scale) / ((EXP_W - cw).max(40.0) * scale)).clamp(0.0, 1.0);
+            let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0);
+            let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
+
             let frame = GlassFrame {
                 viewport_logical: (win_w, win_h),
                 dpi_scale: window.dpi_scale(),
@@ -645,11 +898,19 @@ fn main() {
                 breath_color,
                 breath_alpha: geom.breath_alpha.x,
                 breath_band_px: breath_band_px(&geom),
-                use_backdrop: isl_cfg.exclude_from_capture,
-                compact: if geom.expanded { None } else { Some(&compact) },
-                compact_alpha: if geom.expanded { 0.0 } else { 1.0 },
-                expanded: if geom.expanded { Some(&expanded) } else { None },
-                expanded_alpha: if geom.expanded { 1.0 } else { 0.0 },
+                use_backdrop: isl_cfg.exclude_from_capture || has_initial_backdrop,
+                compact: if compact_alpha > 0.01 {
+                    Some(&compact)
+                } else {
+                    None
+                },
+                compact_alpha,
+                expanded: if expanded_alpha > 0.01 {
+                    Some(&expanded)
+                } else {
+                    None
+                },
+                expanded_alpha,
             };
             if let Err(err) = renderer.render_frame(&frame) {
                 warn!(%err, "render_frame error");
@@ -664,6 +925,75 @@ fn main() {
     hotkeys.unregister_all(window.hwnd());
 }
 
+fn spawn_translation(
+    rt: &tokio::runtime::Runtime,
+    config: &Config,
+    text: String,
+    expanded: &mut ExpandedRenderState,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+) {
+    expanded.translate.source_text = text.clone();
+    expanded.translate.busy = true;
+    expanded.translate.result_text = "正在翻译…".into();
+    let cfg = TranslateConfig {
+        protocol: match config.get_str("translate.custom_protocol").unwrap_or("openai") {
+            "anthropic" => TranslateProtocol::Anthropic,
+            "gemini" => TranslateProtocol::Gemini,
+            _ => TranslateProtocol::OpenAi,
+        },
+        base_url: config
+            .get_str("translate.base_url")
+            .unwrap_or("https://api.deepseek.com")
+            .to_owned(),
+        model: config
+            .get_str("translate.model")
+            .unwrap_or("deepseek-chat")
+            .to_owned(),
+        api_key: config.get_str("translate.api_key").unwrap_or("").to_owned(),
+        target_lang: config
+            .get_str("translate.target_language")
+            .unwrap_or("简体中文")
+            .to_owned(),
+        extra_headers: BTreeMap::new(),
+    };
+    let tx = tx.clone();
+    rt.spawn(async move {
+        let res = match TranslateService::new() {
+            Ok(svc) => svc.translate(&cfg, &text).await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(AsyncMsg::Translated(res));
+    });
+}
+
+fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
+    const ORDER: [CompactViewMode; 3] = [
+        CompactViewMode::Clock,
+        CompactViewMode::Pet,
+        CompactViewMode::Media,
+    ];
+    let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
+    let next = if forward {
+        (idx + 1) % ORDER.len()
+    } else {
+        (idx + ORDER.len() - 1) % ORDER.len()
+    };
+    ORDER[next]
+}
+
+fn weather_code_zh(code: u32) -> &'static str {
+    match code {
+        0 => "晴朗",
+        1..=3 => "多云",
+        45 | 48 => "有雾",
+        51..=67 => "降雨",
+        71..=77 => "降雪",
+        80..=82 => "阵雨",
+        95..=99 => "雷暴",
+        _ => "阴",
+    }
+}
+
 fn sync_clipboard_views(store: &ClipboardStore, expanded: &mut ExpandedRenderState) {
     expanded.clipboard_cards = store
         .items()
@@ -674,13 +1004,25 @@ fn sync_clipboard_views(store: &ClipboardStore, expanded: &mut ExpandedRenderSta
             preview: item.text.chars().take(48).collect(),
             is_image: item.kind == "image",
             pinned: item.pinned,
-            time_label: if item.pinned { "已置顶".into() } else { "点击粘贴".into() },
+            time_label: if item.pinned {
+                "已置顶".into()
+            } else {
+                "点击粘贴".into()
+            },
         })
         .collect();
 }
 
 fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderState) {
-    let Ok(tasks) = store.list_active(None, None) else {
+    let kind_filter = match expanded.knowledge_filter.as_str() {
+        "图片" => Some("image"),
+        "文档" => Some("document"),
+        "文字" => Some("text"),
+        "音频" => Some("audio"),
+        "视频" => Some("video"),
+        _ => None,
+    };
+    let Ok(tasks) = store.list_active(None, kind_filter) else {
         return;
     };
     expanded.knowledge_cards = tasks
@@ -701,7 +1043,11 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
                 .unwrap_or(&t.body);
             KnowledgeCardView {
                 id: t.id,
-                title: if t.name.is_empty() { "未命名材料".into() } else { t.name },
+                title: if t.name.is_empty() {
+                    "未命名材料".into()
+                } else {
+                    t.name
+                },
                 preview: preview_src.chars().take(44).collect(),
                 kind_label: t.kind,
                 state_label: state.label().into(),
@@ -710,21 +1056,6 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
             }
         })
         .collect();
-}
-
-fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
-    const ORDER: [CompactViewMode; 3] = [
-        CompactViewMode::Clock,
-        CompactViewMode::Pet,
-        CompactViewMode::Media,
-    ];
-    let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
-    let next = if forward {
-        (idx + 1) % ORDER.len()
-    } else {
-        (idx + ORDER.len() - 1) % ORDER.len()
-    };
-    ORDER[next]
 }
 
 fn sync_settings_rows(
@@ -766,6 +1097,82 @@ fn sync_settings_rows(
                 toggleable: true,
             },
         ],
+        1 => vec![
+            SettingRowView {
+                key: "hotkeys.toggle".into(),
+                label: "展开 / 收起灵动岛".into(),
+                value: config.get_str("hotkeys.toggle").unwrap_or("Ctrl+Alt+I").into(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "hotkeys.translate".into(),
+                label: "翻译剪贴板".into(),
+                value: config.get_str("hotkeys.translate").unwrap_or("Ctrl+Alt+J").into(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "hotkeys.clipboard".into(),
+                label: "打开剪贴板".into(),
+                value: config.get_str("hotkeys.clipboard").unwrap_or("Ctrl+Alt+V").into(),
+                toggleable: false,
+            },
+        ],
+        2 => vec![
+            SettingRowView {
+                key: "media.lyrics".into(),
+                label: "显示同步歌词".into(),
+                value: if config.get_bool("media.lyrics").unwrap_or(true) { "开启" } else { "关闭" }.into(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "media.lyrics_sources".into(),
+                label: "歌词源顺序".into(),
+                value: config.get_str("media.lyrics_sources").unwrap_or("kugou,netease,lrclib").into(),
+                toggleable: false,
+            },
+        ],
+        4 => vec![
+            SettingRowView {
+                key: "stocks.interval".into(),
+                label: "行情刷新间隔".into(),
+                value: format!("{} 秒", config.get_u64("stocks.interval").unwrap_or(5)),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "stocks.pct_alert".into(),
+                label: "涨跌幅异动提醒阈值".into(),
+                value: format!("±{:.1}%", config.get_f64("stocks.pct_alert").unwrap_or(3.0)),
+                toggleable: false,
+            },
+        ],
+        5 => vec![
+            SettingRowView {
+                key: "weather.city".into(),
+                label: "当前城市".into(),
+                value: config.get_str("weather.city").unwrap_or("上海").into(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "weather.interval_min".into(),
+                label: "自动刷新周期".into(),
+                value: format!("{} 分钟", config.get_u64("weather.interval_min").unwrap_or(15)),
+                toggleable: false,
+            },
+        ],
+        6 => vec![
+            SettingRowView {
+                key: "translate.model".into(),
+                label: "翻译模型".into(),
+                value: config.get_str("translate.model").unwrap_or("deepseek-flash").into(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "translate.target_language".into(),
+                label: "目标语言".into(),
+                value: config.get_str("translate.target_language").unwrap_or("简体中文").into(),
+                toggleable: false,
+            },
+        ],
         8 => vec![
             SettingRowView {
                 key: "knowledge.vault".into(),
@@ -798,7 +1205,7 @@ fn sync_settings_rows(
             SettingRowView {
                 key: "about.gpu".into(),
                 label: "当前渲染显卡".into(),
-                value: gpu_label.to_owned(),
+                value: gpu_label,
                 toggleable: false,
             },
             SettingRowView {

@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::size_of,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, OnceLock},
 };
@@ -23,7 +24,10 @@ use windows::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
                 GetDpiForWindow, SetThreadDpiAwarenessContext,
             },
-            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            Input::KeyboardAndMouse::{
+                ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+            },
+            Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
     },
@@ -49,7 +53,7 @@ pub enum MouseButton {
     Middle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum WinEvent {
     MouseMove {
         logical: PointF,
@@ -75,6 +79,7 @@ pub enum WinEvent {
     TrayCommand {
         id: u16,
     },
+    FilesDropped(Vec<PathBuf>),
     Wake,
     DpiChanged {
         scale: f32,
@@ -126,6 +131,7 @@ impl IslandWindow {
             state: Rc::new(WindowState::default()),
         };
         window.state.hwnd.set(hwnd);
+        unsafe { DragAcceptFiles(hwnd, true) };
         let scale = dpi_scale(unsafe { GetDpiForWindow(hwnd) });
         window.state.scale.set(scale);
         let width = physical_extent(logical_w, scale)?;
@@ -263,6 +269,25 @@ impl IslandWindow {
             }
         }
         self.state.events.take()
+    }
+
+    pub fn show_context_menu(&self) {
+        let menu = self.state.tray_menu.borrow().clone();
+        if let Some(menu) = menu {
+            tray::show_menu(self.state.hwnd.get(), &menu);
+        }
+    }
+
+    pub fn set_mouse_capture(&self) {
+        unsafe {
+            SetCapture(self.state.hwnd.get());
+        }
+    }
+
+    pub fn release_mouse_capture(&self) {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
     }
 
     pub(crate) fn attach_tray_menu(&self, items: Rc<[TrayMenuItem]>) -> Result<(), Win32Error> {
@@ -413,6 +438,23 @@ unsafe extern "system" fn window_proc(
         WM_WISLAND_TRAY_COMMAND => WinEvent::TrayCommand {
             id: wparam.0 as u16,
         },
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
+                if len > 0 {
+                    let mut buf = vec![0u16; len + 1];
+                    let copied = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
+                    if copied > 0 {
+                        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied])));
+                    }
+                }
+            }
+            unsafe { DragFinish(hdrop) };
+            WinEvent::FilesDropped(paths)
+        }
         tray::WM_TRAY_ICON => {
             if lparam.0 as u32 == WM_RBUTTONUP && wparam.0 == tray::TRAY_ICON_ID as usize {
                 let menu = state.tray_menu.borrow().clone();

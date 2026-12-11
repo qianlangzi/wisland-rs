@@ -12,9 +12,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB, D2D1_DEBUG_LEVEL_NONE,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB, D2D1_COMBINE_MODE_UNION,
+    D2D1_DEBUG_LEVEL_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_ENUM,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
@@ -301,14 +301,15 @@ impl LiquidGlassRenderer {
             }));
         }
 
-        let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(3);
-        if let Some(g) = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 0.0)) {
-            geoms.push(g);
-        }
-        if let Some(neck) = &frame.paths.neck {
-            if let Some(g) = build_d2d_path(&self.d2d_factory, neck, (0.0, 0.0)) {
-                geoms.push(g);
-            }
+        let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(2);
+        let body_g = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 0.0));
+        let neck_g = frame
+            .paths
+            .neck
+            .as_deref()
+            .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 0.0)));
+        if let Some(unified) = combine_union(&self.d2d_factory, body_g, neck_g) {
+            geoms.push(unified);
         }
         if let Some(drip) = &frame.paths.drip {
             if let Some(g) = build_d2d_path(&self.d2d_factory, drip, (0.0, 0.0)) {
@@ -316,27 +317,35 @@ impl LiquidGlassRenderer {
             }
         }
 
-        // 1. 3-layer soft drop shadow matching island.py::_stroke_shadow
-        for path_slice in [
-            Some(frame.paths.body.as_slice()),
-            frame.paths.neck.as_deref(),
-            frame.paths.drip.as_deref(),
+        // 1. 3-layer soft drop shadow matching island.py::_stroke_shadow (on unified contour)
+        let shadow_body = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 1.5));
+        let shadow_neck = frame
+            .paths
+            .neck
+            .as_deref()
+            .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 1.5)));
+        let shadow_geoms: Vec<ID2D1PathGeometry> = [
+            combine_union(&self.d2d_factory, shadow_body, shadow_neck),
+            frame
+                .paths
+                .drip
+                .as_deref()
+                .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 1.5))),
         ]
         .into_iter()
         .flatten()
-        {
-            if let Some(sg) = build_d2d_path(&self.d2d_factory, path_slice, (0.0, 1.5)) {
-                for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
-                    let col = D2D1_COLOR_F {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: alpha_u8 as f32 / 255.0,
-                    };
-                    unsafe {
-                        if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&col, None) {
-                            self.d2d_ctx.DrawGeometry(&sg, &b, width, None);
-                        }
+        .collect();
+        for sg in &shadow_geoms {
+            for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
+                let col = D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: alpha_u8 as f32 / 255.0,
+                };
+                unsafe {
+                    if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&col, None) {
+                        self.d2d_ctx.DrawGeometry(sg, &b, width, None);
                     }
                 }
             }
@@ -631,6 +640,28 @@ pub(crate) fn build_d2d_path(
         sink.Close().ok()?;
     }
     Some(geom.into())
+}
+
+fn combine_union(
+    factory: &ID2D1Factory1,
+    a: Option<ID2D1PathGeometry>,
+    b: Option<ID2D1PathGeometry>,
+) -> Option<ID2D1PathGeometry> {
+    match (a, b) {
+        (Some(ga), Some(gb)) => {
+            let out = unsafe { factory.CreatePathGeometry().ok()? };
+            let sink = unsafe { out.Open().ok()? };
+            let ok = unsafe {
+                ga.CombineWithGeometry(&gb, D2D1_COMBINE_MODE_UNION, None, 0.25, &sink)
+                    .is_ok()
+                    && sink.Close().is_ok()
+            };
+            if ok { Some(out.into()) } else { Some(ga) }
+        }
+        (Some(ga), None) => Some(ga),
+        (None, Some(gb)) => Some(gb),
+        (None, None) => None,
+    }
 }
 
 unsafe fn make_linear_gradient(

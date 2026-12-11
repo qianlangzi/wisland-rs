@@ -169,7 +169,15 @@ pub struct ExpandedHitZones {
     pub settings_btn: Option<RectF>,
     pub clipboard_cards: Vec<(String, RectF)>,
     pub knowledge_cards: Vec<(String, RectF)>,
+    pub knowledge_filters: Vec<(&'static str, RectF)>,
     pub translate_clip_btn: Option<RectF>,
+    pub media_prev: Option<RectF>,
+    pub media_play: Option<RectF>,
+    pub media_next: Option<RectF>,
+    pub launcher_tiles: Vec<(String, RectF)>,
+    pub stock_subtabs: Vec<(usize, RectF)>,
+    pub volume_slider: Option<RectF>,
+    pub clash_modes: Vec<(&'static str, RectF)>,
 }
 
 impl ExpandedHitZones {
@@ -185,6 +193,55 @@ impl ExpandedHitZones {
             .iter()
             .find(|(_, r)| contains(*r, pt))
             .map(|(id, _)| id.as_str())
+    }
+
+    pub fn hit_knowledge_filter(&self, pt: PointF) -> Option<&'static str> {
+        self.knowledge_filters
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(f, _)| *f)
+    }
+
+    pub fn hit_launcher(&self, pt: PointF) -> Option<&str> {
+        self.launcher_tiles
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(p, _)| p.as_str())
+    }
+
+    pub fn hit_stock_subtab(&self, pt: PointF) -> Option<usize> {
+        self.stock_subtabs
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(i, _)| *i)
+    }
+
+    pub fn hit_volume_ratio(&self, pt: PointF) -> Option<f32> {
+        let r = self.volume_slider?;
+        if contains(r, pt) && r.w > 1.0 {
+            Some(((pt.x - r.x) / r.w).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+
+    pub fn hit_clash_mode(&self, pt: PointF) -> Option<&'static str> {
+        self.clash_modes
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(m, _)| *m)
+    }
+
+    pub fn hit_media_prev(&self, pt: PointF) -> bool {
+        self.media_prev.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_media_play(&self, pt: PointF) -> bool {
+        self.media_play.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_media_next(&self, pt: PointF) -> bool {
+        self.media_next.is_some_and(|r| contains(r, pt))
     }
 
     pub fn hit_translate_clipboard(&self, pt: PointF) -> bool {
@@ -275,6 +332,20 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Knowledge => {
+            let filters = ["全部", "图片", "文档", "文字", "音频", "视频"];
+            let mut fx = content.x;
+            for f in filters {
+                zones.knowledge_filters.push((
+                    f,
+                    RectF {
+                        x: fx,
+                        y: content.y,
+                        w: 50.0,
+                        h: 26.0,
+                    },
+                ));
+                fx += 56.0;
+            }
             let filter_h = 30.0;
             let col_gap = 10.0;
             let row_gap = 10.0;
@@ -302,6 +373,78 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
                 w: 104.0,
                 h: 28.0,
             });
+        }
+        PageKey::Home => {
+            let media_w = (content.w - 10.0) * 0.68;
+            let cx = content.x + media_w * 0.5;
+            let ctl_y = content.y + 96.0;
+            zones.media_prev = Some(RectF {
+                x: cx - 46.0 - 16.0,
+                y: ctl_y,
+                w: 32.0,
+                h: 28.0,
+            });
+            zones.media_play = Some(RectF {
+                x: cx - 16.0,
+                y: ctl_y,
+                w: 32.0,
+                h: 28.0,
+            });
+            zones.media_next = Some(RectF {
+                x: cx + 46.0 - 16.0,
+                y: ctl_y,
+                w: 32.0,
+                h: 28.0,
+            });
+            let mut lx = content.x + 14.0;
+            let ly = content.y + 136.0 + 10.0 + 36.0;
+            for tile in state.m4.launcher.iter().take(6) {
+                zones.launcher_tiles.push((
+                    tile.path.clone(),
+                    RectF {
+                        x: lx,
+                        y: ly,
+                        w: 88.0,
+                        h: 36.0,
+                    },
+                ));
+                lx += 96.0;
+            }
+        }
+        PageKey::Stocks => {
+            let mut sx = content.x;
+            for i in 0..5 {
+                zones.stock_subtabs.push((
+                    i,
+                    RectF {
+                        x: sx,
+                        y: content.y,
+                        w: 76.0,
+                        h: 26.0,
+                    },
+                ));
+                sx += 84.0;
+            }
+        }
+        PageKey::Controls => {
+            zones.volume_slider = Some(RectF {
+                x: content.x + 100.0,
+                y: content.y + 12.0,
+                w: (content.w - 160.0).max(60.0),
+                h: 34.0,
+            });
+            let clash_y = content.y + 138.0 + 56.0 + 11.0;
+            for (i, key) in ["rule", "global", "direct"].iter().enumerate() {
+                zones.clash_modes.push((
+                    *key,
+                    RectF {
+                        x: content.x + content.w - 236.0 + i as f32 * 76.0,
+                        y: clash_y,
+                        w: 68.0,
+                        h: 32.0,
+                    },
+                ));
+            }
         }
         _ => {}
     }
