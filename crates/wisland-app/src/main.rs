@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod funds;
 mod knowledge_capture;
 mod notifications;
@@ -45,7 +47,8 @@ use wisland_win32::tray::{
 use wisland_win32::{
     AudioEndpoint, ClashEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager,
     IslandInstance, IslandWindow, MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem,
-    WinEvent, WpnDbPoller, capture_screen_region, clipboard_sequence, discover_clash_endpoint,
+    WinEvent, WpnDbPoller, attach_parent_console, capture_screen_region, clipboard_sequence,
+    discover_clash_endpoint,
     expand_env_vars, launch_app, parse_clash_mode_json, process_working_set_mb, prompt_text,
     query_foreground_state, query_radios, read_clipboard_files, read_clipboard_image,
     read_clipboard_text, send_ctrl_v, view_text, write_clipboard_text,
@@ -82,6 +85,9 @@ enum AsyncMsg {
 fn main() {
     let t_start = Instant::now();
     let benchmark_mode = std::env::args().any(|a| a == "--benchmark");
+    if benchmark_mode {
+        attach_parent_console();
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -175,6 +181,10 @@ fn main() {
         let (px, py) = window.screen_origin();
         if let Some(bd) = capture_screen_region(px, py, phys_w as i32, phys_h as i32, 8) {
             renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+            if isl_cfg.theme == ThemeMode::Auto && bd.luminance > 0.56 {
+                theme = ThemeState::new(ThemeMode::Light);
+                theme.set_mode(ThemeMode::Auto);
+            }
             theme.feed_luminance(bd.luminance, 0.0);
             has_initial_backdrop = true;
         }
@@ -293,7 +303,9 @@ fn main() {
         warn!("could not register knowledge capture hotkey");
     }
 
+    window.set_input_region(body_bounds(&geom));
     window.show();
+    let mut last_input_rgn = body_bounds(&geom);
 
     let paths = geom.build_paths();
     let first_frame = GlassFrame {
@@ -1052,6 +1064,7 @@ fn main() {
                         let dist = (logical.x - origin.x).hypot(logical.y - origin.y);
                         if !dragging && dist >= DRAG_SLOP {
                             dragging = true;
+                            window.clear_input_region();
                             window.set_mouse_capture();
                             geom.begin_drag();
                         }
@@ -1086,7 +1099,41 @@ fn main() {
                 } => {
                     if dragging {
                         window.release_mouse_capture();
+                        let prev_edge = geom.edge;
                         geom.end_drag();
+                        if geom.edge != prev_edge {
+                            let (work_now, dpi_now) = IslandWindow::monitor_work_rect(
+                                isl_cfg.screen as usize,
+                                config.get_str("island.screen_name").unwrap_or_default(),
+                            );
+                            let (nx, ny) =
+                                compute_window_origin(work_now, win_w, win_h, geom.edge, 0.5);
+                            window.set_position(
+                                (nx * dpi_now).round() as i32,
+                                (ny * dpi_now).round() as i32,
+                            );
+                            let edge_str = match geom.edge {
+                                Edge::Top => "top",
+                                Edge::Bottom => "bottom",
+                                Edge::Left => "left",
+                                Edge::Right => "right",
+                            };
+                            config.set("island.edge", serde_json::json!(edge_str));
+                            let _ = config.save(&config_path);
+                            // Re-capture backdrop at the new screen edge immediately.
+                            let (pw, ph) = window.physical_size();
+                            let (px, py) = window.screen_origin();
+                            if let Some(bd) =
+                                capture_screen_region(px, py, pw as i32, ph as i32, 8)
+                            {
+                                last_sig = bd.signature;
+                                renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+                                has_initial_backdrop = true;
+                            }
+                        }
+                        let bb = body_bounds(&geom);
+                        window.set_input_region(bb);
+                        last_input_rgn = bb;
                         dirty = true;
                     } else if press_origin.is_some() {
                         if geom.expanded {
@@ -1627,10 +1674,20 @@ fn main() {
             let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0);
             let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
+            let bb = body_bounds(&geom);
+            if !dragging
+                && ((bb.x - last_input_rgn.x).abs() > 1.0
+                    || (bb.y - last_input_rgn.y).abs() > 1.0
+                    || (bb.w - last_input_rgn.w).abs() > 1.0
+                    || (bb.h - last_input_rgn.h).abs() > 1.0)
+            {
+                window.set_input_region(bb);
+                last_input_rgn = bb;
+            }
             let frame = GlassFrame {
                 viewport_logical: (win_w, win_h),
                 dpi_scale: window.dpi_scale(),
-                body_rect: body_bounds(&geom),
+                body_rect: bb,
                 paths: &paths,
                 palette: *theme.palette(),
                 edge: geom.edge,

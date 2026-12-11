@@ -10,19 +10,23 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
-            SetLastError, WPARAM,
+            BOOL, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE,
+            HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM,
         },
-        Graphics::Gdi::{ClientToScreen, ScreenToClient},
+        Graphics::Gdi::{
+            ClientToScreen, CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC,
+            HMONITOR, MONITORINFO, MONITORINFOEXW, ScreenToClient, SetWindowRgn,
+        },
         System::{
             LibraryLoader::GetModuleHandleW,
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::GetCurrentProcess,
+            Threading::{CreateMutexW, GetCurrentProcess},
         },
         UI::{
             HiDpi::{
-                DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
-                GetDpiForWindow, SetThreadDpiAwarenessContext,
+                DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
+                SetThreadDpiAwarenessContext,
             },
             Input::KeyboardAndMouse::{
                 ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -39,6 +43,19 @@ use crate::{
     Win32Error,
     tray::{self, TrayMenuItem},
 };
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(dw_process_id: u32) -> i32;
+}
+
+/// Attaches to the parent console when launched from a terminal in `windows_subsystem = "windows"` builds.
+pub fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
 
 const WINDOW_CLASS: PCWSTR = w!("WislandRustIsland");
 const WM_MOUSELEAVE: u32 = 0x02a3;
@@ -100,6 +117,35 @@ struct WindowState {
 
 pub struct IslandWindow {
     state: Rc<WindowState>,
+}
+
+pub struct IslandInstance(HANDLE);
+
+impl IslandInstance {
+    /// Returns no guard after notifying the instance already holding this name.
+    pub fn acquire(title: &str) -> Result<Option<Self>, Win32Error> {
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "Local\\"
+            .encode_utf16()
+            .chain(title.iter().copied())
+            .collect();
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr()))? };
+        let existing = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let guard = Self(handle);
+        if existing {
+            if let Ok(hwnd) = unsafe { FindWindowW(WINDOW_CLASS, PCWSTR(title.as_ptr())) } {
+                let _ = unsafe { PostMessageW(hwnd, WM_WISLAND_WAKE, WPARAM(0), LPARAM(0)) };
+            }
+            return Ok(None);
+        }
+        Ok(Some(guard))
+    }
+}
+
+impl Drop for IslandInstance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
 }
 
 impl IslandWindow {
@@ -189,6 +235,54 @@ impl IslandWindow {
         };
     }
 
+    pub fn screen_origin(&self) -> (i32, i32) {
+        let _dpi = PhysicalDpiContext::enter();
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(self.state.hwnd.get(), &mut origin) };
+        (origin.x, origin.y)
+    }
+
+    pub fn monitor_work_rect(index: usize, name: &str) -> (RectF, f32) {
+        let _dpi = PhysicalDpiContext::enter();
+        let mut monitors = Vec::<(MONITORINFOEXW, f32)>::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(collect_monitor),
+                LPARAM((&mut monitors as *mut Vec<(MONITORINFOEXW, f32)>) as isize),
+            );
+        }
+        monitors.sort_by_key(|(info, _)| info.monitorInfo.dwFlags & 1 == 0);
+        let named = monitors.iter().find(|(info, _)| {
+            let end = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            String::from_utf16_lossy(&info.szDevice[..end]).eq_ignore_ascii_case(name)
+        });
+        let Some((info, scale)) = named
+            .or_else(|| monitors.get(index))
+            .or_else(|| monitors.first())
+        else {
+            return (
+                Self::primary_monitor_work_rect(),
+                dpi_scale(unsafe { GetDpiForSystem() }),
+            );
+        };
+        let rect = info.monitorInfo.rcWork;
+        (
+            RectF {
+                x: rect.left as f32 / scale,
+                y: rect.top as f32 / scale,
+                w: (rect.right - rect.left) as f32 / scale,
+                h: (rect.bottom - rect.top) as f32 / scale,
+            },
+            *scale,
+        )
+    }
+
     pub fn show(&self) {
         let _ = unsafe { ShowWindow(self.state.hwnd.get(), SW_SHOWNOACTIVATE) };
     }
@@ -199,6 +293,34 @@ impl IslandWindow {
 
     pub fn set_hit_test(&self, cb: HitTestFn) {
         self.state.hit_test.replace(Some(cb));
+    }
+
+    /// Restricts the OS-level clickable/hit-testable window region to the given logical rect
+    /// (plus a small margin) so transparent areas outside the island NEVER block mouse clicks
+    /// on other applications (Explorer, browsers, desktop, etc.).
+    pub fn set_input_region(&self, rect: RectF) {
+        let scale = self.state.scale.get().max(0.5);
+        let pad = 14.0;
+        let left = ((rect.x - pad).max(0.0) * scale).floor() as i32;
+        let top = ((rect.y - pad).max(0.0) * scale).floor() as i32;
+        let right = ((rect.x + rect.w + pad) * scale).ceil() as i32;
+        let bottom = ((rect.y + rect.h + pad) * scale).ceil() as i32;
+        unsafe {
+            let rgn = CreateRectRgn(left, top, right.max(left + 1), bottom.max(top + 1));
+            if !rgn.is_invalid() {
+                // SetWindowRgn takes ownership of `rgn` on success.
+                if SetWindowRgn(self.state.hwnd.get(), rgn, false) == 0 {
+                    let _ = DeleteObject(rgn);
+                }
+            }
+        }
+    }
+
+    /// Clears any OS-level input region restriction (used briefly during active dragging).
+    pub fn clear_input_region(&self) {
+        unsafe {
+            let _ = SetWindowRgn(self.state.hwnd.get(), None, false);
+        }
     }
 
     pub fn set_keep_on_top(&self, on: bool) {
@@ -278,6 +400,10 @@ impl IslandWindow {
         }
     }
 
+    pub fn choose_menu(&self, items: &[TrayMenuItem]) -> Option<u16> {
+        tray::choose_menu(self.state.hwnd.get(), items)
+    }
+
     pub fn set_mouse_capture(&self) {
         unsafe {
             SetCapture(self.state.hwnd.get());
@@ -302,6 +428,25 @@ impl IslandWindow {
     pub(crate) fn detach_tray_menu(&self) {
         self.state.tray_menu.take();
     }
+}
+
+unsafe extern "system" fn collect_monitor(
+    monitor: HMONITOR,
+    _dc: HDC,
+    _bounds: *mut RECT,
+    context: LPARAM,
+) -> BOOL {
+    let monitors = unsafe { &mut *(context.0 as *mut Vec<(MONITORINFOEXW, f32)>) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let info_ptr = (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>();
+    if unsafe { GetMonitorInfoW(monitor, info_ptr) }.as_bool() {
+        let mut x = 96;
+        let mut y = 96;
+        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+        monitors.push((info, dpi_scale(x)));
+    }
+    BOOL(1)
 }
 
 impl Drop for IslandWindow {
@@ -440,18 +585,7 @@ unsafe extern "system" fn window_proc(
         },
         WM_DROPFILES => {
             let hdrop = HDROP(wparam.0 as *mut _);
-            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
-            let mut paths = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let len = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
-                if len > 0 {
-                    let mut buf = vec![0u16; len + 1];
-                    let copied = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
-                    if copied > 0 {
-                        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied])));
-                    }
-                }
-            }
+            let paths = dropped_paths(hdrop);
             unsafe { DragFinish(hdrop) };
             WinEvent::FilesDropped(paths)
         }
@@ -488,6 +622,22 @@ unsafe extern "system" fn window_proc(
     };
     state.events.borrow_mut().push(event);
     LRESULT(0)
+}
+
+pub(crate) fn dropped_paths(hdrop: HDROP) -> Vec<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+    (0..count)
+        .filter_map(|index| {
+            let len = unsafe { DragQueryFileW(hdrop, index, None) } as usize;
+            if len == 0 {
+                return None;
+            }
+            let mut buffer = vec![0; len + 1];
+            let copied = unsafe { DragQueryFileW(hdrop, index, Some(&mut buffer)) } as usize;
+            (copied > 0).then(|| PathBuf::from(OsString::from_wide(&buffer[..copied])))
+        })
+        .collect()
 }
 
 fn message_point(lparam: LPARAM) -> POINT {

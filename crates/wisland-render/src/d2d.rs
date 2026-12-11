@@ -304,13 +304,17 @@ impl LiquidGlassRenderer {
         if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
             return;
         }
+        let (mut dx, mut dy) = (96.0_f32, 96.0_f32);
+        unsafe {
+            self.d2d_ctx.GetDpi(&mut dx, &mut dy);
+        }
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_R8G8B8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
-            dpiX: 96.0,
-            dpiY: 96.0,
+            dpiX: dx.max(96.0),
+            dpiY: dy.max(96.0),
             ..Default::default()
         };
         let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height };
@@ -416,28 +420,53 @@ impl LiquidGlassRenderer {
                                 ..Default::default()
                             };
                             self.d2d_ctx.PushLayer(&lp, &layer);
-                            let sz = bmp.GetSize();
-                            if sz.width > 0.0 && sz.height > 0.0 {
-                                let sx = frame.viewport_logical.0 / sz.width;
-                                let sy = frame.viewport_logical.1 / sz.height;
-                                self.d2d_ctx.SetTransform(&Matrix3x2 {
-                                    M11: sx,
-                                    M12: 0.0,
-                                    M21: 0.0,
-                                    M22: sy,
-                                    M31: 0.0,
-                                    M32: 0.0,
-                                });
-                                if let Ok(out_img) = effect.GetOutput() {
-                                    self.d2d_ctx.DrawImage(
-                                        &out_img,
-                                        None,
-                                        None,
-                                        D2D1_INTERPOLATION_MODE_LINEAR,
-                                        Default::default(),
-                                    );
+                            if let Ok(out_img) = effect.GetOutput() {
+                                if let Ok(bounds) = self.d2d_ctx.GetImageLocalBounds(&out_img) {
+                                    let bw = bounds.right - bounds.left;
+                                    let bh = bounds.bottom - bounds.top;
+                                    if bw > 1.0 && bh > 1.0 {
+                                        let sx = frame.viewport_logical.0 / bw;
+                                        let sy = frame.viewport_logical.1 / bh;
+                                        self.d2d_ctx.SetTransform(&Matrix3x2 {
+                                            M11: sx,
+                                            M12: 0.0,
+                                            M21: 0.0,
+                                            M22: sy,
+                                            M31: -bounds.left * sx,
+                                            M32: -bounds.top * sy,
+                                        });
+                                        self.d2d_ctx.DrawImage(
+                                            &out_img,
+                                            None,
+                                            None,
+                                            D2D1_INTERPOLATION_MODE_LINEAR,
+                                            Default::default(),
+                                        );
+                                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                                    }
+                                } else {
+                                    let sz = bmp.GetSize();
+                                    if sz.width > 0.0 && sz.height > 0.0 {
+                                        let sx = frame.viewport_logical.0 / sz.width;
+                                        let sy = frame.viewport_logical.1 / sz.height;
+                                        self.d2d_ctx.SetTransform(&Matrix3x2 {
+                                            M11: sx,
+                                            M12: 0.0,
+                                            M21: 0.0,
+                                            M22: sy,
+                                            M31: 0.0,
+                                            M32: 0.0,
+                                        });
+                                        self.d2d_ctx.DrawImage(
+                                            &out_img,
+                                            None,
+                                            None,
+                                            D2D1_INTERPOLATION_MODE_LINEAR,
+                                            Default::default(),
+                                        );
+                                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                                    }
                                 }
-                                self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                             }
                             self.d2d_ctx.PopLayer();
                             let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);

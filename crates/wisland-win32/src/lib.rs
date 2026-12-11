@@ -7,6 +7,7 @@ pub mod hotkey;
 pub mod media;
 pub mod notify;
 pub mod system;
+mod text_dialog;
 pub mod tray;
 pub mod window;
 
@@ -17,7 +18,8 @@ pub use clash_launch::{
     parse_clash_controller_yaml, parse_clash_mode_json,
 };
 pub use clipboard::{
-    ClipboardItem, ClipboardStore, is_excluded_format_name, read_clipboard_text, send_ctrl_v,
+    ClipboardItem, ClipboardStore, clipboard_sequence, is_excluded_format_name,
+    read_clipboard_files, read_clipboard_image, read_clipboard_text, send_ctrl_v,
     write_clipboard_text,
 };
 pub use dcomp::DirectCompositionHost;
@@ -28,8 +30,12 @@ pub use system::{
     ForegroundWindowState, RadioState, foreign_topmost_blockers, nearest_free_center,
     query_foreground_state, query_radios,
 };
+pub use text_dialog::{prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
-pub use window::{HitTestFn, IslandWindow, MouseButton, WinEvent, process_working_set_mb};
+pub use window::{
+    HitTestFn, IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,
+    process_working_set_mb,
+};
 
 fn on_winrt<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};

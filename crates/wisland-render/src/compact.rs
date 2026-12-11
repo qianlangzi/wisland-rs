@@ -1030,20 +1030,9 @@ pub(crate) fn paint_pet_eyes(
     let gap = 15.0 * s;
 
     let eye_col = d2d_color(palette.text, 0.95 * alpha);
-    let glow_col = if palette.dark {
-        d2d_color(palette.on, 0.22 * alpha)
-    } else {
-        d2d_color(Rgba::new(0, 0, 0, 0), 0.0)
-    };
 
     unsafe {
-        let eye_brush = ctx.CreateSolidColorBrush(&eye_col, None).ok();
-        let glow_brush = if palette.dark {
-            ctx.CreateSolidColorBrush(&glow_col, None).ok()
-        } else {
-            None
-        };
-        if let Some(brush) = eye_brush {
+        if let Ok(brush) = ctx.CreateSolidColorBrush(&eye_col, None) {
             for side in [-1.0_f32, 1.0_f32] {
                 let curious = 1.0 + 0.22 * (lx * side).max(0.0);
                 let w = base_w * (1.0 + 0.12 * wide) * (1.0 + 0.25 * b);
@@ -1051,20 +1040,6 @@ pub(crate) fn paint_pet_eyes(
                 let ex = cx + side * (gap * 0.5 + base_w * 0.5) + lx * 5.0 * s;
                 let ey = cy + ly * 3.0 * s;
                 let rad = (w * 0.48).min(h * 0.48);
-
-                if let Some(gb) = &glow_brush {
-                    let grr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: ex - w * 0.5 - 2.2 * s,
-                            top: ey - h * 0.5 - 2.2 * s,
-                            right: ex + w * 0.5 + 2.2 * s,
-                            bottom: ey + h * 0.5 + 2.2 * s,
-                        },
-                        radiusX: rad + 2.2 * s,
-                        radiusY: rad + 2.2 * s,
-                    };
-                    ctx.FillRoundedRectangle(&grr, gb);
-                }
 
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
