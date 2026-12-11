@@ -7,13 +7,14 @@ use chrono::Local;
 use tracing::{info, warn};
 use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF, RectF};
-use wisland_core::state::{BREATH_BAND, IslandGeometry, IslandMode, WIN_H, WIN_W};
-use wisland_core::theme::{Glyphs, ThemeMode, ThemeState, kind_color, kind_light_color};
+use wisland_core::state::{BREATH_BAND, IslandGeometry, IslandMode, NAV_H, PAD, WIN_H, WIN_W};
+use wisland_core::theme::{Glyphs, MotionMode, ThemeMode, ThemeState, kind_color, kind_light_color};
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
     ActivityBanner, CardTone, ClipboardCardView, CompactRenderState, CompactViewMode,
     ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LauncherTileView,
-    LiquidGlassRenderer, MessageHistoryRow, PageKey, layout_expanded_hit_zones,
+    LiquidGlassRenderer, MessageHistoryRow, PageKey, SettingRowView, layout_expanded_hit_zones,
+    layout_settings_hit_zones,
 };
 use wisland_win32::tray::{
     CMD_EXIT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY,
@@ -44,8 +45,8 @@ fn main() {
         .init();
 
     let config_path = PathBuf::from("config.json");
-    let config = Config::load_or_default(&config_path);
-    let isl_cfg = config.island();
+    let mut config = Config::load_or_default(&config_path);
+    let mut isl_cfg = config.island();
 
     let scale = (isl_cfg.scale as f32).clamp(0.5, 2.5);
     let win_w = WIN_W * scale;
@@ -104,6 +105,9 @@ fn main() {
     }
     expanded.m4.launcher = extract_launcher_tiles(&config);
     expanded.m4.clash_mode = "rule".into();
+    expanded.settings.gpu_label = renderer.adapter_name().to_owned();
+    expanded.settings.custom_build = PathBuf::from("CUSTOM_BUILD").exists();
+    sync_settings_rows(&config, &mut expanded.settings);
     if let Some(clash_dir) = config.get_str("clash.config_dir") {
         let dir = PathBuf::from(expand_env_vars(clash_dir));
         if discover_clash_endpoint(&dir).is_some() {
@@ -362,8 +366,43 @@ fn main() {
                         dirty = true;
                     } else if press_origin.is_some() {
                         if geom.expanded {
-                            let zones = layout_expanded_hit_zones(body_bounds(&geom), &expanded);
-                            if let Some(tab) = zones.hit_tab(logical) {
+                            let bb = body_bounds(&geom);
+                            let zones = layout_expanded_hit_zones(bb, &expanded);
+                            if expanded.settings.open {
+                                let content = RectF {
+                                    x: bb.x + PAD,
+                                    y: bb.y + PAD - 2.0 + NAV_H + 8.0,
+                                    w: (bb.w - PAD * 2.0).max(40.0),
+                                    h: (bb.h - (PAD - 2.0) - NAV_H - 8.0 - PAD).max(40.0),
+                                };
+                                let sz = layout_settings_hit_zones(content, &expanded.settings);
+                                if sz.hit_close(logical) || zones.hit_settings(logical) {
+                                    expanded.settings.open = false;
+                                    dirty = true;
+                                } else if let Some(cat) = sz.hit_category(logical) {
+                                    expanded.settings.category_idx = cat;
+                                    sync_settings_rows(&config, &mut expanded.settings);
+                                    dirty = true;
+                                } else if let Some(key) = sz.hit_row_action(logical) {
+                                    let key = key.to_owned();
+                                    apply_setting_toggle(
+                                        &key,
+                                        &mut config,
+                                        &config_path,
+                                        &mut theme,
+                                        &mut geom,
+                                        &window,
+                                        &mut passthrough,
+                                    );
+                                    isl_cfg = config.island();
+                                    sync_settings_rows(&config, &mut expanded.settings);
+                                    dirty = true;
+                                }
+                            } else if zones.hit_settings(logical) {
+                                expanded.settings.open = true;
+                                sync_settings_rows(&config, &mut expanded.settings);
+                                dirty = true;
+                            } else if let Some(tab) = zones.hit_tab(logical) {
                                 expanded.active_tab = tab;
                                 if tab == PageKey::Knowledge {
                                     if let Some(store) = &knowledge_store {
@@ -686,6 +725,153 @@ fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMod
         (idx + ORDER.len() - 1) % ORDER.len()
     };
     ORDER[next]
+}
+
+fn sync_settings_rows(
+    config: &Config,
+    settings: &mut wisland_render::SettingsViewState,
+) {
+    let gpu_label = settings.gpu_label.clone();
+    let isl = config.island();
+    settings.rows = match settings.category_idx {
+        0 => vec![
+            SettingRowView {
+                key: "island.theme".into(),
+                label: "主题风格".into(),
+                value: format!("{:?}", isl.theme),
+                toggleable: true,
+            },
+            SettingRowView {
+                key: "island.motion".into(),
+                label: "动效风格".into(),
+                value: format!("{:?}", isl.motion),
+                toggleable: true,
+            },
+            SettingRowView {
+                key: "island.expand_mode".into(),
+                label: "展开方式".into(),
+                value: isl.expand_mode,
+                toggleable: true,
+            },
+            SettingRowView {
+                key: "island.exclude_from_capture".into(),
+                label: "防截屏 / 实时毛玻璃".into(),
+                value: if isl.exclude_from_capture { "开启" } else { "关闭" }.into(),
+                toggleable: true,
+            },
+            SettingRowView {
+                key: "island.passthrough".into(),
+                label: "鼠标穿透模式".into(),
+                value: if isl.passthrough { "开启" } else { "关闭" }.into(),
+                toggleable: true,
+            },
+        ],
+        8 => vec![
+            SettingRowView {
+                key: "knowledge.vault".into(),
+                label: "Obsidian 仓库路径".into(),
+                value: config
+                    .get_str("knowledge.vault")
+                    .unwrap_or("未配置")
+                    .to_owned(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "knowledge.auto_upload".into(),
+                label: "自动上传整理".into(),
+                value: if config.get_bool("knowledge.auto_upload").unwrap_or(true) {
+                    "开启"
+                } else {
+                    "关闭"
+                }
+                .into(),
+                toggleable: true,
+            },
+        ],
+        10 => vec![
+            SettingRowView {
+                key: "about.version".into(),
+                label: "版本".into(),
+                value: settings.version_label.clone(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "about.gpu".into(),
+                label: "当前渲染显卡".into(),
+                value: gpu_label.to_owned(),
+                toggleable: false,
+            },
+            SettingRowView {
+                key: "about.custom_build".into(),
+                label: "更新保护 (CUSTOM_BUILD)".into(),
+                value: if settings.custom_build { "已启用" } else { "未启用" }.into(),
+                toggleable: false,
+            },
+        ],
+        _ => vec![SettingRowView {
+            key: "config.path".into(),
+            label: "配置文件".into(),
+            value: "config.json (热重载)".into(),
+            toggleable: false,
+        }],
+    };
+}
+
+fn apply_setting_toggle(
+    key: &str,
+    config: &mut Config,
+    config_path: &PathBuf,
+    theme: &mut ThemeState,
+    geom: &mut IslandGeometry,
+    window: &IslandWindow,
+    passthrough: &mut bool,
+) {
+    match key {
+        "island.theme" => {
+            let next = match theme.mode() {
+                ThemeMode::Auto => ("light", ThemeMode::Light),
+                ThemeMode::Light => ("dark", ThemeMode::Dark),
+                ThemeMode::Dark => ("rouge", ThemeMode::Rouge),
+                ThemeMode::Rouge => ("sky", ThemeMode::Sky),
+                ThemeMode::Sky => ("auto", ThemeMode::Auto),
+            };
+            config.set("island.theme", serde_json::json!(next.0));
+            theme.set_mode(next.1);
+        }
+        "island.motion" => {
+            let next = match geom.motion_mode {
+                MotionMode::Full => ("standard", MotionMode::Standard),
+                MotionMode::Standard => ("quiet", MotionMode::Quiet),
+                MotionMode::Quiet => ("full", MotionMode::Full),
+            };
+            config.set("island.motion", serde_json::json!(next.0));
+            geom.motion_mode = next.1;
+        }
+        "island.expand_mode" => {
+            let next = match config.get_str("island.expand_mode").unwrap_or("hover") {
+                "hover" => "always",
+                "always" => "never",
+                _ => "hover",
+            };
+            config.set("island.expand_mode", serde_json::json!(next));
+        }
+        "island.exclude_from_capture" => {
+            let next = !config.get_bool("island.exclude_from_capture").unwrap_or(false);
+            config.set("island.exclude_from_capture", serde_json::json!(next));
+            let _ = window.set_exclude_from_capture(next);
+        }
+        "island.passthrough" => {
+            *passthrough = !*passthrough;
+            config.set("island.passthrough", serde_json::json!(*passthrough));
+            window.set_passthrough(*passthrough);
+        }
+        "knowledge.auto_upload" => {
+            let next = !config.get_bool("knowledge.auto_upload").unwrap_or(true);
+            config.set("knowledge.auto_upload", serde_json::json!(next));
+        }
+        _ => return,
+    }
+    let _ = config.save(config_path);
 }
 
 fn extract_launcher_tiles(config: &Config) -> Vec<LauncherTileView> {

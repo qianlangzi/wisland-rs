@@ -15,6 +15,7 @@ use crate::pages_m4::{
     M4PagesData, paint_controls_page, paint_home_page, paint_messages_page, paint_stocks_page,
     paint_weather_page,
 };
+use crate::settings_view::{SettingsViewState, paint_settings_view};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageKey {
@@ -132,6 +133,7 @@ pub struct ExpandedRenderState {
     pub media_summary: String,
     pub volume_pct: u32,
     pub m4: M4PagesData,
+    pub settings: SettingsViewState,
 }
 
 impl Default for ExpandedRenderState {
@@ -155,6 +157,7 @@ impl Default for ExpandedRenderState {
             media_summary: "暂无正在播放的媒体".into(),
             volume_pct: 50,
             m4: M4PagesData::default(),
+            settings: SettingsViewState::default(),
         }
     }
 }
@@ -186,6 +189,10 @@ impl ExpandedHitZones {
 
     pub fn hit_translate_clipboard(&self, pt: PointF) -> bool {
         self.translate_clip_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_settings(&self, pt: PointF) -> bool {
+        self.settings_btn.is_some_and(|r| contains(r, pt))
     }
 }
 
@@ -242,6 +249,10 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         w: (body.w - PAD * 2.0).max(40.0),
         h: (body.h - (PAD - 2.0) - nav_h - 8.0 - PAD).max(40.0),
     };
+
+    if state.settings.open {
+        return zones;
+    }
 
     match state.active_tab {
         PageKey::Clipboard => {
@@ -393,6 +404,11 @@ pub fn paint_expanded(
         w: (body.w - PAD * 2.0).max(40.0),
         h: (body.h - (PAD - 2.0) - NAV_H - 8.0 - PAD).max(40.0),
     };
+
+    if state.settings.open {
+        paint_settings_view(ctx, formats, content, palette, &state.settings, alpha);
+        return;
+    }
 
     match state.active_tab {
         PageKey::Knowledge => paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha),

@@ -3,6 +3,7 @@ pub mod d2d;
 pub mod expanded;
 pub mod pages_m4;
 pub mod popup;
+pub mod settings_view;
 
 pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
 pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe_adapter_name};
@@ -15,6 +16,10 @@ pub use pages_m4::{
     WeatherPageView,
 };
 pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
+pub use settings_view::{
+    SETTINGS_CATEGORIES, SettingRowView, SettingsHitZones, SettingsViewState,
+    layout_settings_hit_zones,
+};
 
 #[cfg(test)]
 mod tests {
