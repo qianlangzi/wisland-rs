@@ -1,0 +1,464 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use chrono::{Local, Timelike};
+use serde_json::{Value, json};
+use wisland_core::config::Config;
+use wisland_core::shape::PointF;
+use wisland_core::spring::Spring;
+use wisland_render::{CompactRenderState, HomeView, LauncherTileView, PetMood};
+use wisland_win32::{MediaState, expand_env_vars, launch_app};
+
+const INTERACTIVE_MOODS: [PetMood; 7] = [
+    PetMood::Happy,
+    PetMood::Wink,
+    PetMood::Love,
+    PetMood::Star,
+    PetMood::Shy,
+    PetMood::Pout,
+    PetMood::Squint,
+];
+
+pub struct PetController {
+    ex: Spring,
+    ey: Spring,
+    expression: Spring,
+    tired: Spring,
+    beat: Spring,
+    tap_bounce: Spring,
+    mood: PetMood,
+    last_mood: PetMood,
+    near: bool,
+    rng_state: u64,
+    blink_at: Instant,
+    last_attention: Instant,
+    surprise_until: Option<Instant>,
+    tap_hold_until: Option<Instant>,
+    start: Instant,
+}
+
+impl PetController {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            ex: Spring::new(0.0, 140.0, 0.8, 0.01),
+            ey: Spring::new(0.0, 140.0, 0.8, 0.01),
+            expression: Spring::new(0.0, 200.0, 0.72, 0.003),
+            tired: Spring::new(0.0, 60.0, 1.0, 0.003),
+            beat: Spring::new(0.0, 260.0, 0.55, 0.005),
+            tap_bounce: Spring::new(0.0, 320.0, 0.42, 0.005),
+            mood: PetMood::Idle,
+            last_mood: PetMood::Idle,
+            near: false,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+            blink_at: now + Duration::from_millis(2400),
+            last_attention: now,
+            surprise_until: None,
+            tap_hold_until: None,
+            start: now,
+        }
+    }
+
+    fn next_mood(&mut self) -> PetMood {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let choices: Vec<PetMood> = INTERACTIVE_MOODS
+            .into_iter()
+            .filter(|&m| m != self.last_mood)
+            .collect();
+        let idx = ((self.rng_state >> 32) as usize) % choices.len();
+        let picked = choices[idx];
+        self.last_mood = picked;
+        picked
+    }
+
+    pub fn tap(&mut self, now: Instant) {
+        self.last_attention = now;
+        self.mood = self.next_mood();
+        self.near = true;
+        self.tap_hold_until = Some(now + Duration::from_millis(1600));
+        self.tap_bounce.v += 10.0;
+        self.expression.x = self.expression.x.min(0.25);
+        self.expression.to(1.0, Some(220.0), Some(0.68));
+    }
+
+    pub fn surprise(&mut self, now: Instant) {
+        self.last_attention = now;
+        self.surprise_until = Some(now + Duration::from_millis(1400));
+        self.tap_bounce.v += 5.0;
+    }
+
+    pub fn step(
+        &mut self,
+        now: Instant,
+        dt: f32,
+        look_px: PointF,
+        near: bool,
+        scale: f32,
+        music_playing: bool,
+        audio_peak: f32,
+    ) -> PetFrame {
+        let holding_tap = self.tap_hold_until.is_some_and(|until| now < until);
+        if near && !self.near {
+            self.mood = self.next_mood();
+        } else if !near && self.near && !holding_tap {
+            self.mood = PetMood::Idle;
+        }
+        self.near = near || holding_tap;
+        if near {
+            self.last_attention = now;
+        }
+
+        let active_mood = if self.surprise_until.is_some_and(|until| now < until) {
+            PetMood::Surprise
+        } else if self.near {
+            self.mood
+        } else {
+            PetMood::Idle
+        };
+
+        let elapsed = now.duration_since(self.start).as_secs_f32();
+        let (mut tx, mut ty) = if !near && look_px.x.abs() > 420.0 * scale {
+            (
+                (elapsed * 0.55).sin() * 0.8 + (elapsed * 1.7).sin() * 0.15,
+                (elapsed * 0.37).sin() * 0.35,
+            )
+        } else {
+            (
+                (look_px.x / (90.0 * scale)).clamp(-1.0, 1.0),
+                (look_px.y / (60.0 * scale)).clamp(-1.0, 1.0),
+            )
+        };
+        if active_mood == PetMood::Shy {
+            tx = tx * 0.3 + 0.5;
+            ty = 0.75;
+        }
+
+        self.ex.to(tx, None, None);
+        self.ey.to(ty, None, None);
+        self.expression
+            .to(if active_mood == PetMood::Idle { 0.0 } else { 1.0 }, None, None);
+
+        let hr = Local::now().hour();
+        let sleep_delay = if hr >= 23 || hr < 6 { 15.0 } else { 60.0 };
+        let is_tired = active_mood == PetMood::Idle
+            && now.duration_since(self.last_attention).as_secs_f32() > sleep_delay;
+        self.tired.to(if is_tired { 0.55 } else { 0.0 }, None, None);
+
+        if music_playing && audio_peak > 0.05 {
+            self.beat
+                .to((audio_peak * 1.4).clamp(0.0, 1.0), Some(260.0), Some(0.55));
+        } else {
+            self.beat.to(0.0, Some(200.0), Some(0.7));
+        }
+        self.tap_bounce.to(0.0, Some(320.0), Some(0.42));
+
+        self.ex.step(dt);
+        self.ey.step(dt);
+        self.expression.step(dt);
+        self.tired.step(dt);
+        self.beat.step(dt);
+        self.tap_bounce.step(dt);
+
+        let blink_dur = Duration::from_secs_f32(0.16 + 0.18 * self.tired.x.clamp(0.0, 1.0));
+        if now >= self.blink_at + blink_dur {
+            let jitter = ((elapsed * 12.9898).sin() * 0.5 + 0.5) * 3.2;
+            let mult = if self.tired.x > 0.3 { 1.6 } else { 1.0 };
+            self.blink_at = now + Duration::from_secs_f32((2.4 + jitter) * mult);
+        }
+        let allow_blink = matches!(
+            active_mood,
+            PetMood::Idle | PetMood::Pout | PetMood::Shy | PetMood::Star
+        );
+        let blink = if allow_blink && now >= self.blink_at && now < self.blink_at + blink_dur {
+            let t = now.duration_since(self.blink_at).as_secs_f32() / blink_dur.as_secs_f32();
+            (t * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+
+        let beat_amt = self.beat.x.clamp(0.0, 1.0);
+        let bounce = (elapsed * 8.5).sin() * 1.4 * scale * beat_amt
+            - self.tap_bounce.x * 2.2 * scale;
+        let pulse = (elapsed * 7.0).sin();
+
+        PetFrame {
+            mood: active_mood,
+            expression: self.expression.x.clamp(0.0, 1.0),
+            look: (self.ex.x.clamp(-1.0, 1.0), self.ey.x.clamp(-1.0, 1.0)),
+            blink,
+            tired: self.tired.x.clamp(0.0, 1.0),
+            bounce,
+            pulse,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PetFrame {
+    pub mood: PetMood,
+    pub expression: f32,
+    pub look: (f32, f32),
+    pub blink: f32,
+    pub tired: f32,
+    pub bounce: f32,
+    pub pulse: f32,
+}
+
+impl PetFrame {
+    pub fn apply_home(self, home: &mut HomeView) {
+        home.pet_mood = self.mood;
+        home.pet_expression = self.expression;
+        home.pet_look = self.look;
+        home.pet_blink = self.blink;
+        home.pet_tired = self.tired;
+        home.pet_bounce = self.bounce;
+        home.pet_pulse = self.pulse;
+    }
+
+    pub fn apply_compact(self, compact: &mut CompactRenderState) {
+        compact.pet_look = self.look;
+        compact.pet_blink = self.blink;
+        compact.pet_surprise = if self.mood == PetMood::Surprise {
+            self.expression
+        } else {
+            0.0
+        };
+    }
+}
+
+pub struct MediaTimeline {
+    position_s: f64,
+    duration_s: f64,
+    position_known: bool,
+    can_seek: bool,
+    playing: bool,
+    stamp: Instant,
+}
+
+impl MediaTimeline {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            position_s: 0.0,
+            duration_s: 0.0,
+            position_known: false,
+            can_seek: false,
+            playing: false,
+            stamp: now,
+        }
+    }
+
+    pub fn update(&mut self, media: &MediaState, now: Instant) {
+        self.position_s = media.position_s.max(0.0);
+        self.duration_s = media.duration_s.max(0.0);
+        self.position_known = media.position_known;
+        self.can_seek = media.can_seek && self.duration_s > 0.0;
+        self.playing = media.playing && media.position_known;
+        self.stamp = now;
+    }
+
+    pub fn optimistic_seek(&mut self, ratio: f64, now: Instant) {
+        if self.duration_s > 0.0 {
+            self.position_s = (ratio.clamp(0.0, 1.0) * self.duration_s).clamp(0.0, self.duration_s);
+            self.position_known = true;
+            self.stamp = now;
+        }
+    }
+
+    pub fn current_position(&self, now: Instant) -> Option<f64> {
+        if !self.position_known {
+            return None;
+        }
+        let elapsed = if self.playing {
+            now.duration_since(self.stamp).as_secs_f64()
+        } else {
+            0.0
+        };
+        let pos = self.position_s + elapsed;
+        Some(if self.duration_s > 0.0 {
+            pos.clamp(0.0, self.duration_s)
+        } else {
+            pos.max(0.0)
+        })
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.duration_s
+    }
+
+    pub fn can_seek(&self) -> bool {
+        self.can_seek
+    }
+}
+
+pub fn extract_home_launchers(config: &Config) -> Vec<LauncherTileView> {
+    config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let raw_path = item.get("path")?.as_str()?;
+                    let path = expand_env_vars(raw_path);
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            Path::new(&path)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("应用")
+                                .to_owned()
+                        });
+                    let raw_icon = item.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+                    let icon = if raw_icon.starts_with("appx:") {
+                        raw_icon.to_owned()
+                    } else {
+                        expand_env_vars(raw_icon)
+                    };
+                    Some(LauncherTileView {
+                        index,
+                        name,
+                        path,
+                        icon,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn launcher_icon_keys(tiles: &[LauncherTileView]) -> Vec<(String, String)> {
+    tiles
+        .iter()
+        .map(|tile| (tile.path.clone(), tile.icon.clone()))
+        .collect()
+}
+
+pub fn add_launcher_item(config: &mut Config, selected_path: &str) -> bool {
+    let normalized = selected_path.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return false;
+    }
+    let mut items = config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let lower = expand_env_vars(&normalized).to_ascii_lowercase();
+    let exists = items.iter().any(|item| {
+        item.get("path")
+            .and_then(|v| v.as_str())
+            .is_some_and(|p| expand_env_vars(p).replace('\\', "/").to_ascii_lowercase() == lower)
+    });
+    if exists {
+        return false;
+    }
+    let name = Path::new(&normalized)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("应用")
+        .to_owned();
+    items.push(json!({ "name": name, "path": normalized }));
+    config.set("launcher", Value::Array(items));
+    true
+}
+
+pub fn rename_launcher_item(config: &mut Config, index: usize, new_name: &str) -> bool {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut items = config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let Some(obj) = items.get_mut(index).and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
+    obj.insert("name".into(), Value::String(trimmed.to_owned()));
+    config.set("launcher", Value::Array(items));
+    true
+}
+
+pub fn remove_launcher_item(config: &mut Config, index: usize) -> bool {
+    let mut items = config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if index >= items.len() {
+        return false;
+    }
+    items.remove(index);
+    config.set("launcher", Value::Array(items));
+    true
+}
+
+pub fn launch_home_item(config: &Config, index: usize) -> bool {
+    let Some(item) = config
+        .get("launcher")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(index))
+    else {
+        return false;
+    };
+    let Some(raw_path) = item.get("path").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let path = expand_env_vars(raw_path);
+    let args: Vec<String> = match item.get("args") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        Some(Value::String(s)) => s.split_whitespace().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    if args.is_empty() {
+        launch_app(&path)
+    } else {
+        std::process::Command::new(&path).args(&args).spawn().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pet_tap_cycles_without_repeating_last_mood() {
+        let now = Instant::now();
+        let mut pet = PetController::new(now);
+        let mut prev = PetMood::Idle;
+        for step in 1..=10 {
+            let t = now + Duration::from_millis(step * 100);
+            pet.tap(t);
+            let frame = pet.step(t, 0.016, PointF::new(0.0, 0.0), true, 2.3, false, 0.0);
+            assert_ne!(frame.mood, PetMood::Idle);
+            assert_ne!(frame.mood, prev);
+            prev = frame.mood;
+        }
+    }
+
+    #[test]
+    fn launcher_add_rename_remove_roundtrip() {
+        let mut cfg = Config::default();
+        cfg.set("launcher", Value::Array(Vec::new()));
+        assert!(add_launcher_item(&mut cfg, r"C:\Windows\notepad.exe"));
+        assert!(!add_launcher_item(&mut cfg, "c:/windows/notepad.exe"));
+        let tiles = extract_home_launchers(&cfg);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].name, "notepad");
+        assert!(rename_launcher_item(&mut cfg, 0, "记事本"));
+        assert_eq!(extract_home_launchers(&cfg)[0].name, "记事本");
+        assert!(remove_launcher_item(&mut cfg, 0));
+        assert!(extract_home_launchers(&cfg).is_empty());
+    }
+}

@@ -1,4 +1,5 @@
 pub mod dsh;
+pub mod fund_workflows;
 pub mod funds;
 pub mod lyrics;
 pub mod stocks;

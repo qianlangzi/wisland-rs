@@ -342,3 +342,230 @@ fn obsidian_preserves_unrelated_notes_and_rejects_escaping_paths() {
         "Unmanaged note"
     );
 }
+
+#[test]
+fn opens_integrated_queue_and_prefers_copied_attachments() {
+    use crate::CaptureOptions;
+    let original = TempDir::new();
+    let copied = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&original.0).unwrap();
+    let (material, duplicate) = store
+        .capture_text(
+            "原始材料",
+            None,
+            &[],
+            "",
+            CaptureOptions {
+                max_bytes: 128,
+                delay_seconds: 30,
+                local_only: true,
+                interview_mode: true,
+            },
+        )
+        .unwrap();
+    assert!(!duplicate);
+    assert_eq!(material.disposition, "local");
+    assert!(material.interview_mode);
+    assert_eq!(material.user_tags, ["面试"]);
+    assert_eq!(material.retry_at, material.created + 30.0);
+    assert!(
+        store
+            .capture_text("原始材料", None, &[], "", CaptureOptions::default())
+            .unwrap()
+            .1
+    );
+    assert!(
+        store
+            .capture_text(
+                "太大",
+                None,
+                &[],
+                "",
+                CaptureOptions {
+                    max_bytes: 1,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    drop(store);
+    fs::copy(
+        original.0.join("queue.sqlite3"),
+        copied.0.join("queue.sqlite3"),
+    )
+    .unwrap();
+    let filename = material.path.file_name().unwrap();
+    fs::copy(&material.path, copied.0.join(filename)).unwrap();
+
+    let migrated = KnowledgeStore::open_queue(&copied.0).unwrap();
+    let copied_material = migrated.get(&material.id).unwrap().unwrap();
+    assert_eq!(
+        copied_material.path,
+        fs::canonicalize(&copied.0).unwrap().join(filename)
+    );
+    assert_eq!(
+        fs::read_to_string(copied_material.path).unwrap(),
+        "原始材料"
+    );
+    assert!(!copied.0.join("knowledge.db").exists());
+
+    let fallback = TempDir::new();
+    let mut old = KnowledgeStore::open(&fallback.0.join("knowledge.db")).unwrap();
+    let task = old.enqueue_text("早期 Rust 任务", None, &[], "").unwrap();
+    drop(old);
+    assert!(
+        KnowledgeStore::open_queue(&fallback.0)
+            .unwrap()
+            .get(&task.id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn edits_and_requeues_a_local_capture_without_overwriting_the_source() {
+    let directory = TempDir::new();
+    let database = directory.0.join("queue.sqlite3");
+    let mut store = KnowledgeStore::open_queue(&directory.0).unwrap();
+    let (task, _) = store
+        .capture_text(
+            "原件",
+            None,
+            &[],
+            "",
+            crate::CaptureOptions {
+                local_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(store.start_capture_edit(&task.id).unwrap());
+    assert!(!store.request_retry(&task.id, false).unwrap());
+    assert!(
+        store
+            .update_metadata(&task.id, &["Rust".into()], "", Some("更新的正文"))
+            .unwrap()
+    );
+    store.finish_capture_edit(&task.id).unwrap();
+    assert!(store.request_retry(&task.id, false).unwrap());
+    let updated = store.get(&task.id).unwrap().unwrap();
+    assert_eq!(updated.disposition, "active");
+    assert_eq!(updated.state, TaskState::Queued);
+    assert_eq!(fs::read_to_string(updated.path).unwrap(), "原件");
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let edited_path: String = connection
+        .query_row(
+            "SELECT edited_path FROM tasks WHERE id=?",
+            [&task.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(edited_path).unwrap(), "更新的正文");
+}
+
+#[tokio::test]
+async fn syncs_only_active_captures_and_acks_after_writing_a_note() {
+    use crate::{CaptureOptions, client::KnowledgeHttpClient};
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let (local, _) = store
+        .capture_text(
+            "仅本地",
+            None,
+            &[],
+            "",
+            CaptureOptions {
+                local_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let queued = store.enqueue_text("需要整理", None, &[], "").unwrap();
+    let vault = temp.0.join("vault");
+    fs::create_dir_all(vault.join(".obsidian")).unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let id = queued.id.clone();
+    let server = std::thread::spawn(move || {
+        let routes = [
+            (format!("POST /v1/tasks/{id}?"), json!({"id": id})),
+            (
+                format!("GET /v1/tasks/{id} "),
+                json!({
+                    "id":id,"state":"ready","result":{"status":"processed","title":"已整理","summary":"摘要",
+                        "index_only":true,"category":"技术开发","tags":["Rust"],"points":["要点"]}
+                }),
+            ),
+            (format!("POST /v1/tasks/{id}/ack "), json!({"ok":true})),
+        ];
+        for (prefix, response) in routes {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with(&prefix), "{request}");
+            let mut bytes = 0;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 || header.trim_end().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    bytes = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; bytes];
+            reader.read_exact(&mut body).unwrap();
+            if bytes > 0 {
+                assert_eq!(body, "需要整理".as_bytes());
+            }
+            let response = response.to_string();
+            write!(&mut stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", response.len(), response).unwrap();
+        }
+    });
+    let client = KnowledgeHttpClient::new(&format!("http://127.0.0.1:{port}"), "test").unwrap();
+    for state in [
+        TaskState::Remote,
+        TaskState::Received,
+        TaskState::Done,
+        TaskState::Done,
+    ] {
+        assert!(store.sync_step(Some(&client), Some(&vault)).await.unwrap());
+        assert_eq!(store.get(&queued.id).unwrap().unwrap().state, state);
+    }
+    let done = store.get(&queued.id).unwrap().unwrap();
+    assert!(done.ack);
+    assert!(done.note_path.starts_with("05 Resources/技术开发/"));
+    assert!(
+        fs::read_to_string(vault.join(done.note_path))
+            .unwrap()
+            .contains("摘要")
+    );
+    let local = store.get(&local.id).unwrap().unwrap();
+    assert!(!local.sent);
+    assert!(!store.sync_step(Some(&client), Some(&vault)).await.unwrap());
+    server.join().unwrap();
+}

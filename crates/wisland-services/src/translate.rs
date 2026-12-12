@@ -100,6 +100,7 @@ pub struct TranslateConfig {
     pub api_key: String,
     pub target_lang: String,
     pub extra_headers: BTreeMap<String, String>,
+    pub anthropic_bearer: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -298,6 +299,7 @@ impl TranslateService {
             || !url.has_host()
             || !url.username().is_empty()
             || url.password().is_some()
+            || url.fragment().is_some()
         {
             return Err(TranslateError::InvalidEndpoint);
         }
@@ -310,7 +312,11 @@ impl TranslateService {
             TranslateProtocol::OpenAi => ("authorization", format!("Bearer {api_key}")),
             TranslateProtocol::Anthropic => {
                 request = request.header("anthropic-version", "2023-06-01");
-                ("x-api-key", api_key.into())
+                if cfg.anthropic_bearer {
+                    ("authorization", format!("Bearer {api_key}"))
+                } else {
+                    ("x-api-key", api_key.into())
+                }
             }
             TranslateProtocol::Gemini => ("x-goog-api-key", api_key.into()),
         };

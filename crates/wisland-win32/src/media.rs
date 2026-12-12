@@ -1,6 +1,13 @@
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Foundation::IAsyncOperation;
+use windows::Storage::Streams::DataReader;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+    VK_MEDIA_PREV_TRACK, VIRTUAL_KEY, keybd_event,
+};
+use crate::kugou;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -17,6 +24,9 @@ pub struct MediaState {
     pub playing: bool,
     pub position_s: f64,
     pub duration_s: f64,
+    pub position_known: bool,
+    pub can_seek: bool,
+    pub cover: Option<Arc<[u8]>>,
     pub can_play_pause: bool,
     pub can_next: bool,
     pub can_prev: bool,
@@ -47,11 +57,52 @@ pub fn select_session_index(
 }
 
 #[derive(Default)]
-pub struct MediaController;
+pub struct MediaController {
+    cover: Mutex<CoverCache>,
+}
+
+#[derive(Default)]
+struct CoverCache {
+    track: [String; 4],
+    attempts: u8,
+    bytes: Option<Arc<[u8]>>,
+}
+
+impl CoverCache {
+    fn update(&mut self, state: &MediaState, properties: Option<&Properties>) -> Option<Arc<[u8]>> {
+        let track = [&state.app_id, &state.title, &state.artist, &state.album];
+        if self.track.iter().zip(track).any(|(a, b)| a != b) {
+            self.track = track.map(String::clone);
+            self.attempts = 0;
+            self.bytes = None;
+        }
+        if self.bytes.is_none() && self.attempts < 6 && !state.title.is_empty() {
+            self.attempts += 1;
+            self.bytes = properties.and_then(read_cover);
+        }
+        self.bytes.clone()
+    }
+}
+
+fn read_cover(properties: &Properties) -> Option<Arc<[u8]>> {
+    let stream = properties.Thumbnail().ok()?.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > 20 * 1024 * 1024 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
+    if loaded == 0 {
+        return None;
+    }
+    let mut bytes = vec![0; loaded];
+    reader.ReadBytes(&mut bytes).ok()?;
+    Some(bytes.into())
+}
 
 impl MediaController {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// Waits for SMTC on a background apartment; call from a service worker.
@@ -62,7 +113,7 @@ impl MediaController {
                 app_id: app_id(&session),
                 ..MediaState::default()
             };
-            if let Some(properties) = properties {
+            if let Some(properties) = &properties {
                 state.title = properties.Title().unwrap_or_default().to_string_lossy();
                 state.artist = properties.Artist().unwrap_or_default().to_string_lossy();
                 state.album = properties
@@ -74,6 +125,7 @@ impl MediaController {
                 state.playing = info.PlaybackStatus() == Ok(PlaybackStatus::Playing);
                 if let Ok(controls) = info.Controls() {
                     state.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(false);
+                    state.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
                     state.can_next = controls.IsNextEnabled().unwrap_or(false);
                     state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
                 }
@@ -91,8 +143,9 @@ impl MediaController {
                     .unwrap_or(start);
                 state.duration_s = (end - start).max(0.0);
                 state.position_s = (position - start).max(0.0);
+                state.position_known = state.duration_s > 0.0 || state.position_s > 0.0;
                 if state.playing
-                    && (state.duration_s > 0.0 || state.position_s > 0.0)
+                    && state.position_known
                     && let Ok(updated) = timeline.LastUpdatedTime()
                     && updated.UniversalTime > 0
                     && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
@@ -106,12 +159,59 @@ impl MediaController {
                     state.position_s = state.position_s.min(state.duration_s);
                 }
             }
+            if state.duration_s <= 0.0 && kugou::matches(&state.app_id)
+                && let Some((position, duration, seekable)) = kugou::timeline()
+            {
+                state.position_s = position;
+                state.duration_s = duration;
+                state.position_known = true;
+                state.can_seek = seekable;
+            }
+            state.can_seek &= state.duration_s > 0.0;
+            if let Ok(mut cover) = self.cover.lock() {
+                state.cover = cover.update(&state, properties.as_ref());
+            }
             Some(state)
         })?
     }
 
     pub fn play_pause(&self, priority: &[String]) -> bool {
         control(priority, Session::TryTogglePlayPauseAsync)
+    }
+
+    pub fn play_pause_for(&self, priority: &[String], app: &str, title: &str) -> bool {
+        control_for(priority, app, title, Session::TryTogglePlayPauseAsync, VK_MEDIA_PLAY_PAUSE)
+    }
+
+    pub fn skip_for(&self, priority: &[String], app: &str, title: &str, next: bool) -> bool {
+        if next {
+            control_for(priority, app, title, Session::TrySkipNextAsync, VK_MEDIA_NEXT_TRACK)
+        } else {
+            control_for(priority, app, title, Session::TrySkipPreviousAsync, VK_MEDIA_PREV_TRACK)
+        }
+    }
+
+    pub fn seek(&self, priority: &[String], app: &str, title: &str, ratio: f64) -> bool {
+        crate::on_winrt(|| {
+            let (session, props) = selected_session(priority)?;
+            if !matches_track(&session, props.as_ref(), app, title) {
+                return Some(false);
+            }
+            let ratio = ratio.clamp(0.0, 1.0);
+            if session.GetPlaybackInfo().and_then(|info| info.Controls())
+                .and_then(|controls| controls.IsPlaybackPositionEnabled()).unwrap_or(false)
+                && let Ok(timeline) = session.GetTimelineProperties()
+                && let (Ok(start), Ok(end)) = (timeline.StartTime(), timeline.EndTime())
+                && end.Duration > start.Duration
+            {
+                let position = start.Duration
+                    + (end.Duration.saturating_sub(start.Duration) as f64 * ratio) as i64;
+                return session.TryChangePlaybackPositionAsync(position).ok()?.get().ok();
+            }
+            Some(kugou::matches(app) && kugou::seek(ratio))
+        })
+        .flatten()
+        .unwrap_or(false)
     }
 
     pub fn next(&self, priority: &[String]) -> bool {
@@ -121,6 +221,34 @@ impl MediaController {
     pub fn prev(&self, priority: &[String]) -> bool {
         control(priority, Session::TrySkipPreviousAsync)
     }
+}
+
+fn matches_track(session: &Session, props: Option<&Properties>, app: &str, title: &str) -> bool {
+    !app.is_empty() && app_id(session) == app
+        && props.and_then(|p| p.Title().ok()).unwrap_or_default().to_string_lossy() == title
+}
+
+fn control_for(
+    priority: &[String],
+    app: &str,
+    title: &str,
+    action: fn(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
+    key: VIRTUAL_KEY,
+) -> bool {
+    crate::on_winrt(|| {
+        if let Some((session, props)) = selected_session(priority) {
+            return matches_track(&session, props.as_ref(), app, title)
+                && action(&session).and_then(|operation| operation.get()).unwrap_or(false);
+        }
+        if !app.is_empty() {
+            return false;
+        }
+        unsafe {
+            keybd_event(key.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(key.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        }
+        true
+    }).unwrap_or(false)
 }
 
 fn control(

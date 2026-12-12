@@ -3,18 +3,20 @@ use wisland_core::theme::{Glyphs, Palette, Rgba};
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_DEMI_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_DEMI_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
+    DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::brand::{BrandIcons, paint_kind_icon};
+use crate::home_view::draw_cover_rounded;
 
 const BADGE_ICON: f32 = 18.0;
 const IDLE_ICON_GAP: f32 = 5.0;
@@ -42,6 +44,9 @@ pub struct ActivityBanner {
 #[derive(Clone, Debug)]
 pub struct CompactRenderState {
     pub mode: CompactViewMode,
+    pub switch_from: Option<CompactViewMode>,
+    pub switch_progress: f32,
+    pub switch_direction: f32,
     pub time_text: String,
     pub weather_glyph: Option<char>,
     pub weather_temp: Option<String>,
@@ -64,6 +69,9 @@ impl Default for CompactRenderState {
     fn default() -> Self {
         Self {
             mode: CompactViewMode::Clock,
+            switch_from: None,
+            switch_progress: 1.0,
+            switch_direction: 1.0,
             time_text: "00:00".into(),
             weather_glyph: None,
             weather_temp: None,
@@ -85,6 +93,30 @@ impl Default for CompactRenderState {
 }
 
 impl CompactRenderState {
+    pub fn media_play_rect(&self, body: RectF, edge: Edge) -> RectF {
+        if edge.is_horizontal() {
+            let count = self.badges.len().min(6) as f32;
+            let badges = if count > 0.0 {
+                count * BADGE_ICON + (count - 1.0) * IDLE_ICON_GAP + 8.0
+            } else {
+                0.0
+            };
+            RectF {
+                x: body.x + body.w - 40.0 - badges,
+                y: body.y,
+                w: 24.0,
+                h: body.h,
+            }
+        } else {
+            RectF {
+                x: body.center().x - 11.0,
+                y: body.y + 98.0,
+                w: 22.0,
+                h: 22.0,
+            }
+        }
+    }
+
     /// Returns the horizontal compact pill `(width, height)` matching `wisland/ui/compact.py`.
     pub fn size_hint(&self) -> (f32, f32) {
         self.size_hint_for_edge(Edge::Top)
@@ -105,7 +137,11 @@ impl CompactRenderState {
                 CompactViewMode::Volume => (44.0, 140.0),
                 CompactViewMode::Activity => {
                     let has_sub = self.activity.as_ref().is_some_and(|a| !a.sub.is_empty());
-                    if has_sub { (80.0, 138.0) } else { (72.0, 116.0) }
+                    if has_sub {
+                        (80.0, 138.0)
+                    } else {
+                        (72.0, 116.0)
+                    }
                 }
                 CompactViewMode::Media => {
                     if !self.media_playing && self.media_title.is_empty() {
@@ -168,12 +204,22 @@ impl CompactRenderState {
 pub struct TextFormats {
     pub time_bold: IDWriteTextFormat,
     pub nav_bold: IDWriteTextFormat,
+    pub home_track: IDWriteTextFormat,
+    pub home_number: IDWriteTextFormat,
     pub title_sm: IDWriteTextFormat,
+    pub clip_body: IDWriteTextFormat,
     pub body_medium: IDWriteTextFormat,
     pub body_sub: IDWriteTextFormat,
     pub label_sm: IDWriteTextFormat,
     pub num_big: IDWriteTextFormat,
     pub temp_hero: IDWriteTextFormat,
+    pub weather_sm: IDWriteTextFormat,
+    pub weather_md: IDWriteTextFormat,
+    pub weather_lg: IDWriteTextFormat,
+    pub weather_hero: IDWriteTextFormat,
+    pub weather_description: IDWriteTextFormat,
+    pub weather_label: IDWriteTextFormat,
+    pub weather_number: IDWriteTextFormat,
     pub icon_xs: IDWriteTextFormat,
     pub icon_sm: IDWriteTextFormat,
     pub icon_md: IDWriteTextFormat,
@@ -212,7 +258,28 @@ impl TextFormats {
             }
             Ok(fmt)
         };
+        let home_track = make(ui_family, 14.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
+        let clip_body = make(ui_family, 12.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+        unsafe {
+            let ellipsis = dwrite.CreateEllipsisTrimmingSign(&home_track)?;
+            home_track.SetTrimming(&DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            }, &ellipsis)?;
+            clip_body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            clip_body.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+            let clip_ellipsis = dwrite.CreateEllipsisTrimmingSign(&clip_body)?;
+            clip_body.SetTrimming(&DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            }, &clip_ellipsis)?;
+        }
         Ok(Self {
+            home_track,
+            clip_body,
+            home_number: make(num_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
             nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
             title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
@@ -220,7 +287,14 @@ impl TextFormats {
             body_sub: make(ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             label_sm: make(ui_family, 10.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
-            temp_hero: make(num_family, 44.0, DWRITE_FONT_WEIGHT_LIGHT)?,
+            temp_hero: make(num_family, 44.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_sm: make("Segoe UI Symbol", 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_md: make("Segoe UI Symbol", 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_lg: make("Segoe UI Symbol", 19.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_hero: make("Segoe UI Symbol", 44.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_description: make(ui_family, 14.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            weather_label: make(ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            weather_number: make(num_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             icon_xs: make("Segoe Fluent Icons", 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             icon_sm: make("Segoe Fluent Icons", 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             icon_md: make("Segoe Fluent Icons", 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
@@ -273,6 +347,83 @@ pub fn paint_compact(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     brands: &BrandIcons,
+    cover: Option<&ID2D1Bitmap1>,
+    body: RectF,
+    palette: &Palette,
+    state: &CompactRenderState,
+    edge: Edge,
+    alpha: f32,
+) {
+    let progress = state.switch_progress.clamp(0.0, 1.0);
+    if let Some(mode) = state.switch_from
+        && progress < 1.0
+        && mode != state.mode
+    {
+        let clip = D2D_RECT_F {
+            left: body.x,
+            top: body.y,
+            right: body.x + body.w,
+            bottom: body.y + body.h,
+        };
+        let distance = (if edge.is_horizontal() { body.h } else { body.w }).min(48.0)
+            * 0.65
+            * state.switch_direction;
+        let shift = |movement: f32| {
+            if edge.is_horizontal() {
+                RectF {
+                    y: body.y + movement,
+                    ..body
+                }
+            } else {
+                RectF {
+                    x: body.x + movement,
+                    ..body
+                }
+            }
+        };
+        let mut previous = state.clone();
+        previous.mode = mode;
+        unsafe {
+            ctx.PushAxisAlignedClip(
+                &clip,
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+        paint_compact_body(
+            ctx,
+            formats,
+            brands,
+            cover,
+            shift(progress * distance),
+            palette,
+            &previous,
+            edge,
+            alpha * (1.0 - progress),
+        );
+        paint_compact_body(
+            ctx,
+            formats,
+            brands,
+            cover,
+            shift(-(1.0 - progress) * distance),
+            palette,
+            state,
+            edge,
+            alpha * progress,
+        );
+        unsafe {
+            ctx.PopAxisAlignedClip();
+        }
+    } else {
+        paint_compact_body(ctx, formats, brands, cover, body, palette, state, edge, alpha);
+    }
+}
+
+fn paint_compact_body(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    brands: &BrandIcons,
+    cover: Option<&ID2D1Bitmap1>,
     body: RectF,
     palette: &Palette,
     state: &CompactRenderState,
@@ -283,7 +434,7 @@ pub fn paint_compact(
         return;
     }
     if matches!(edge, Edge::Left | Edge::Right) {
-        paint_compact_vertical(ctx, formats, brands, body, palette, state, alpha);
+        paint_compact_vertical(ctx, formats, brands, cover, body, palette, state, alpha);
         return;
     }
 
@@ -424,31 +575,41 @@ pub fn paint_compact(
                 return;
             }
 
-            // Left: soft rounded cover chip matching compact.py
-            let chip_r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: body.x + 10.0,
-                    top: body.y + (body.h - 22.0) * 0.5,
-                    right: body.x + 32.0,
-                    bottom: body.y + (body.h + 22.0) * 0.5,
-                },
-                radiusX: 6.0,
-                radiusY: 6.0,
+            // Left: rounded album cover (or soft rounded music note chip) matching compact.py
+            let cover_rect = RectF {
+                x: body.x + 10.0,
+                y: body.y + (body.h - 22.0) * 0.5,
+                w: 22.0,
+                h: 22.0,
             };
-            let chip_bg = d2d_color(palette.card, (1.4 * alpha).min(1.0));
-            unsafe {
-                if let Ok(b) = ctx.CreateSolidColorBrush(&chip_bg, None) {
-                    ctx.FillRoundedRectangle(&chip_r, &b);
+            if let Some(bmp) = cover {
+                draw_cover_rounded(ctx, bmp, cover_rect, 6.0, alpha);
+            } else {
+                let chip_r = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cover_rect.x,
+                        top: cover_rect.y,
+                        right: cover_rect.x + cover_rect.w,
+                        bottom: cover_rect.y + cover_rect.h,
+                    },
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                };
+                let chip_bg = d2d_color(palette.card, (1.4 * alpha).min(1.0));
+                unsafe {
+                    if let Ok(b) = ctx.CreateSolidColorBrush(&chip_bg, None) {
+                        ctx.FillRoundedRectangle(&chip_r, &b);
+                    }
                 }
+                draw_text(
+                    ctx,
+                    &formats.icon_sm,
+                    &Glyphs::MUSIC.to_string(),
+                    chip_r.rect,
+                    d2d_color(palette.text, 0.85 * alpha),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
             }
-            draw_text(
-                ctx,
-                &formats.icon_sm,
-                &Glyphs::MUSIC.to_string(),
-                chip_r.rect,
-                d2d_color(palette.text, 0.85 * alpha),
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
 
             let nb = state.badges.len().min(6) as f32;
             let badge_w = if nb > 0.0 {
@@ -500,15 +661,16 @@ pub fn paint_compact(
             } else {
                 Glyphs::PLAY
             };
+            let play = state.media_play_rect(body, Edge::Top);
             draw_text(
                 ctx,
                 &formats.icon_xs,
                 &play_glyph.to_string(),
                 D2D_RECT_F {
-                    left: eq_x + 28.0,
-                    top: body.y,
-                    right: eq_x + 52.0,
-                    bottom: body.y + body.h,
+                    left: play.x,
+                    top: play.y,
+                    right: play.x + play.w,
+                    bottom: play.y + play.h,
                 },
                 text1,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -652,6 +814,7 @@ fn paint_compact_vertical(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     brands: &BrandIcons,
+    cover: Option<&ID2D1Bitmap1>,
     body: RectF,
     palette: &Palette,
     state: &CompactRenderState,
@@ -671,9 +834,8 @@ fn paint_compact_vertical(
                 0.0
             };
             let has_w = state.weather_temp.is_some();
-            let block = 18.0
-                + if n > 0 { 5.0 + strip } else { 0.0 }
-                + if has_w { 19.0 } else { 0.0 };
+            let block =
+                18.0 + if n > 0 { 5.0 + strip } else { 0.0 } + if has_w { 19.0 } else { 0.0 };
             let y0 = body.y + (body.h - block) * 0.5;
             draw_text(
                 ctx,
@@ -736,31 +898,41 @@ fn paint_compact_vertical(
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Media => {
-            let chip = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx - 14.0,
-                    top: body.y + 10.0,
-                    right: cx + 14.0,
-                    bottom: body.y + 38.0,
-                },
-                radiusX: 7.0,
-                radiusY: 7.0,
+            let cover_rect = RectF {
+                x: cx - 14.0,
+                y: body.y + 10.0,
+                w: 28.0,
+                h: 28.0,
             };
-            unsafe {
-                if let Ok(b) =
-                    ctx.CreateSolidColorBrush(&d2d_color(palette.card, (1.4 * alpha).min(1.0)), None)
-                {
-                    ctx.FillRoundedRectangle(&chip, &b);
+            if let Some(bmp) = cover {
+                draw_cover_rounded(ctx, bmp, cover_rect, 7.0, alpha);
+            } else {
+                let chip = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cover_rect.x,
+                        top: cover_rect.y,
+                        right: cover_rect.x + cover_rect.w,
+                        bottom: cover_rect.y + cover_rect.h,
+                    },
+                    radiusX: 7.0,
+                    radiusY: 7.0,
+                };
+                unsafe {
+                    if let Ok(b) = ctx
+                        .CreateSolidColorBrush(&d2d_color(palette.card, (1.4 * alpha).min(1.0)), None)
+                    {
+                        ctx.FillRoundedRectangle(&chip, &b);
+                    }
                 }
+                draw_text(
+                    ctx,
+                    &formats.icon_sm,
+                    &Glyphs::MUSIC.to_string(),
+                    chip.rect,
+                    text1,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
             }
-            draw_text(
-                ctx,
-                &formats.icon_sm,
-                &Glyphs::MUSIC.to_string(),
-                chip.rect,
-                text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
             let title = if state.media_title.is_empty() {
                 "未在播放"
             } else {
@@ -793,15 +965,16 @@ fn paint_compact_vertical(
             } else {
                 Glyphs::PLAY
             };
+            let play = state.media_play_rect(body, Edge::Left);
             draw_text(
                 ctx,
                 &formats.icon_xs,
                 &play_glyph.to_string(),
                 D2D_RECT_F {
-                    left: cx - 11.0,
-                    top: body.y + 98.0,
-                    right: cx + 11.0,
-                    bottom: body.y + 120.0,
+                    left: play.x,
+                    top: play.y,
+                    right: play.x + play.w,
+                    bottom: play.y + play.h,
                 },
                 text1,
                 DWRITE_TEXT_ALIGNMENT_CENTER,

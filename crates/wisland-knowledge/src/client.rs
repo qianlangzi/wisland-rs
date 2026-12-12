@@ -126,6 +126,37 @@ impl KnowledgeHttpClient {
             .await?)
     }
 
+    pub async fn cancel(&self, id: &str) -> Result<TaskResponse, KnowledgeError> {
+        Ok(self
+            .command(id, "cancel")?
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    pub async fn acknowledge(&self, id: &str) -> Result<(), KnowledgeError> {
+        self.command(id, "ack")?.send().await?.error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn retry(&self, id: &str, unlimited: bool) -> Result<(), KnowledgeError> {
+        self.command(id, "retry")?
+            .query(&[("unlimited", if unlimited { "1" } else { "0" })])
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    fn command(&self, id: &str, action: &str) -> Result<RequestBuilder, KnowledgeError> {
+        Ok(self
+            .client
+            .post(format!("{}/{action}", self.task_url(id)?))
+            .bearer_auth(&self.token))
+    }
+
     pub async fn upload(&self, task: &KnowledgeTask) -> Result<String, KnowledgeError> {
         let bytes = if let Some(edited) = task.edited_body.as_ref().filter(|_| task.kind == "text")
         {

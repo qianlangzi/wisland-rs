@@ -46,6 +46,7 @@ use wisland_core::theme::{Palette, Rgba};
 
 use crate::brand::BrandIcons;
 use crate::compact::{CompactRenderState, TextFormats, d2d_color, paint_compact};
+use crate::home_images::HomeImages;
 use crate::expanded::{ExpandedRenderState, paint_expanded};
 use crate::popup::{PopupItem, paint_popup_card};
 
@@ -90,6 +91,7 @@ pub struct LiquidGlassRenderer {
     _dwrite: IDWriteFactory,
     formats: TextFormats,
     brands: BrandIcons,
+    home_images: HomeImages,
     swap_chain: IDXGISwapChain1,
     target_bitmap: Option<ID2D1Bitmap1>,
     blur_effect: Option<ID2D1Effect>,
@@ -100,6 +102,50 @@ pub struct LiquidGlassRenderer {
 }
 
 impl LiquidGlassRenderer {
+    pub fn render_settings(
+        &self,
+        rect: RectF,
+        dpi: f32,
+        palette: &Palette,
+        settings: &crate::SettingsViewState,
+    ) -> Result<(), RenderError> {
+        unsafe {
+            self.d2d_ctx.SetDpi(96.0 * dpi, 96.0 * dpi);
+            self.d2d_ctx.BeginDraw();
+            self.d2d_ctx.Clear(Some(&D2D1_COLOR_F::default()));
+            crate::settings_view::paint_settings_view(
+                &self.d2d_ctx,
+                &self.formats,
+                &self.brands,
+                rect,
+                palette,
+                settings,
+            );
+            self.d2d_ctx.EndDraw(None, None)?;
+            self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+    pub fn set_font_family(&mut self, family: &str) -> Result<(), RenderError> {
+        self.formats = TextFormats::new(&self._dwrite, family)?;
+        Ok(())
+    }
+
+    pub fn set_media_cover(&mut self, bytes: Option<std::sync::Arc<[u8]>>) {
+        self.home_images.set_cover(&self.d2d_ctx, bytes);
+    }
+
+    pub fn set_launcher_icons(&mut self, keys: &[(String, String)]) {
+        self.home_images.set_launchers(&self.d2d_ctx, keys);
+    }
+
+    pub fn set_clipboard_images(&mut self, paths: &[String]) {
+        self.home_images.set_clipboard_images(&self.d2d_ctx, paths);
+    }
+
+    pub fn has_brand_icon(&self, kind: &str) -> bool {
+        self.brands.get(kind).is_some()
+    }
     /// Shares the island's GPU device with an independent popup swapchain.
     ///
     /// # Safety
@@ -124,6 +170,7 @@ impl LiquidGlassRenderer {
             _dwrite: self._dwrite.clone(),
             formats: self.formats.clone(),
             brands: self.brands.clone(),
+            home_images: HomeImages::default(),
             swap_chain,
             target_bitmap: None,
             blur_effect: None,
@@ -147,7 +194,14 @@ impl LiquidGlassRenderer {
             self.d2d_ctx.SetDpi(96.0 * dpi, 96.0 * dpi);
             self.d2d_ctx.BeginDraw();
             self.d2d_ctx.Clear(Some(&D2D1_COLOR_F::default()));
-            paint_popup_card(&self.d2d_ctx, &self.formats, rect, palette, item);
+            paint_popup_card(
+                &self.d2d_ctx,
+                &self.formats,
+                &self.brands,
+                rect,
+                palette,
+                item,
+            );
             self.d2d_ctx.EndDraw(None, None)?;
             self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }
@@ -238,6 +292,7 @@ impl LiquidGlassRenderer {
             _dwrite: dwrite,
             formats,
             brands,
+            home_images: HomeImages::default(),
             swap_chain,
             target_bitmap: None,
             blur_effect,
@@ -540,6 +595,37 @@ impl LiquidGlassRenderer {
                 ) {
                     self.d2d_ctx.FillGeometry(geom, &sb, None);
                 }
+
+                // 2b++. Ambient album cover color tint when music is playing
+                let show_cover_tint = frame
+                    .compact
+                    .is_some_and(|c| c.media_playing && !c.media_title.is_empty())
+                    || frame
+                        .expanded
+                        .is_some_and(|e| e.home.media_playing && !e.home.media_title.is_empty());
+                if show_cover_tint && let Some((_, tint)) = &self.home_images.cover
+                    && tint.a > 0
+                {
+                    let strength = if frame.palette.dark { 0.16 } else { 0.11 };
+                    let stops = [
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: d2d_color(*tint, strength),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: d2d_color(*tint, 0.0),
+                        },
+                    ];
+                    let origin = D2D_POINT_2F {
+                        x: bb.x + bb.w * 0.18,
+                        y: bb.y + bb.h * 0.42,
+                    };
+                    let rad = (bb.w.max(bb.h) * 0.55).max(80.0);
+                    if let Some(gb) = make_radial_gradient(&self.d2d_ctx, &stops, origin, rad) {
+                        self.d2d_ctx.FillGeometry(geom, &gb, None);
+                    }
+                }
             }
 
             // 2c. Breathing glow band along anchored edge
@@ -670,7 +756,9 @@ impl LiquidGlassRenderer {
         // 4. CompactView / Expanded content layer clipped to unified contour
         let clip_geom = geoms.first();
         let mut pushed_clip = false;
-        let mut mask_slot: Option<std::mem::ManuallyDrop<Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry>>> = None;
+        let mut mask_slot: Option<
+            std::mem::ManuallyDrop<Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry>>,
+        > = None;
         if let Some(geom) = clip_geom {
             unsafe {
                 if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
@@ -699,6 +787,7 @@ impl LiquidGlassRenderer {
                 &self.d2d_ctx,
                 &self.formats,
                 &self.brands,
+                self.home_images.cover.as_ref().map(|(bmp, _)| bmp),
                 frame.body_rect,
                 &frame.palette,
                 compact,
@@ -711,6 +800,7 @@ impl LiquidGlassRenderer {
                 &self.d2d_ctx,
                 &self.formats,
                 &self.brands,
+                &self.home_images,
                 frame.body_rect,
                 &frame.palette,
                 expanded,
@@ -907,7 +997,7 @@ unsafe fn make_linear_gradient(
     unsafe { ctx.CreateLinearGradientBrush(&props, None, &sc).ok() }
 }
 
-unsafe fn make_radial_gradient(
+pub(crate) unsafe fn make_radial_gradient(
     ctx: &ID2D1DeviceContext,
     stops: &[D2D1_GRADIENT_STOP],
     center: D2D_POINT_2F,

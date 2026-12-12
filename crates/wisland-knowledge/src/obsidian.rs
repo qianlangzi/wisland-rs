@@ -198,6 +198,15 @@ fn vault_path(root: &Path, relative: &str) -> Result<PathBuf, KnowledgeError> {
     Ok(target)
 }
 
+pub fn existing_note(vault: &Path, relative: &str) -> Result<PathBuf, KnowledgeError> {
+    let root = fs::canonicalize(vault)?;
+    let path = vault_path(&root, relative)?;
+    if optional_file(&path)?.is_none() {
+        return Err(KnowledgeError::InvalidInput("找不到已入库的笔记"));
+    }
+    Ok(path)
+}
+
 fn optional_file(path: &Path) -> Result<Option<File>, KnowledgeError> {
     match fs::symlink_metadata(path) {
         Ok(info) if info.is_file() => Ok(Some(File::open(path)?)),

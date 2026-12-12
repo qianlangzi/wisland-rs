@@ -9,7 +9,7 @@ mod files;
 mod wire_json;
 
 pub use catalog::{FileKind, INTERVIEW_FOLDER, INTERVIEW_PROMPT, TaskState, classify_filename};
-pub use store::{KnowledgeStore, KnowledgeTask};
+pub use store::{CaptureOptions, KnowledgeStore, KnowledgeTask};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KnowledgeError {

@@ -1,0 +1,298 @@
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use wisland_core::config::Config;
+use wisland_knowledge::{
+    CaptureOptions, KnowledgeStore, KnowledgeTask, TaskState,
+    client::KnowledgeHttpClient,
+    tunnel::{SshTunnel, SshTunnelConfig},
+};
+use wisland_win32::{IslandWindow, TrayMenuItem, expand_env_vars, launch_app, prompt_text};
+
+pub enum Material {
+    File(PathBuf),
+    Text(String),
+    Image(&'static str, Vec<u8>),
+}
+
+pub struct CaptureRequest {
+    pub materials: Vec<Material>,
+    pub options: CaptureOptions,
+}
+
+impl CaptureRequest {
+    pub fn new(materials: Vec<Material>, config: &Config) -> Self {
+        Self {
+            materials,
+            options: CaptureOptions {
+                max_bytes: config
+                    .get_u64("knowledge.max_upload_mb")
+                    .unwrap_or(256)
+                    .saturating_mul(1024 * 1024),
+                delay_seconds: config.get_u64("knowledge.upload_delay_s").unwrap_or(10),
+                local_only: !config.get_bool("knowledge.auto_upload").unwrap_or(true),
+                interview_mode: config.get_bool("knowledge.interview_mode").unwrap_or(false),
+            },
+        }
+    }
+}
+
+pub fn run_capture_worker(
+    root: PathBuf,
+    requests: mpsc::Receiver<CaptureRequest>,
+    report: impl Fn(String, bool),
+) {
+    let mut store = KnowledgeStore::open_queue(&root);
+    for request in requests {
+        let mut saved = 0;
+        let mut duplicates = 0;
+        let mut failures = Vec::new();
+        for material in request.materials {
+            let result = match (&mut store, material) {
+                (Ok(store), Material::File(path)) => store.capture_file(&path, request.options),
+                (Ok(store), Material::Text(text)) => {
+                    store.capture_text(&text, None, &[], "", request.options)
+                }
+                (Ok(store), Material::Image(extension, bytes)) => {
+                    store.capture_image(extension, &bytes, request.options)
+                }
+                (Err(error), _) => {
+                    failures.push(error.to_string());
+                    continue;
+                }
+            };
+            match result {
+                Ok((_, true)) => duplicates += 1,
+                Ok((_, false)) => saved += 1,
+                Err(error) => failures.push(error.to_string()),
+            }
+        }
+        let mut summary = format!("已保存 {saved} 项 · 重复 {duplicates} 项");
+        if let Some(error) = failures.first() {
+            summary.push_str(&format!(" · 失败 {} 项：{error}", failures.len()));
+        }
+        // On shutdown, continue draining queued captures until the sender closes.
+        report(summary, saved > 0);
+    }
+}
+
+pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
+    let Some(mut store) = KnowledgeStore::open_queue(&root)
+        .inspect_err(|error| tracing::warn!(%error, "could not open knowledge sync queue"))
+        .ok()
+    else {
+        return;
+    };
+    let get = |key| config.get_str(key).unwrap_or_default().trim();
+    let url = get("knowledge.server_url");
+    let token = get("knowledge.token");
+    let ssh = config
+        .get_bool("knowledge.ssh_enabled")
+        .unwrap_or(false)
+        .then(|| SshTunnelConfig {
+            host: get("knowledge.ssh_host").into(),
+            user: get("knowledge.ssh_user").into(),
+            key_path: PathBuf::from(expand_env_vars(get("knowledge.ssh_key"))),
+            port: config
+                .get_u64("knowledge.ssh_port")
+                .unwrap_or(22)
+                .try_into()
+                .unwrap_or(0),
+            local_port: config
+                .get_u64("knowledge.ssh_local_port")
+                .unwrap_or(18767)
+                .try_into()
+                .unwrap_or(0),
+        });
+    let url = if let Some(ssh) = &ssh {
+        format!("http://127.0.0.1:{}", ssh.local_port)
+    } else {
+        url.to_owned()
+    };
+    let client = if url.is_empty() || token.is_empty() {
+        None
+    } else {
+        KnowledgeHttpClient::new(&url, token)
+            .inspect_err(|error| tracing::warn!(%error, "invalid knowledge service configuration"))
+            .ok()
+    };
+    let vault = get("knowledge.vault");
+    let vault = (!vault.is_empty()).then(|| PathBuf::from(expand_env_vars(vault)));
+    if client.is_none() && vault.is_none() {
+        return;
+    }
+    let mut tunnel = SshTunnel::new();
+    let mut reconnect_at = Instant::now();
+    let mut interval = tokio::time::interval(Duration::from_millis(2500));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if client.is_some()
+            && let Some(ssh) = &ssh
+            && Instant::now() >= reconnect_at
+            && !tunnel.is_running().unwrap_or(false)
+        {
+            reconnect_at = Instant::now() + Duration::from_secs(15);
+            if let Err(error) = tunnel.start(ssh) {
+                tracing::warn!(%error, "could not start knowledge SSH tunnel");
+            }
+        }
+        let connected = ssh.is_none() || tunnel.is_running().unwrap_or(false);
+        let active_client = client.as_ref().filter(|_| connected);
+        match store.sync_step(active_client, vault.as_deref()).await {
+            Ok(true) => changed(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "knowledge sync step failed"),
+        }
+    }
+}
+
+pub fn card_menu(
+    window: &IslandWindow,
+    store: &mut KnowledgeStore,
+    task: &KnowledgeTask,
+    config: &Config,
+) -> Result<(), String> {
+    let item = |id, label: &str| TrayMenuItem::Command {
+        id,
+        label: label.into(),
+    };
+    let mut menu = Vec::new();
+    if !task.note_path.is_empty() {
+        menu.push(item(1, "在 Obsidian 打开笔记"));
+    }
+    if !task.sent && task.note_path.is_empty() {
+        menu.push(item(2, "编辑标签和处理说明"));
+        menu.push(item(
+            3,
+            if task.kind == "text" {
+                "编辑正文"
+            } else {
+                "编辑附件补充说明"
+            },
+        ));
+    }
+    if task.disposition == "local" && !task.sent {
+        menu.push(item(4, "提交整理"));
+    }
+    if task.disposition == "active"
+        && matches!(
+            task.state,
+            TaskState::Retry | TaskState::Failed | TaskState::Conflict
+        )
+    {
+        menu.push(item(4, "重试"));
+    }
+    if task.disposition == "active" && task.state == TaskState::Quota {
+        menu.push(item(5, "使用不限额模式继续"));
+    }
+    menu.push(item(6, "移除材料"));
+    match window.choose_menu(&menu) {
+        Some(1) => {
+            let vault = PathBuf::from(expand_env_vars(
+                config.get_str("knowledge.vault").unwrap_or_default(),
+            ));
+            let path = wisland_knowledge::obsidian::existing_note(&vault, &task.note_path)
+                .map_err(|error| error.to_string())?;
+            let string = path.to_string_lossy();
+            let path = string.strip_prefix(r"\\?\").unwrap_or(&string);
+            let mut url = reqwest::Url::parse("obsidian://open").expect("Obsidian URI");
+            url.query_pairs_mut().append_pair("path", path);
+            if !launch_app(url.as_str()) {
+                return Err("无法打开 Obsidian".into());
+            }
+        }
+        Some(action @ (2 | 3)) => {
+            if !store
+                .start_capture_edit(&task.id)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("条目状态已更新，请刷新后再编辑".into());
+            }
+            let result = edit_capture(window, store, task, action);
+            store
+                .finish_capture_edit(&task.id)
+                .map_err(|error| error.to_string())?;
+            result?;
+        }
+        Some(action @ (4 | 5)) => {
+            if !store
+                .request_retry(&task.id, action == 5)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("条目状态已更新，请刷新后重试".into());
+            }
+        }
+        Some(6) => store
+            .soft_remove(&task.id)
+            .map_err(|error| error.to_string())?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn edit_capture(
+    window: &IslandWindow,
+    store: &mut KnowledgeStore,
+    task: &KnowledgeTask,
+    action: u16,
+) -> Result<(), String> {
+    let (tags, instructions, edited) = if action == 2 {
+        let Some(tags) = prompt_text(
+            window.hwnd(),
+            "编辑标签，每行一个",
+            &task.user_tags.join("\n"),
+            true,
+        ) else {
+            return Ok(());
+        };
+        let Some(instructions) =
+            prompt_text(window.hwnd(), "编辑处理说明", &task.instructions, true)
+        else {
+            return Ok(());
+        };
+        let tags = tags
+            .lines()
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (tags, instructions, task.edited_body.clone())
+    } else {
+        use std::io::Read;
+        let initial = if let Some(edited) = &task.edited_body {
+            edited.clone()
+        } else if task.kind != "text" {
+            String::new()
+        } else if task.body.is_empty() {
+            let mut text = String::new();
+            std::fs::File::open(&task.path)
+                .and_then(|file| file.take(100_001).read_to_string(&mut text))
+                .map_err(|_| "无法以 UTF-8 读取原文")?;
+            text
+        } else {
+            task.body.clone()
+        };
+        if initial.encode_utf16().count() > 100_000 {
+            return Err("正文超过编辑窗口容量".into());
+        }
+        let Some(body) = prompt_text(window.hwnd(), &task.name, &initial, true) else {
+            return Ok(());
+        };
+        if body == initial {
+            return Ok(());
+        }
+        (
+            task.user_tags.clone(),
+            task.instructions.clone(),
+            Some(body),
+        )
+    };
+    store
+        .update_metadata(&task.id, &tags, &instructions, edited.as_deref())
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}

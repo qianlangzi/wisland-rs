@@ -104,17 +104,26 @@ enum Source {
     Lrclib,
     Netease,
     Kugou,
+    Custom,
 }
 
 /// Fetches synchronized lyrics in configuration order and caches successful tracks.
 pub struct LyricsService {
     client: Client,
     sources: Vec<Source>,
+    custom_url: String,
     cache: Mutex<TrackCache>,
 }
 
 impl LyricsService {
     pub fn new(lyrics_sources: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        Self::configured(lyrics_sources, "")
+    }
+
+    pub fn configured(
+        lyrics_sources: impl IntoIterator<Item = impl AsRef<str>>,
+        custom_url: &str,
+    ) -> Self {
         let sources = lyrics_sources
             .into_iter()
             .filter_map(
@@ -122,6 +131,7 @@ impl LyricsService {
                     "lrclib" | "lrclib.net" => Some(Source::Lrclib),
                     "netease" | "163" | "网易云" | "网易云音乐" => Some(Source::Netease),
                     "kugou" | "酷狗" | "酷狗音乐" => Some(Source::Kugou),
+                    "custom" if !custom_url.trim().is_empty() => Some(Source::Custom),
                     _ => None,
                 },
             )
@@ -129,11 +139,22 @@ impl LyricsService {
         Self {
             client: Client::new(),
             sources,
+            custom_url: custom_url.trim().into(),
             cache: Mutex::default(),
         }
     }
 
     pub async fn fetch(&self, title: &str, artist: &str) -> Option<Arc<LyricsTrack>> {
+        self.fetch_track(title, artist, "", 0.0).await
+    }
+
+    pub async fn fetch_track(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration: f64,
+    ) -> Option<Arc<LyricsTrack>> {
         let (title, artist) = (title.trim(), artist.trim());
         if title.is_empty() {
             return None;
@@ -151,6 +172,7 @@ impl LyricsService {
                 Source::Lrclib => self.lrclib(title, artist).await,
                 Source::Netease => self.netease(title, artist).await,
                 Source::Kugou => self.kugou(title, artist).await,
+                Source::Custom => self.custom(title, artist, album, duration).await,
             };
             if let Some(track) = track {
                 let track = Arc::new(track);
@@ -159,6 +181,64 @@ impl LyricsService {
             }
         }
         None
+    }
+
+    async fn custom(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration: f64,
+    ) -> Option<LyricsTrack> {
+        let duration = format!("{duration:.0}");
+        let mut address = self.custom_url.clone();
+        for (key, value) in [
+            ("{title}", title),
+            ("{artist}", artist),
+            ("{album}", album),
+            ("{duration}", &duration),
+            ("{song_id}", ""),
+        ] {
+            let encoded: String = reqwest::Url::parse("https://localhost/")
+                .ok()
+                .map(|mut url| {
+                    url.query_pairs_mut().append_pair("v", value);
+                    url.query()
+                        .unwrap_or("v=")
+                        .trim_start_matches("v=")
+                        .replace('+', "%20")
+                })
+                .unwrap_or_default();
+            address = address.replace(key, &encoded);
+        }
+        let address = reqwest::Url::parse(&address).ok()?;
+        if !matches!(address.scheme(), "http" | "https")
+            || !address.has_host()
+            || !address.username().is_empty()
+            || address.password().is_some()
+        {
+            return None;
+        }
+        let text = self
+            .client
+            .get(address)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .text()
+            .await
+            .ok()?;
+        if let Ok(object) = serde_json::from_str::<Value>(&text) {
+            ["lyrics", "lrc", "syncedLyrics"]
+                .into_iter()
+                .find_map(|key| parse_track(&object[key]))
+        } else {
+            let lrc = LyricsTrack::parse_lrc(&text);
+            (!lrc.lines.is_empty()).then_some(lrc)
+        }
     }
 
     async fn lrclib(&self, title: &str, artist: &str) -> Option<LyricsTrack> {

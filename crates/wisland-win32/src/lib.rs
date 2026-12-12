@@ -1,5 +1,7 @@
+mod kugou;
 pub mod audio;
 pub mod capture;
+pub mod clash_client;
 pub mod clash_launch;
 pub mod clipboard;
 pub mod dcomp;
@@ -13,6 +15,9 @@ pub mod window;
 
 pub use audio::{AudioEndpoint, AudioStatus};
 pub use capture::{CapturedBackdrop, capture_screen_region, compute_luminance_and_sig};
+pub use clash_client::{
+    ClashClient, ClashSnapshot, read_clash_subscription, read_sysproxy, write_sysproxy,
+};
 pub use clash_launch::{
     ClashEndpoint, ClashMode, LauncherEntry, discover_clash_endpoint, expand_env_vars, launch_app,
     parse_clash_controller_yaml, parse_clash_mode_json,
@@ -25,20 +30,49 @@ pub use clipboard::{
 pub use dcomp::DirectCompositionHost;
 pub use hotkey::{HotkeyManager, parse_hotkey};
 pub use media::{MediaController, MediaState, select_session_index};
-pub use notify::{NotificationItem, ToastApp, WpnDbPoller, extract_toast_texts, parse_toast_xml};
+pub use notify::{
+    NotificationItem, ToastApp, WpnDbPoller, cursor_in_system_tray, exe_name_of_hwnd,
+    extract_toast_texts, foreground_exe_name, is_shell_flash_candidate, open_or_focus_app,
+    parse_toast_xml, scan_notify_popups,
+};
 pub use system::{
     ForegroundWindowState, RadioState, foreign_topmost_blockers, nearest_free_center,
-    query_foreground_state, query_radios,
+    query_brightness, query_foreground_state, query_radios, set_bluetooth_enabled, set_brightness,
+    set_wifi_enabled,
 };
-pub use text_dialog::{prompt_secret, prompt_text, view_text};
+pub use text_dialog::{pick_open_file, prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
     HitTestFn, IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,
     enable_per_monitor_dpi, process_working_set_mb,
 };
 
+fn ensure_winrt_mta() {
+    use std::sync::{OnceLock, mpsc};
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+
+    static MTA_KEEPER: OnceLock<()> = OnceLock::new();
+    MTA_KEEPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("wisland-winrt-mta".into())
+            .spawn(move || {
+                // Keep one MTA reference alive for the process lifetime so `windows`
+                // global WinRT `FactoryCache` pointers never dangle after RoUninitialize.
+                let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+                let _ = tx.send(());
+                loop {
+                    std::thread::park();
+                }
+            });
+        let _ = rx.recv();
+    });
+}
+
 fn on_winrt<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+    ensure_winrt_mta();
 
     struct Apartment;
     impl Drop for Apartment {

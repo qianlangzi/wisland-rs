@@ -5,6 +5,7 @@
     "screen": 0,
     "screen_name": "",
     "theme": "auto",
+    "motion": "full",
     "font_family": "",
     "hide_fullscreen": false,
     "compact_on_maximize": true,
@@ -19,6 +20,7 @@
     "scale": 1.0,
     "default_tab": "home",
     "hidden_tabs": [],
+    "tab_order": [],
     "expand_mode": "hover",
     "pinned": false,
     "compact_view": "clock",
@@ -38,6 +40,7 @@
     "lyrics_sources": "kugou,netease,lrclib,custom",
     "lyrics_custom_url": "",
     "priority": [
+      "kugou",
       "cloudmusic",
       "bilibili",
       "chrome",
@@ -304,12 +307,19 @@
     "body_chars": 120
   },
   "knowledge": {
-    "vault": "E:/knowledge/data/第一个仓库",
+    "vault": "",
     "server_url": "",
     "token": "",
     "max_upload_mb": 256,
     "auto_upload": true,
     "interview_mode": false,
-    "upload_delay_s": 10
+    "upload_delay_s": 10,
+    "ssh_enabled": false,
+    "organizer_enabled": false,
+    "ssh_host": "",
+    "ssh_user": "",
+    "ssh_port": 22,
+    "ssh_local_port": 18767,
+    "ssh_key": ""
   }
 }

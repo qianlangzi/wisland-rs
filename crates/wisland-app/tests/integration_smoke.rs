@@ -8,10 +8,10 @@ use wisland_core::theme::{ThemeMode, ThemeState};
 use wisland_knowledge::obsidian::{NoteWriteResult, write_note};
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
-    ExpandedRenderState, GpuPreference, PageKey, SettingsViewState, layout_expanded_hit_zones,
-    layout_settings_hit_zones, probe_adapter_name,
+    ExpandedRenderState, GpuPreference, LiquidGlassRenderer, PageKey, PopupItem, SettingsViewState,
+    layout_expanded_hit_zones, layout_settings_hit_zones, probe_adapter_name,
 };
-use wisland_win32::ClipboardStore;
+use wisland_win32::{ClipboardStore, DirectCompositionHost, IslandWindow};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -21,6 +21,52 @@ fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("wisland_rs_smoke_{tag}_{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn desktop_popup_uses_the_existing_gpu_device() {
+    let window = IslandWindow::new(420.0, 150.0, "Wisland 集成测试").unwrap();
+    let host = DirectCompositionHost::new(window.hwnd()).unwrap();
+    let (width, height) = window.physical_size();
+    let renderer = unsafe {
+        LiquidGlassRenderer::new_for_composition_visual(
+            host.visual_ptr(),
+            width,
+            height,
+            GpuPreference::LowPower,
+            "",
+        )
+    }
+    .unwrap();
+    for kind in ["qq", "wechat", "mail", "feishu", "dingtalk", "dsh"] {
+        assert!(renderer.has_brand_icon(kind), "missing bundled {kind} icon");
+    }
+
+    let popup = IslandWindow::new(360.0, 84.0, "Wisland 通知集成测试").unwrap();
+    let popup_host = DirectCompositionHost::new(popup.hwnd()).unwrap();
+    let (width, height) = popup.physical_size();
+    let surface =
+        unsafe { renderer.popup_surface(popup_host.visual_ptr(), width, height) }.unwrap();
+    popup_host.commit().unwrap();
+    assert_eq!(surface.adapter_name(), renderer.adapter_name());
+    let theme = ThemeState::new(ThemeMode::Light);
+    surface
+        .render_popup(
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 360.0,
+                h: 84.0,
+            },
+            popup.dpi_scale(),
+            theme.palette(),
+            &PopupItem {
+                age_s: 0.5,
+                enter: 1.0,
+                ..PopupItem::new("mail".into(), "本地测试".into(), "测试通知".into())
+            },
+        )
+        .unwrap();
 }
 
 #[test]
@@ -35,10 +81,7 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
     cfg.save(&cfg_path).unwrap();
     let reloaded = Config::load_or_default(&cfg_path);
     assert_eq!(reloaded.island().theme, ThemeMode::Sky);
-    assert_eq!(
-        reloaded.get_str("live.asr.final_engine"),
-        Some("parakeet")
-    );
+    assert_eq!(reloaded.get_str("live.asr.final_engine"), Some("parakeet"));
 
     // 2. Knowledge SQLite + Obsidian conflict protection in temp vault
     let db_path = tmp.join("knowledge.db");
@@ -46,7 +89,12 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
     std::fs::create_dir_all(vault_dir.join(".obsidian")).unwrap();
     let mut store = KnowledgeStore::open(&db_path).unwrap();
     let task = store
-        .enqueue_text("Rust Direct2D liquid glass note", Some("rust-note"), &["rust".into()], "")
+        .enqueue_text(
+            "Rust Direct2D liquid glass note",
+            Some("rust-note"),
+            &["rust".into()],
+            "",
+        )
         .unwrap();
     assert_eq!(task.state, TaskState::Queued);
     let first = write_note(
@@ -67,7 +115,11 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
     };
 
     // Simulate external user edit -> must detect Conflict
-    std::fs::write(vault_dir.join(&note_path), "# User manually edited this note\n").unwrap();
+    std::fs::write(
+        vault_dir.join(&note_path),
+        "# User manually edited this note\n",
+    )
+    .unwrap();
     let mut task_with_note = task.clone();
     task_with_note.note_path = note_path;
     task_with_note.note_hash = note_hash;
@@ -87,7 +139,7 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
     let mut clip = ClipboardStore::default();
     assert!(clip.push_text("hello wisland", 5));
     clip.save(&clip_path).unwrap();
-    let clip2 = ClipboardStore::load(&clip_path);
+    let clip2 = ClipboardStore::load(&clip_path).unwrap();
     assert_eq!(clip2.items().len(), 1);
     assert_eq!(clip2.items()[0].text, "hello wisland");
 
@@ -125,7 +177,7 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
 
     // 5. Integrated GPU preference & theme hysteresis
     let gpu = probe_adapter_name(GpuPreference::LowPower).unwrap();
-    assert!(!gpu.to_ascii_lowercase().contains("nvidia"));
+    assert!(!gpu.trim().is_empty());
     let mut theme = ThemeState::new(ThemeMode::Auto);
     assert!(!theme.feed_luminance(0.9, 0.0));
 

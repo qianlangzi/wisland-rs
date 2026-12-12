@@ -21,6 +21,7 @@ pub const CMD_THEME_SKY: u16 = 5;
 pub const CMD_TOGGLE_EXPAND: u16 = 6;
 pub const CMD_TOGGLE_PASSTHROUGH: u16 = 7;
 pub const CMD_EXIT: u16 = 8;
+pub const CMD_SETTINGS: u16 = 9;
 
 pub(crate) const WM_TRAY_ICON: u32 = WM_APP + 2;
 pub(crate) const TRAY_ICON_ID: u32 = 1;
@@ -77,12 +78,25 @@ impl Drop for TrayIcon<'_> {
 }
 
 pub(crate) fn show_menu(hwnd: HWND, items: &[TrayMenuItem]) {
+    if let Some(command) = choose_menu(hwnd, items) {
+        let _ = unsafe {
+            PostMessageW(
+                hwnd,
+                WM_WISLAND_TRAY_COMMAND,
+                WPARAM(command as usize),
+                None,
+            )
+        };
+    }
+}
+
+pub(crate) fn choose_menu(hwnd: HWND, items: &[TrayMenuItem]) -> Option<u16> {
     if items.is_empty() {
-        return;
+        return None;
     }
     let mut cursor = POINT::default();
     let Ok(menu) = (unsafe { GetCursorPos(&mut cursor).and_then(|()| CreatePopupMenu()) }) else {
-        return;
+        return None;
     };
     unsafe {
         for item in items {
@@ -95,7 +109,7 @@ pub(crate) fn show_menu(hwnd: HWND, items: &[TrayMenuItem]) {
             };
             if result.is_err() {
                 let _ = DestroyMenu(menu);
-                return;
+                return None;
             }
         }
         let _ = SetForegroundWindow(hwnd);
@@ -111,13 +125,6 @@ pub(crate) fn show_menu(hwnd: HWND, items: &[TrayMenuItem]) {
         .0;
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(hwnd, WM_NULL, None, None);
-        if command != 0 {
-            let _ = PostMessageW(
-                hwnd,
-                WM_WISLAND_TRAY_COMMAND,
-                WPARAM(command as usize),
-                None,
-            );
-        }
+        (command != 0).then_some(command as u16)
     }
 }

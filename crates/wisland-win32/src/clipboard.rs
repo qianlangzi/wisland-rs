@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -17,12 +19,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LMENU,
     VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
 };
+use windows::Win32::UI::Shell::HDROP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
 const TEXT_MAX: usize = 20_000;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
+const CF_DIB: u32 = 8;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_id() -> String {
@@ -46,15 +51,19 @@ pub struct ClipboardStore {
 }
 
 impl ClipboardStore {
-    pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn load(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec(self)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
         let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), next_id()));
         let mut file = fs::File::create_new(&temp)?;
         let result = file.write_all(&bytes);
@@ -75,17 +84,51 @@ impl ClipboardStore {
             .char_indices()
             .nth(TEXT_MAX)
             .map_or(text.len(), |(index, _)| index);
-        let text = &text[..end];
-        let existing = self
-            .items
-            .iter()
-            .position(|item| item.kind == "text" && item.text == text);
+        self.push_item("text", &text[..end], "", max_items)
+    }
+
+    pub fn push_image(
+        &mut self,
+        path: &Path,
+        extension: &str,
+        bytes: &[u8],
+        max_items: usize,
+    ) -> io::Result<bool> {
+        if !matches!(extension, "png" | "bmp") || bytes.is_empty() || max_items == 0 {
+            return Ok(false);
+        }
+        let root = path
+            .parent()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing data directory"))?;
+        let folder = root.join("clips");
+        fs::create_dir_all(&folder)?;
+        let hash = Sha256::digest(bytes);
+        let image_path = fs::canonicalize(folder)?.join(format!("wisland-{hash:x}.{extension}"));
+        if !image_path.exists() {
+            let temp =
+                image_path.with_extension(format!("{}.{}.tmp", std::process::id(), next_id()));
+            let mut file = fs::File::create_new(&temp)?;
+            let result = file.write_all(bytes);
+            drop(file);
+            let result = result.and_then(|()| fs::rename(&temp, &image_path));
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
+                result?;
+            }
+        }
+        Ok(self.push_item("image", "", &image_path.to_string_lossy(), max_items))
+    }
+
+    fn push_item(&mut self, kind: &str, text: &str, image_path: &str, max_items: usize) -> bool {
+        let existing = self.items.iter().position(|item| {
+            item.kind == kind && item.text == text && item.image_path == image_path
+        });
         let item = existing.map_or_else(
             || ClipboardItem {
                 id: next_id(),
-                kind: "text".into(),
+                kind: kind.into(),
                 text: text.into(),
-                image_path: String::new(),
+                image_path: image_path.into(),
                 time: 0.0,
                 pinned: false,
             },
@@ -120,8 +163,51 @@ impl ClipboardStore {
         self.items.retain(|item| item.id != id);
     }
 
+    /// Removes all unpinned items, keeping pinned ones (matches `clipboard.py::clear`).
+    pub fn clear_unpinned(&mut self) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.pinned);
+        self.items.len() != before
+    }
+
     pub fn items(&self) -> &[ClipboardItem] {
         &self.items
+    }
+}
+
+impl ClipboardItem {
+    pub fn copy_to_clipboard(&self, store: &Path) -> bool {
+        if self.kind == "text" {
+            return write_clipboard_text(&self.text);
+        }
+        let original = Path::new(&self.image_path);
+        let copied = store
+            .parent()
+            .zip(original.file_name())
+            .map(|(parent, name)| parent.join("clips").join(name));
+        let file = copied
+            .as_deref()
+            .filter(|path| path.is_file())
+            .unwrap_or(original);
+        let Ok(file) = fs::File::open(file) else {
+            return false;
+        };
+        const MAX_BYTES: u64 = 32 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > MAX_BYTES
+        {
+            return false;
+        }
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let png = unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) };
+            png != 0 && write_format(png, &bytes)
+        } else if bytes.starts_with(b"BM") && bytes.len() > 54 {
+            write_format(CF_DIB, &bytes[14..])
+        } else {
+            false
+        }
     }
 }
 
@@ -150,8 +236,131 @@ impl Drop for OpenClipboardGuard {
     }
 }
 
+pub fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 pub fn read_clipboard_text() -> Option<String> {
     let _clipboard = OpenClipboardGuard::open(HWND::default())?;
+    if clipboard_excluded() {
+        return None;
+    }
+    read_open_clipboard_text()
+}
+
+pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
+    let Some(_clipboard) = OpenClipboardGuard::open(HWND::default()) else {
+        return Vec::new();
+    };
+    if clipboard_excluded() {
+        return Vec::new();
+    }
+    let Ok(handle) = (unsafe { GetClipboardData(CF_HDROP) }) else {
+        return Vec::new();
+    };
+    crate::window::dropped_paths(HDROP(handle.0))
+}
+
+pub fn read_clipboard_image(max_bytes: u64) -> Option<(&'static str, Vec<u8>)> {
+    let _clipboard = OpenClipboardGuard::open(HWND::default())?;
+    if clipboard_excluded() {
+        return None;
+    }
+    let png = unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) };
+    if png != 0
+        && let Some(bytes) = read_global_bytes(png, max_bytes)
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        return Some(("png", bytes));
+    }
+    let dib = read_global_bytes(CF_DIB, max_bytes.saturating_sub(14))?;
+    dib_to_bmp(dib).map(|bytes| ("bmp", bytes))
+}
+
+fn read_global_bytes(format: u32, limit: u64) -> Option<Vec<u8>> {
+    let memory = HGLOBAL(unsafe { GetClipboardData(format) }.ok()?.0);
+    let len = unsafe { GlobalSize(memory) };
+    if len == 0 || len as u64 > limit || len > isize::MAX as usize {
+        return None;
+    }
+    let ptr = unsafe { GlobalLock(memory) }.cast::<u8>();
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    let _ = unsafe { GlobalUnlock(memory) };
+    Some(bytes)
+}
+
+fn dib_to_bmp(dib: Vec<u8>) -> Option<Vec<u8>> {
+    let read_u32 = |offset| {
+        dib.get(offset..offset + 4)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let header = read_u32(0)?;
+    if !matches!(header, 40 | 52 | 56 | 108 | 124) {
+        return None;
+    }
+    let bits = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
+    let masks = match (header, read_u32(16)?) {
+        (40, 3) => 12,
+        (40, 6) => 16,
+        _ => 0,
+    };
+    let colors = match read_u32(32)? {
+        0 if (1..=8).contains(&bits) => 1_u32 << bits,
+        count => count,
+    };
+    let offset = header
+        .checked_add(masks)?
+        .checked_add(colors.checked_mul(4)?)?;
+    let dib_len = u32::try_from(dib.len()).ok()?;
+    if offset >= dib_len {
+        return None;
+    }
+    let len = dib_len.checked_add(14)?;
+    let pixel_offset = offset.checked_add(14)?;
+    let mut bmp = Vec::with_capacity(len as usize);
+    bmp.extend(b"BM");
+    bmp.extend(len.to_le_bytes());
+    bmp.extend([0; 4]);
+    bmp.extend(pixel_offset.to_le_bytes());
+    bmp.extend(dib);
+    Some(bmp)
+}
+
+fn clipboard_excluded() -> bool {
+    unsafe {
+        use windows::core::w;
+        for name in [
+            w!("ExcludeClipboardContentFromMonitorProcessing"),
+            w!("Clipboard Viewer Ignore"),
+        ] {
+            let format = RegisterClipboardFormatW(name);
+            if format != 0 && IsClipboardFormatAvailable(format).is_ok() {
+                return true;
+            }
+        }
+        let format = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        let Ok(handle) = GetClipboardData(format) else {
+            return false;
+        };
+        let memory = HGLOBAL(handle.0);
+        if GlobalSize(memory) < size_of::<u32>() {
+            return false;
+        }
+        let ptr = GlobalLock(memory).cast::<u32>();
+        if ptr.is_null() {
+            return false;
+        }
+        let excluded = ptr.read_unaligned() == 0;
+        let _ = GlobalUnlock(memory);
+        excluded
+    }
+}
+
+fn read_open_clipboard_text() -> Option<String> {
     let memory = HGLOBAL(unsafe { GetClipboardData(CF_UNICODETEXT) }.ok()?.0);
     let len = unsafe { GlobalSize(memory) } / size_of::<u16>();
     if len == 0 || len > isize::MAX as usize / size_of::<u16>() {
@@ -183,6 +392,12 @@ pub fn write_clipboard_text(text: &str) -> bool {
     if units[..units.len() - 1].contains(&0) {
         return false;
     }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(units.as_ptr().cast(), size_of_val(units.as_slice())) };
+    write_format(CF_UNICODETEXT, bytes)
+}
+
+fn write_format(format: u32, data: &[u8]) -> bool {
     let Ok(owner) = (unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -205,17 +420,15 @@ pub fn write_clipboard_text(text: &str) -> bool {
     let Some(_clipboard) = OpenClipboardGuard::open(owner.0) else {
         return false;
     };
-    let Ok(memory) = (unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of_val(units.as_slice())) }) else {
+    let Ok(memory) = (unsafe { GlobalAlloc(GMEM_MOVEABLE, data.len()) }) else {
         return false;
     };
-    let ptr = unsafe { GlobalLock(memory) }.cast::<u16>();
+    let ptr = unsafe { GlobalLock(memory) }.cast::<u8>();
     if !ptr.is_null() {
-        unsafe { ptr.copy_from_nonoverlapping(units.as_ptr(), units.len()) };
+        unsafe { ptr.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         let _ = unsafe { GlobalUnlock(memory) };
-        if unsafe {
-            EmptyClipboard().and_then(|()| SetClipboardData(CF_UNICODETEXT, HANDLE(memory.0)))
-        }
-        .is_ok()
+        if unsafe { EmptyClipboard().and_then(|()| SetClipboardData(format, HANDLE(memory.0))) }
+            .is_ok()
         {
             return true;
         }
@@ -275,7 +488,7 @@ mod tests {
             {"kind":"image", "text":"", "image_path":"clips/image.png", "time":1233.0, "pinned":false}
         ]});
         fs::write(&path, serde_json::to_vec(&input)?)?;
-        let store = ClipboardStore::load(&path);
+        let store = ClipboardStore::load(&path)?;
         assert_eq!(store.items().len(), 2);
         assert_ne!(store.items()[0].id, store.items()[1].id);
         store.save(&path)?;
@@ -333,5 +546,20 @@ mod tests {
             assert!(is_excluded_format_name(name));
         }
         assert!(!is_excluded_format_name("CF_UNICODETEXT"));
+    }
+
+    #[test]
+    fn bitmap_format_keeps_header_and_pixel_offset() {
+        let mut dib = vec![0; 44];
+        dib[..4].copy_from_slice(&40_u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1_u32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1_u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24_u16.to_le_bytes());
+        let bmp = dib_to_bmp(dib.clone()).unwrap();
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(&bmp[10..14], &54_u32.to_le_bytes());
+        assert_eq!(&bmp[14..], dib);
+        assert!(dib_to_bmp(vec![0; 40]).is_none());
     }
 }

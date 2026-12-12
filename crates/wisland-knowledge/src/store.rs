@@ -1,3 +1,6 @@
+#[path = "sync.rs"]
+mod sync;
+
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -136,12 +139,63 @@ impl KnowledgeTask {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct CaptureOptions {
+    pub max_bytes: u64,
+    pub delay_seconds: u64,
+    pub local_only: bool,
+    pub interview_mode: bool,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            max_bytes: 256 * 1024 * 1024,
+            delay_seconds: 0,
+            local_only: false,
+            interview_mode: false,
+        }
+    }
+}
+
 pub struct KnowledgeStore {
     db: Connection,
     root: PathBuf,
 }
 
 impl KnowledgeStore {
+    pub fn hold_pending_while(
+        &self,
+        save_config: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let tx = self
+            .db
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        tx.execute(
+            "UPDATE tasks SET disposition='local',retry_at=0,stage='',progress=-1,reprocess_pending=0
+             WHERE disposition='active' AND sent=0 AND remote=''",
+            [],
+        ).map_err(|error| error.to_string())?;
+        save_config()?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+    pub fn open_queue(root: &Path) -> Result<Self, KnowledgeError> {
+        let integrated_queue = root.join("queue.sqlite3");
+        let legacy_rust_queue = root.join("knowledge.db");
+        let database = match fs::metadata(&integrated_queue) {
+            Ok(_) => integrated_queue,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && legacy_rust_queue.exists() =>
+            {
+                legacy_rust_queue
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => integrated_queue,
+            Err(error) => return Err(error.into()),
+        };
+        Self::open(&database)
+    }
+
     pub fn open(db_path: &Path) -> Result<Self, KnowledgeError> {
         let parent = db_path
             .parent()
@@ -186,7 +240,20 @@ impl KnowledgeStore {
     }
 
     pub fn get(&self, id: &str) -> Result<Option<KnowledgeTask>, KnowledgeError> {
-        get_task(&self.db, id)
+        Ok(get_task(&self.db, id)?.map(|task| self.resolve_source(task)))
+    }
+
+    fn resolve_source(&self, mut task: KnowledgeTask) -> KnowledgeTask {
+        if let Some(filename) = task.path.file_name() {
+            for directory in [self.root.clone(), self.root.join("files")] {
+                let candidate = directory.join(filename);
+                if fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
+                    task.path = candidate;
+                    break;
+                }
+            }
+        }
+        task
     }
 
     pub fn enqueue_text(
@@ -196,6 +263,24 @@ impl KnowledgeStore {
         user_tags: &[String],
         instructions: &str,
     ) -> Result<KnowledgeTask, KnowledgeError> {
+        self.capture_text(
+            text,
+            name,
+            user_tags,
+            instructions,
+            CaptureOptions::default(),
+        )
+        .map(|(task, _)| task)
+    }
+
+    pub fn capture_text(
+        &mut self,
+        text: &str,
+        name: Option<&str>,
+        user_tags: &[String],
+        instructions: &str,
+        options: CaptureOptions,
+    ) -> Result<(KnowledgeTask, bool), KnowledgeError> {
         let trimmed = text.trim();
         if trimmed.is_empty() || text.len() > 8 * 1024 * 1024 {
             return Err(KnowledgeError::InvalidInput(
@@ -234,6 +319,7 @@ impl KnowledgeStore {
                 instructions,
             },
             text.as_bytes(),
+            options,
         )
     }
 
@@ -244,6 +330,58 @@ impl KnowledgeStore {
         user_tags: &[String],
         instructions: &str,
     ) -> Result<KnowledgeTask, KnowledgeError> {
+        self.capture_file_in(
+            src_path,
+            store_dir,
+            user_tags,
+            instructions,
+            CaptureOptions::default(),
+        )
+        .map(|(task, _)| task)
+    }
+
+    pub fn capture_file(
+        &mut self,
+        src_path: &Path,
+        options: CaptureOptions,
+    ) -> Result<(KnowledgeTask, bool), KnowledgeError> {
+        let root = self.root.clone();
+        self.capture_file_in(src_path, &root, &[], "", options)
+    }
+
+    pub fn capture_image(
+        &mut self,
+        extension: &str,
+        bytes: &[u8],
+        options: CaptureOptions,
+    ) -> Result<(KnowledgeTask, bool), KnowledgeError> {
+        if bytes.is_empty() || !matches!(extension, "png" | "bmp") {
+            return Err(KnowledgeError::InvalidInput("截图格式无效"));
+        }
+        let root = self.root.clone();
+        self.enqueue(
+            Capture {
+                kind: "image",
+                name: &format!("截图.{extension}"),
+                extension,
+                store_dir: &root,
+                body: "",
+                user_tags: &[],
+                instructions: "",
+            },
+            bytes,
+            options,
+        )
+    }
+
+    fn capture_file_in(
+        &mut self,
+        src_path: &Path,
+        store_dir: &Path,
+        user_tags: &[String],
+        instructions: &str,
+        options: CaptureOptions,
+    ) -> Result<(KnowledgeTask, bool), KnowledgeError> {
         if !fs::symlink_metadata(src_path)?.is_file() {
             return Err(KnowledgeError::UnsafePath(src_path.to_owned()));
         }
@@ -268,6 +406,7 @@ impl KnowledgeStore {
                 instructions,
             },
             File::open(src_path)?,
+            options,
         )
     }
 
@@ -275,8 +414,13 @@ impl KnowledgeStore {
         &mut self,
         capture: Capture<'_>,
         mut source: impl Read,
-    ) -> Result<KnowledgeTask, KnowledgeError> {
-        let (tags, instructions) = validate_metadata(capture.user_tags, capture.instructions)?;
+        options: CaptureOptions,
+    ) -> Result<(KnowledgeTask, bool), KnowledgeError> {
+        let mut tags = capture.user_tags.to_vec();
+        if options.interview_mode && !tags.iter().any(|tag| tag == "面试") {
+            tags.push("面试".into());
+        }
+        let (tags, instructions) = validate_metadata(&tags, capture.instructions)?;
         fs::create_dir_all(capture.store_dir)?;
         let directory = fs::canonicalize(capture.store_dir)?;
         let (staged, mut output) = StagedFile::new(&directory)?;
@@ -288,9 +432,9 @@ impl KnowledgeStore {
             if read == 0 {
                 break;
             }
-            size += read;
-            if size > 256 * 1024 * 1024 {
-                return Err(KnowledgeError::InvalidInput("source exceeds 256 MiB"));
+            size += read as u64;
+            if size > options.max_bytes {
+                return Err(KnowledgeError::InvalidInput("文件超过配置的收集大小上限"));
             }
             digest.update(&buffer[..read]);
             output.write_all(&buffer[..read])?;
@@ -309,7 +453,8 @@ impl KnowledgeStore {
             )
             .optional()?
         {
-            return Ok(task);
+            drop(transaction);
+            return Ok((self.resolve_source(task), true));
         }
         let id = Uuid::new_v4().to_string();
         let path = directory.join(format!("{id}.{}", capture.extension));
@@ -317,8 +462,17 @@ impl KnowledgeStore {
             .to_str()
             .ok_or_else(|| KnowledgeError::UnsafePath(path.clone()))?;
         let now = now();
-        transaction.execute("INSERT INTO tasks(id,digest,kind,name,path,created,body,retry_at,user_tags,instructions)
-            VALUES(?,?,?,?,?,?,?,?,?,?)", params![id, digest, capture.kind, capture.name, db_path, now, capture.body, now, tags, instructions])?;
+        let disposition = if options.local_only {
+            "local"
+        } else {
+            "active"
+        };
+        transaction.execute(
+            "INSERT INTO tasks(id,digest,kind,name,path,created,body,retry_at,user_tags,instructions,disposition,interview_mode)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![id, digest, capture.kind, capture.name, db_path, now, capture.body,
+                now + options.delay_seconds as f64, tags, instructions, disposition, options.interview_mode],
+        )?;
         let task = transaction.query_row(
             "SELECT * FROM tasks WHERE id=?",
             [&id],
@@ -330,7 +484,7 @@ impl KnowledgeStore {
             let _ = fs::remove_file(&path);
             return Err(error.into());
         }
-        Ok(task)
+        Ok((task, false))
     }
 
     pub fn list_active(
@@ -344,12 +498,16 @@ impl KnowledgeStore {
             AND (?1 IS NULL OR kind=?1)
             AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(coalesce(search_text,''),value)=0)
             ORDER BY created DESC,id DESC")?;
-        Ok(statement
+        let tasks = statement
             .query_map(
                 params![kind_filter.filter(|kind| !kind.is_empty()), terms],
                 KnowledgeTask::from_row,
             )?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(tasks
+            .into_iter()
+            .map(|task| self.resolve_source(task))
+            .collect())
     }
 
     pub fn update_metadata(
@@ -366,6 +524,14 @@ impl KnowledgeStore {
         let Some(task) = get_task(&transaction, id)? else {
             return Ok(false);
         };
+        if let Some(body) = edited_body
+            && (body.len() > 2 * 1024 * 1024
+                || (task.kind != "text" && body.chars().count() > 6000))
+        {
+            return Err(KnowledgeError::InvalidInput(
+                "正文或附件补充说明超过大小上限",
+            ));
+        }
         let body_changed = task.edited_body.as_deref() != edited_body;
         let changed = task.user_tags != serde_json::from_str::<Vec<String>>(&tags)?
             || task.instructions != instructions
@@ -382,9 +548,25 @@ impl KnowledgeStore {
         } else {
             task.state
         };
+        let payload = if body_changed && let Some(body) = edited_body {
+            let target = self
+                .root
+                .join(format!("{}-body-{}.txt", Uuid::new_v4(), Uuid::new_v4()));
+            let (staged, mut file) = StagedFile::new(&self.root)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            Some((staged, target))
+        } else {
+            None
+        };
+        let updated_path = payload
+            .as_ref()
+            .map(|(_, path)| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
         transaction.execute("UPDATE tasks SET user_tags=?, instructions=?, edited_body=?, metadata_version=metadata_version+1,
-            state=?, retry_at=?, editing=0, edited_path=CASE WHEN ? THEN '' ELSE edited_path END WHERE id=?",
-            params![tags, instructions, edited_body, state.as_str(), if task.sent { task.retry_at } else { now()+10.0 }, body_changed, id])?;
+            state=?, retry_at=?, editing=0, edited_path=CASE WHEN ? THEN ? ELSE edited_path END WHERE id=?",
+            params![tags, instructions, edited_body, state.as_str(), if task.sent { task.retry_at } else { now()+10.0 }, body_changed, updated_path, id])?;
         index_task(
             &transaction,
             &transaction.query_row(
@@ -393,8 +575,55 @@ impl KnowledgeStore {
                 KnowledgeTask::from_row,
             )?,
         )?;
-        transaction.commit()?;
+        if let Some((staged, target)) = payload {
+            staged.publish_new(&target)?;
+            if let Err(error) = transaction.commit() {
+                let _ = fs::remove_file(target);
+                return Err(error.into());
+            }
+        } else {
+            transaction.commit()?;
+        }
         Ok(true)
+    }
+
+    pub fn start_capture_edit(&mut self, id: &str) -> Result<bool, KnowledgeError> {
+        Ok(self.db.execute(
+            "UPDATE tasks SET editing=1 WHERE id=? AND editing=0 AND sent=0 AND remote=''
+             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path=''",
+            [id],
+        )? != 0)
+    }
+
+    pub fn finish_capture_edit(&mut self, id: &str) -> Result<(), KnowledgeError> {
+        self.db
+            .execute("UPDATE tasks SET editing=0 WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    pub fn reset_editing(&mut self) -> Result<(), KnowledgeError> {
+        self.db
+            .execute("UPDATE tasks SET editing=0 WHERE editing!=0", [])?;
+        Ok(())
+    }
+
+    pub fn request_retry(&mut self, id: &str, ignore_quota: bool) -> Result<bool, KnowledgeError> {
+        Ok(self.db.execute(
+            "UPDATE tasks SET
+                disposition='active',
+                reprocess_pending=CASE WHEN remote!='' AND state IN ('failed','quota') AND result='' THEN 1 ELSE reprocess_pending END,
+                state=CASE
+                    WHEN result!='' AND state IN ('failed','conflict','received') THEN 'received'
+                    WHEN remote!='' AND state IN ('failed','quota') THEN state
+                    ELSE 'queued'
+                END,
+                unlimited=CASE WHEN ? THEN 1 ELSE unlimited END,
+                error='',retry_at=0,stage='',progress=-1
+             WHERE id=? AND editing=0 AND cancel_pending=0
+             AND ((disposition='active' AND state IN ('failed','conflict','retry','quota'))
+                OR (disposition='local' AND sent=0 AND remote=''))",
+            params![ignore_quota, id],
+        )? != 0)
     }
 
     pub fn transition_state(

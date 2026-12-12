@@ -34,46 +34,53 @@ impl Config {
     }
 
     pub fn load_or_default(path: &Path) -> Self {
-        let mut config = Self::default_config();
-        if let Ok(bytes) = fs::read(path)
-            && let Ok(user @ Value::Object(_)) = serde_json::from_slice(&bytes)
-        {
-            merge(&mut config.0, user);
+        Self::read(path).unwrap_or_default()
+    }
+
+    pub fn read(path: &Path) -> Result<Self, ConfigError> {
+        let bytes = fs::read(path)?;
+        let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+        let value: Value = serde_json::from_slice(bytes)?;
+        if !value.is_object() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "配置须为 JSON 对象").into());
         }
-        config
+        let mut config = Self::default_config();
+        merge(&mut config.0, value);
+        Ok(config)
+    }
+
+    /// Applies only the values edited since the form was opened.
+    pub fn with_edits(&self, baseline: &Self, edited: &Self) -> Self {
+        fn apply(live: &mut Value, baseline: Option<&Value>, edited: &Value) {
+            if baseline == Some(edited) {
+                return;
+            }
+            match (
+                baseline.and_then(Value::as_object),
+                edited.as_object(),
+                live.as_object_mut(),
+            ) {
+                (Some(original), Some(form), Some(current)) => {
+                    for (key, value) in form {
+                        if original.get(key) != Some(value) {
+                            apply(
+                                current.entry(key).or_insert(Value::Null),
+                                original.get(key),
+                                value,
+                            );
+                        }
+                    }
+                }
+                _ => *live = edited.clone(),
+            }
+        }
+        let mut current = self.clone();
+        apply(&mut current.0, Some(&baseline.0), &edited.0);
+        current
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = path.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "config path needs a file name")
-        })?;
-        let (temp, mut file) = loop {
-            let mut temp_name = name.to_os_string();
-            temp_name.push(format!(
-                ".{}.{}.tmp",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let temp = path.with_file_name(temp_name);
-            match OpenOptions::new().write(true).create_new(true).open(&temp) {
-                Ok(file) => break (temp, file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let result = (|| {
-            serde_json::to_writer_pretty(&mut file, &self.0)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        write_json_atomic(path, &self.0)
     }
 
     pub fn get(&self, path: &str) -> Option<&Value> {
@@ -111,6 +118,39 @@ impl Config {
     pub fn island(&self) -> IslandConfig {
         IslandConfig::from(self)
     }
+}
+
+pub fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> Result<(), ConfigError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "JSON path needs a file name")
+    })?;
+    let (temp, mut file) = loop {
+        let mut temp_name = name.to_os_string();
+        temp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temp = path.with_file_name(temp_name);
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = (|| {
+        serde_json::to_writer_pretty(&mut file, value)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 fn merge(base: &mut Value, user: Value) {

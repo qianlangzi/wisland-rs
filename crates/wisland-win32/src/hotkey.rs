@@ -78,6 +78,17 @@ impl HotkeyManager {
             }
         });
     }
+
+    pub fn unregister(&mut self, hwnd: isize, id: i32) {
+        if let Some(index) = self
+            .registered
+            .iter()
+            .position(|entry| *entry == (hwnd, id))
+        {
+            let _ = unsafe { UnregisterHotKey(HWND(hwnd as *mut _), id) };
+            self.registered.swap_remove(index);
+        }
+    }
 }
 
 #[cfg(test)]

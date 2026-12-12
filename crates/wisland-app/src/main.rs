@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod funds;
+mod home_state;
 mod knowledge_capture;
 mod notifications;
+mod placement;
 mod research;
 mod settings_input;
+mod settings_panel;
 mod stock_alerts;
 mod translation;
+mod weather_ui;
 
 use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
@@ -16,6 +20,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use knowledge_capture::{CaptureRequest, Material, run_capture_worker, sync_queue};
+use placement::Placement;
+use settings_panel::{PanelAction, SettingsPanel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wisland_core::config::Config;
@@ -28,14 +34,13 @@ use wisland_core::theme::{
 };
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
-    ActivityBanner, CardTone, ClipboardCardView, CompactRenderState, CompactViewMode,
-    ExpandedRenderState, GlassFrame, GpuPreference, KnowledgeCardView, LauncherTileView,
-    LiquidGlassRenderer, MessageHistoryRow, PageKey, SettingRowView, StockRowView, WeatherHourView,
-    WeatherPageView, layout_expanded_hit_zones, layout_settings_hit_zones,
+    ActivityBanner, CardTone, ClipboardCardView, ClipboardTarget, CompactRenderState,
+    CompactViewMode, ControlAction, ExpandedRenderState, GlassFrame, GpuPreference, HomeLayout,
+    HomeTarget, KnowledgeCardView, LiquidGlassRenderer, MessageHistoryRow, PageKey, StockRowView,
+    WeatherAction, WeatherPageView, layout_expanded_hit_zones,
 };
 use wisland_services::fund_workflows::{PublishedNav, published_nav, simulate, valid_code};
 use wisland_services::translate::TranslateService;
-use wisland_services::weather::{FORECAST_FIELDS, WeatherForecast};
 use wisland_services::{
     lyrics::{LyricsService, LyricsTrack},
     stocks::StockService,
@@ -45,13 +50,15 @@ use wisland_win32::tray::{
     CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
 };
 use wisland_win32::{
-    AudioEndpoint, ClashEndpoint, ClipboardStore, DirectCompositionHost, HotkeyManager,
-    IslandInstance, IslandWindow, MediaController, MouseButton, ToastApp, TrayIcon, TrayMenuItem,
-    WinEvent, WpnDbPoller, attach_parent_console, capture_screen_region, clipboard_sequence,
-    discover_clash_endpoint, enable_per_monitor_dpi,
-    expand_env_vars, launch_app, parse_clash_mode_json, process_working_set_mb, prompt_text,
+    AudioEndpoint, ClashClient, ClashSnapshot, ClipboardStore, DirectCompositionHost,
+    HotkeyManager, IslandInstance, IslandWindow, MediaController, MouseButton, NotificationItem,
+    RadioState, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller, attach_parent_console,
+    capture_screen_region, clipboard_sequence, cursor_in_system_tray, enable_per_monitor_dpi,
+    exe_name_of_hwnd, expand_env_vars, foreground_exe_name, is_shell_flash_candidate, launch_app,
+    open_or_focus_app, pick_open_file, process_working_set_mb, prompt_text, query_brightness,
     query_foreground_state, query_radios, read_clipboard_files, read_clipboard_image,
-    read_clipboard_text, send_ctrl_v, view_text, write_clipboard_text,
+    read_clipboard_text, scan_notify_popups, set_bluetooth_enabled, set_brightness,
+    set_wifi_enabled, view_text, write_clipboard_text, write_sysproxy,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -59,8 +66,8 @@ const HOTKEY_CLIPBOARD_ID: i32 = 2;
 const HOTKEY_TRANSLATE_ID: i32 = 3;
 const HOTKEY_KNOWLEDGE_ID: i32 = 4;
 fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
-    if expanded.settings.open {
-        380.0
+    if expanded.active_tab == PageKey::Clipboard && expanded.clipboard_cards.is_empty() {
+        150.0
     } else {
         expanded.active_tab.preferred_height()
     }
@@ -69,11 +76,16 @@ const DRAG_SLOP: f32 = 8.0;
 
 enum AsyncMsg {
     Stocks(Vec<StockRowView>, Vec<wisland_services::stocks::StockAlert>),
-    Weather(WeatherPageView),
+    Weather(u64, usize, Result<WeatherPageView, String>),
+    WeatherCityAdded(Result<serde_json::Value, String>),
     Translated(Result<String, String>),
-    ClashMode(Result<String, String>),
+    Clash(ClashSnapshot),
+    ClashDelay(String, Option<u32>),
+    Brightness(Option<u32>),
+    Radios(RadioState),
     Captured(String, bool),
     KnowledgeChanged,
+    KnowledgeHealth(u64, String),
     Media(wisland_win32::MediaState),
     Lyrics(String, String, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
@@ -144,11 +156,27 @@ fn main() {
         isl_cfg.screen as usize,
         config.get_str("island.screen_name").unwrap_or_default(),
     );
-    let (win_x, win_y) = compute_window_origin(work, win_w, win_h, edge, pos_frac);
-    window.set_position(
-        (win_x * target_dpi).round() as i32,
-        (win_y * target_dpi).round() as i32,
-    );
+    let mut placement = Placement::new(work, target_dpi);
+    let (initial_x, initial_y) = if edge.is_horizontal() {
+        (
+            work.x + work.w * pos_frac,
+            if edge == Edge::Top {
+                work.y
+            } else {
+                work.y + work.h
+            },
+        )
+    } else {
+        (
+            if edge == Edge::Left {
+                work.x
+            } else {
+                work.x + work.w
+            },
+            work.y + work.h * pos_frac,
+        )
+    };
+    placement.position_window(&window, PointF::new(initial_x, initial_y), win_w, win_h);
     let dpi = window.dpi_scale();
 
     let dcomp = DirectCompositionHost::new(window.hwnd()).expect("DirectComposition init failed");
@@ -192,39 +220,21 @@ fn main() {
     }
 
     let mut compact = CompactRenderState {
-        mode: match isl_cfg.compact_view.as_str() {
-            "pet" => CompactViewMode::Pet,
-            "media" => CompactViewMode::Media,
-            _ => CompactViewMode::Clock,
-        },
+        mode: compact_view(&isl_cfg.compact_view),
         time_text: Local::now().format("%H:%M").to_string(),
         ..Default::default()
     };
     let mut expanded = ExpandedRenderState::default();
-    let mut message_kinds = extract_string_list(&config, "notify.modules");
-    let body_preview = extract_string_list(&config, "notify.body_preview");
-    message_kinds.extend(body_preview.iter().cloned());
-    if config.get_bool("dsh.enabled").unwrap_or(true) {
-        message_kinds.push("dsh".into());
-    }
-    expanded.m4.msg_counts = [
-        ("qq", "QQ"),
-        ("wechat", "微信"),
-        ("mail", "邮件"),
-        ("feishu", "飞书"),
-        ("dingtalk", "钉钉"),
-        ("dsh", "DeepSeek"),
-    ]
-    .into_iter()
-    .filter(|(key, _)| message_kinds.iter().any(|item| item == key))
-    .map(|(key, label)| (key.into(), label.into(), 0))
-    .collect();
-
-    let hidden = extract_string_list(&config, "island.hidden_tabs");
-    expanded.visible_tabs.retain(|page| {
-        matches!(page, PageKey::Home | PageKey::Messages)
-            || !hidden.iter().any(|key| key == page.as_str())
-    });
+    let mut message_kinds = Vec::new();
+    let mut body_preview = Vec::new();
+    sync_message_modules(
+        &config,
+        &mut expanded,
+        &mut compact,
+        &mut message_kinds,
+        &mut body_preview,
+    );
+    sync_tabs(&config, &mut expanded);
     let preferred = config
         .get_str("island.last_tab")
         .filter(|key| !key.is_empty())
@@ -241,40 +251,25 @@ fn main() {
     if let Ok((_, label)) = translation::resolve(&config) {
         expanded.translate.platform_label = label;
     }
-    if let Some(city) = config.get_str("weather.city") {
-        expanded.m4.weather.city = city.to_owned();
-    }
-    expanded.m4.launcher = extract_launcher_tiles(&config);
-    expanded.settings.gpu_label = renderer.adapter_name().to_owned();
-    expanded.settings.custom_build = PathBuf::from("CUSTOM_BUILD").exists();
-    sync_settings_rows(&config, &mut expanded.settings);
+    expanded.home.launcher = home_state::extract_home_launchers(&config);
+    expanded.home.pinned = isl_cfg.expand_mode == "always";
+    expanded.home.passthrough = isl_cfg.passthrough;
+    renderer.set_launcher_icons(&home_state::launcher_icon_keys(&expanded.home.launcher));
 
-    let clash_endpoint: Option<ClashEndpoint> = config
+    let clash_config_dir = config
         .get_str("clash.config_dir")
         .map(|d| PathBuf::from(expand_env_vars(d)))
-        .and_then(|dir| {
-            let ep = discover_clash_endpoint(&dir);
-            if ep.is_some() {
-                info!(?dir, "discovered Clash controller endpoint");
-            }
-            ep
-        });
+        .unwrap_or_default();
 
     let (init_w, init_h) = compact.size_hint_for_edge(edge);
-    let bounds = RectF {
-        x: 0.0,
-        y: 0.0,
-        w: win_w,
-        h: win_h,
-    };
-    let mut geom = IslandGeometry::new(bounds, edge, 0.5, init_w * scale, init_h * scale);
+    let mut geom = IslandGeometry::new(work, edge, pos_frac, init_w * scale, init_h * scale);
     geom.motion_mode = isl_cfg.motion;
     geom.set_layout_scale(scale);
     if isl_cfg.expand_mode == "always" {
         geom.set_expanded(true, page_content_height(&expanded) * scale);
     }
 
-    let hit_geom = Arc::new(Mutex::new(geom.clone()));
+    let hit_geom = Arc::new(Mutex::new(placement.to_client(&geom)));
     {
         let hit_geom = Arc::clone(&hit_geom);
         window.set_hit_test(Arc::new(move |pt: PointF| {
@@ -304,22 +299,23 @@ fn main() {
         warn!("could not register knowledge capture hotkey");
     }
 
-    window.set_input_region(body_bounds(&geom));
+    let initial_geometry = placement.to_client(&geom);
+    let paths = initial_geometry.build_paths();
+    let initial_body = body_bounds(&initial_geometry);
+    let mut last_input_rgn = paths.bounds(initial_body);
+    window.set_input_region(last_input_rgn);
     window.show();
-    let mut last_input_rgn = body_bounds(&geom);
-
-    let paths = geom.build_paths();
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
         dpi_scale: dpi,
-        body_rect: body_bounds(&geom),
+        body_rect: initial_body,
         paths: &paths,
         palette: *theme.palette(),
         edge: geom.edge,
         breath_color: kind_light_color("feishu"),
         breath_alpha: geom.breath_alpha.x,
         breath_band_px: breath_band_px(&geom),
-        use_backdrop: isl_cfg.exclude_from_capture || has_initial_backdrop,
+        use_backdrop: has_initial_backdrop,
         compact: Some(&compact),
         compact_alpha: 1.0,
         expanded: None,
@@ -355,66 +351,38 @@ fn main() {
         .expect("tokio runtime");
     let (tx, mut rx) = mpsc::unbounded_channel::<AsyncMsg>();
 
-    let mut clash_busy = false;
-    if let Some(endpoint) = &clash_endpoint {
-        request_clash(&rt, endpoint.clone(), None, &tx);
-        clash_busy = true;
-    }
-
-    // Spawn periodic Stocks poller
+    let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel::<ControlCommand>();
+    let mut clash_snapshot = ClashSnapshot::default();
     {
-        let watchlist = extract_string_list(&config, "stocks.watchlist");
-        let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(3);
-        let settings = config.clone();
-        let enabled = expanded.visible_tabs.contains(&PageKey::Stocks);
         let tx = tx.clone();
-        rt.spawn(async move {
-            let Ok(svc) = StockService::new() else { return };
-            if !enabled || watchlist.is_empty() {
-                return;
-            }
-            let alert_path = PathBuf::from("data/stock_alerts.json");
-            let mut history = stock_alerts::AlertHistory::read(&alert_path)
-                .inspect_err(|error| warn!(%error, "could not read stock alerts"))
-                .ok();
-            loop {
-                let clock = chrono::Utc::now();
-                if let Ok(quotes) = svc.fetch_quotes(&watchlist).await {
-                    let alerts = if let Some(history) = &mut history {
-                        let alerts = history.evaluate(&quotes, &settings, clock);
-                        if let Err(error) = history.persist(&alert_path) {
-                            warn!(%error, "could not save stock alerts");
-                        }
-                        alerts
-                    } else {
-                        Vec::new()
-                    };
-                    let rows = quotes
-                        .into_iter()
-                        .map(|q| StockRowView {
-                            code: q.code,
-                            name: q.name,
-                            price: format!("{:.2}", q.price),
-                            pct_text: format!("{:+.2}%", q.pct),
-                            is_up: q.pct >= 0.0,
-                        })
-                        .collect();
-                    let _ = tx.send(AsyncMsg::Stocks(rows, alerts));
-                }
-                let trading = ["a", "hk", "us"]
-                    .into_iter()
-                    .any(|market| stock_alerts::active_day(market, clock).is_some());
-                tokio::time::sleep(Duration::from_secs(if trading {
-                    interval_s
-                } else {
-                    interval_s.max(60)
-                }))
-                .await;
-            }
-        });
+        let initial_dir = clash_config_dir.clone();
+        std::thread::spawn(move || run_controls_worker(initial_dir, ctrl_rx, &tx));
     }
 
-    let weather_worker = rt.spawn(run_weather_worker(config.clone(), tx.clone()));
+    let mut stocks_worker = spawn_stocks(
+        &rt,
+        &config,
+        expanded.visible_tabs.contains(&PageKey::Stocks),
+        &tx,
+    );
+    let mut weather_cities = weather_ui::cities(&config);
+    let mut weather_data: Vec<Option<WeatherPageView>> = vec![None; weather_cities.len()];
+    let mut weather_selected = 0;
+    let mut weather_pending_selection = None;
+    let mut weather_generation = 0;
+    let mut weather_worker = rt.spawn(weather_ui::run_weather_worker(
+        config.clone(),
+        weather_cities.clone(),
+        weather_generation,
+        tx.clone(),
+    ));
+    weather_ui::sync_views(
+        &weather_cities,
+        &weather_data,
+        weather_selected,
+        &mut expanded,
+        &mut compact,
+    );
     let ledger_path = PathBuf::from("data/fund_contributions.json");
     let mut fund_code = config
         .get_str("stocks.fund_code")
@@ -437,14 +405,7 @@ fn main() {
 
     // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
     let audio = AudioEndpoint::default();
-    let lyrics_service = config.get_bool("media.lyrics").unwrap_or(true).then(|| {
-        Arc::new(LyricsService::new(
-            config
-                .get_str("media.lyrics_sources")
-                .unwrap_or("kugou,netease,lrclib")
-                .split(','),
-        ))
-    });
+    let mut lyrics_service = configured_lyrics(&config);
     let mut lyrics_job: Option<tokio::task::JoinHandle<()>> = None;
     let mut lyrics_track: Option<Arc<LyricsTrack>> = None;
     let mut media_position = 0.0;
@@ -452,80 +413,25 @@ fn main() {
     let media_worker = {
         let priority = extract_string_list(&config, "media.priority");
         let tx = tx.clone();
-        std::thread::spawn(move || run_media_worker(&priority, media_rx, &tx))
+        std::thread::spawn(move || run_media_worker(priority, media_rx, &tx))
     };
-    let notify_apps = extract_toast_apps(&config);
     let mut desktop_popups = notifications::DesktopPopups::configured(&config, work, target_dpi);
-    let dsh = config
-        .get_bool("dsh.enabled")
-        .unwrap_or(true)
-        .then(|| {
-            let path = notifications::dsh_sessions_dir(&config)?;
-            let length = config
-                .get_u64("dsh.body_chars")
-                .unwrap_or(120)
-                .clamp(1, 2000);
-            Some(wisland_services::dsh::DshWatcher::new(
-                path,
-                length as usize,
-            ))
-        })
-        .flatten();
-    let notify_worker = {
-        let tx = tx.clone();
-        rt.spawn(async move {
-            let mut poller = WpnDbPoller::new(notify_apps);
-            let mut dsh = dsh;
-            let mut first_scan = true;
-            loop {
-                let Ok((returned, watcher, notes)) = tokio::task::spawn_blocking(move || {
-                    let mut notes = poller.poll();
-                    if let Some(watcher) = &mut dsh {
-                        if let Ok(replies) = watcher.scan()
-                            && !first_scan
-                        {
-                            notes.extend(replies.into_iter().map(|reply| {
-                                wisland_win32::NotificationItem {
-                                    id: 0,
-                                    kind: "dsh".into(),
-                                    name: "DeepSeek".into(),
-                                    sender: reply.title,
-                                    body: reply.body,
-                                    app_id: reply.session_id,
-                                    timestamp: reply.timestamp,
-                                }
-                            }));
-                        }
-                    }
-                    (poller, dsh, notes)
-                })
-                .await
-                else {
-                    break;
-                };
-                poller = returned;
-                dsh = watcher;
-                first_scan = false;
-                if !notes.is_empty() && tx.send(AsyncMsg::Notifications(notes)).is_err() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        })
-    };
+    let mut notify_worker = spawn_notifications(&rt, &config, &tx);
     let radios = query_radios();
+    expanded.m4.wifi_available = radios.wifi.is_some();
+    expanded.m4.bt_available = radios.bluetooth.is_some();
     expanded.m4.wifi_on = radios.wifi.unwrap_or(false);
     expanded.m4.bt_on = radios.bluetooth.unwrap_or(false);
 
     let clip_path = PathBuf::from("data/clipboard.json");
-    let clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
+    let mut clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
     let mut clip_store = ClipboardStore::load(&clip_path)
         .inspect_err(|error| {
             warn!(%error, "could not read clipboard history");
         })
         .ok();
     if let Some(store) = &clip_store {
-        sync_clipboard_views(store, &mut expanded);
+        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
     }
 
     let knowledge_dir = PathBuf::from("data/knowledge");
@@ -540,7 +446,7 @@ fn main() {
         }
         sync_knowledge_views(store, &mut expanded);
     }
-    let knowledge_sync = {
+    let mut knowledge_sync = {
         let tx = tx.clone();
         rt.spawn(sync_queue(
             knowledge_dir.clone(),
@@ -561,16 +467,16 @@ fn main() {
     };
 
     let mut minimized_for_maximize = false;
-    let compact_on_maximize = config
+    let mut compact_on_maximize = config
         .get_bool("island.compact_on_maximize")
         .unwrap_or(true);
-    let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
-    let media_auto_show = config.get_bool("media.auto_show").unwrap_or(true);
-    let hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
-    let hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
-    let hover_expand_ms = config.get_u64("island.hover_expand_ms").unwrap_or(120);
-    let collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
-    let blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
+    let mut auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
+    let mut media_auto_show = config.get_bool("media.auto_show").unwrap_or(true);
+    let mut hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
+    let mut hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+    let mut hover_expand_ms = config.get_u64("island.hover_expand_ms").unwrap_or(120);
+    let mut collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
+    let mut blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
 
     let mut running = true;
     let mut passthrough = isl_cfg.passthrough;
@@ -584,15 +490,45 @@ fn main() {
     let mut last_vol_key: Option<(u32, bool)> = None;
     let mut activity_until: Option<Instant> = None;
     let mut volume_until: Option<Instant> = None;
+    let mut clipboard_copied_until: Option<Instant> = None;
     let mut hover_enter_at: Option<Instant> = None;
     let mut hover_leave_at: Option<Instant> = None;
     let mut breath_color = kind_light_color("feishu");
+    let mut breath_until: Option<Instant> = None;
     let mut dirty = true;
 
     let mut last_compact_size = (init_w, init_h);
-    let mut press_origin: Option<PointF> = None;
-    let mut drag_offset: PointF = PointF::new(0.0, 0.0);
-    let mut dragging = false;
+    let mut pointer_press: Option<PointerPress> = None;
+    let mut backdrop_needs_refresh = false;
+    let mut media_app_id = String::new();
+    let mut settings_panel: Option<SettingsPanel> = None;
+    let mut settings_request: Option<&'static str> = None;
+    let mut last_settings_category = 0;
+    let mut settings_dark = theme.palette().dark;
+    let mut health_generation = 0;
+    let mut apply_previous = None;
+    let mut weather_refresh = false;
+    let mut weather_reset_cache = false;
+    let mut weather_add_busy = false;
+    let mut weather_status_until = None;
+    let mut previous_tab = expanded.active_tab;
+    let mut nav_spring = wisland_core::spring::Spring::new(1.0, 320.0, 0.74, 0.004);
+    let mut wheel_remainder = 0.0_f32;
+    let mut compact_switch_at = None;
+    let mut suppress_media_auto_show = false;
+    let mut flash_processes = extract_flash_processes(&config);
+    let mut last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
+    let mut pet = home_state::PetController::new(Instant::now());
+    let mut cover_hover = wisland_core::spring::Spring::new(0.0, 260.0, 0.6, 0.004);
+    let mut media_timeline = home_state::MediaTimeline::new(Instant::now());
+    if let Some(vol) = audio.volume_status() {
+        expanded.volume_pct = (vol.volume * 100.0).round() as u32;
+        expanded.m4.volume_muted = vol.muted;
+        expanded.home.muted = vol.muted;
+        compact.volume = vol.volume;
+        compact.muted = vol.muted;
+        last_vol_key = Some((expanded.volume_pct, vol.muted));
+    }
 
     while running {
         let now = Instant::now();
@@ -673,11 +609,64 @@ fn main() {
                     }
                     dirty = true;
                 }
-                AsyncMsg::Weather(weather) => {
-                    compact.weather_glyph = (weather.glyph != '\0').then_some(weather.glyph);
-                    compact.weather_temp =
-                        (!weather.temp_text.is_empty()).then(|| weather.temp_text.clone());
-                    expanded.m4.weather = weather;
+                AsyncMsg::Weather(generation, index, report)
+                    if generation == weather_generation =>
+                {
+                    if let Some(slot) = weather_data.get_mut(index) {
+                        match report {
+                            Ok(report) => *slot = Some(report),
+                            Err(error) => {
+                                if let Some(view) = slot {
+                                    view.error = error;
+                                } else {
+                                    *slot = Some(WeatherPageView {
+                                        error,
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    weather_ui::sync_views(
+                        &weather_cities,
+                        &weather_data,
+                        weather_selected,
+                        &mut expanded,
+                        &mut compact,
+                    );
+                    if !weather_add_busy && weather_status_until.is_none() {
+                        expanded.m4.weather_status = if expanded.m4.weather.temp_text.is_empty() {
+                            String::new()
+                        } else {
+                            expanded.m4.weather.error.clone()
+                        };
+                    }
+                    dirty = true;
+                }
+                AsyncMsg::Weather(..) => {}
+                AsyncMsg::WeatherCityAdded(result) => {
+                    weather_add_busy = false;
+                    let selected = result.and_then(|city| {
+                        let mut candidate = config.clone();
+                        weather_ui::add_city(&mut candidate, city.clone())?;
+                        candidate
+                            .save(&config_path)
+                            .map_err(|error| error.to_string())?;
+                        apply_previous = Some(std::mem::replace(&mut config, candidate));
+                        Ok(city)
+                    });
+                    expanded.m4.weather_status = match selected {
+                        Ok(city) => {
+                            let label = format!(
+                                "已添加{}",
+                                weather_ui::city_name(&city).unwrap_or_default()
+                            );
+                            weather_pending_selection = Some(city);
+                            label
+                        }
+                        Err(error) => error,
+                    };
+                    weather_status_until = Some(now + Duration::from_secs(4));
                     dirty = true;
                 }
                 AsyncMsg::Translated(res) => {
@@ -702,6 +691,13 @@ fn main() {
                     activity_until = Some(now + Duration::from_secs(4));
                     dirty = true;
                 }
+                AsyncMsg::KnowledgeHealth(generation, status) => {
+                    if generation == health_generation
+                        && let Some(settings) = settings_panel.as_mut()
+                    {
+                        settings.status(status);
+                    }
+                }
                 AsyncMsg::KnowledgeChanged => {
                     if let Some(store) = &knowledge_store {
                         sync_knowledge_views(store, &mut expanded);
@@ -715,7 +711,17 @@ fn main() {
                     }
                 }
                 AsyncMsg::Media(m) => {
+                    if m.playing
+                        && (!compact.media_playing
+                            || compact.media_title != m.title
+                            || media_app_id != m.app_id)
+                    {
+                        suppress_media_auto_show = false;
+                    }
+                    media_app_id.clone_from(&m.app_id);
                     media_position = m.position_s;
+                    media_timeline.update(&m, now);
+                    renderer.set_media_cover(m.cover.clone());
                     if m.title != compact.media_title || m.artist != compact.media_artist {
                         if let Some(job) = lyrics_job.take() {
                             job.abort();
@@ -727,20 +733,23 @@ fn main() {
                         {
                             let service = Arc::clone(service);
                             let (title, artist) = (m.title.clone(), m.artist.clone());
+                            let (album, duration) = (m.album.clone(), m.duration_s);
                             let tx = tx.clone();
                             lyrics_job = Some(rt.spawn(async move {
-                                let track = service.fetch(&title, &artist).await;
+                                let track =
+                                    service.fetch_track(&title, &artist, &album, duration).await;
                                 let _ = tx.send(AsyncMsg::Lyrics(title, artist, track));
                             }));
                         }
                     }
-                    let progress = if m.duration_s > 0.0 {
-                        (m.position_s / m.duration_s).clamp(0.0, 1.0) as f32
-                    } else {
-                        0.0
-                    };
-                    if progress != expanded.m4.media_progress {
-                        expanded.m4.media_progress = progress;
+                    let new_pos = media_timeline.current_position(now);
+                    if expanded.home.duration != media_timeline.duration()
+                        || expanded.home.can_seek != media_timeline.can_seek()
+                        || expanded.home.position != new_pos
+                    {
+                        expanded.home.duration = media_timeline.duration();
+                        expanded.home.can_seek = media_timeline.can_seek();
+                        expanded.home.position = new_pos;
                         dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
                     }
                     if m.title != compact.media_title
@@ -754,9 +763,9 @@ fn main() {
                         } else {
                             format!("{} · {}", m.title, m.artist)
                         };
-                        expanded.m4.media_title.clone_from(&m.title);
-                        expanded.m4.media_artist.clone_from(&m.artist);
-                        expanded.m4.media_playing = m.playing;
+                        expanded.home.media_title.clone_from(&m.title);
+                        expanded.home.media_artist.clone_from(&m.artist);
+                        expanded.home.media_playing = m.playing;
                         compact.media_title = m.title;
                         compact.media_artist = m.artist;
                         compact.media_playing = m.playing;
@@ -764,6 +773,9 @@ fn main() {
                     }
                 }
                 AsyncMsg::Notifications(notes) => {
+                    if !notes.is_empty() {
+                        pet.surprise(now);
+                    }
                     for mut note in notes {
                         if !message_kinds.contains(&note.kind) {
                             continue;
@@ -805,12 +817,11 @@ fn main() {
                         if let Some(popups) = &mut desktop_popups {
                             popups.show(
                                 &renderer,
-                                wisland_render::PopupItem {
-                                    kind: note.kind.clone(),
-                                    title: title.clone(),
-                                    body: note.body.clone(),
-                                    age_s: 0.0,
-                                },
+                                wisland_render::PopupItem::new(
+                                    note.kind.clone(),
+                                    title.clone(),
+                                    note.body.clone(),
+                                ),
                                 now,
                             );
                         }
@@ -834,27 +845,86 @@ fn main() {
                             .map(|(_, _, count)| count)
                             .sum();
                         breath_color = kind_light_color(&note.kind);
-                        geom.breath_alpha.to(1.0, Some(120.0), Some(0.9));
+                        last_flash_by_kind.insert(note.kind.clone(), now);
+                        geom.breath_alpha.to(1.0, Some(220.0), Some(0.85));
+                        breath_until = Some(now + Duration::from_millis(550));
                         compact.pet_surprise = 1.0;
                         activity_until = Some(now + Duration::from_secs(4));
                         dirty = true;
                     }
                 }
-                AsyncMsg::ClashMode(result) => {
-                    clash_busy = false;
-                    match result {
-                        Ok(mode) => expanded.m4.clash_mode = mode,
-                        Err(message) => {
-                            compact.activity = Some(ActivityBanner {
-                                glyph: Glyphs::BOLT,
-                                title: message,
-                                sub: String::new(),
-                                accent: Some(theme.palette().on),
-                            });
-                            activity_until = Some(now + Duration::from_secs(3));
+                AsyncMsg::Clash(snap) => {
+                    let speed = if snap.ok {
+                        format!(
+                            "↑ {}   ↓ {}",
+                            fmt_speed_bps(snap.up_bps),
+                            fmt_speed_bps(snap.down_bps)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let node_label = if snap.ok && !snap.node.is_empty() {
+                        let short = short_clash_node(&snap.node);
+                        match snap.delay_ms {
+                            Some(ms) => format!("{short}  {ms}ms"),
+                            None => short.to_owned(),
                         }
+                    } else {
+                        String::new()
+                    };
+                    let changed = expanded.m4.clash_ok != snap.ok
+                        || expanded.m4.clash_mode != snap.mode
+                        || expanded.m4.clash_tun != snap.tun
+                        || expanded.m4.clash_sysproxy != snap.sysproxy
+                        || expanded.m4.clash_speed != speed
+                        || expanded.m4.clash_node != node_label
+                        || expanded.m4.clash_sub_used != snap.sub_used
+                        || expanded.m4.clash_sub_total != snap.sub_total;
+                    expanded.m4.clash_ok = snap.ok;
+                    expanded.m4.clash_mode.clone_from(&snap.mode);
+                    expanded.m4.clash_tun = snap.tun;
+                    expanded.m4.clash_sysproxy = snap.sysproxy;
+                    expanded.m4.clash_speed = speed;
+                    expanded.m4.clash_node = node_label;
+                    expanded.m4.clash_sub_used = snap.sub_used;
+                    expanded.m4.clash_sub_total = snap.sub_total;
+                    clash_snapshot = snap;
+                    if changed && geom.expanded && expanded.active_tab == PageKey::Controls {
+                        dirty = true;
                     }
-                    dirty = true;
+                }
+                AsyncMsg::ClashDelay(node, delay) => {
+                    if node == clash_snapshot.node {
+                        let short = short_clash_node(&node);
+                        expanded.m4.clash_node = match delay {
+                            Some(ms) => format!("{short}  {ms}ms"),
+                            None => format!("{short}  超时"),
+                        };
+                        dirty |= geom.expanded && expanded.active_tab == PageKey::Controls;
+                    }
+                }
+                AsyncMsg::Brightness(val) => {
+                    if expanded.m4.brightness_pct != val {
+                        expanded.m4.brightness_pct = val;
+                        dirty |= geom.expanded && expanded.active_tab == PageKey::Controls;
+                    }
+                }
+                AsyncMsg::Radios(radios) => {
+                    let wifi_avail = radios.wifi.is_some();
+                    let bt_avail = radios.bluetooth.is_some();
+                    let wifi_on = radios.wifi.unwrap_or(false);
+                    let bt_on = radios.bluetooth.unwrap_or(false);
+                    if expanded.m4.wifi_on != wifi_on
+                        || expanded.m4.bt_on != bt_on
+                        || expanded.m4.wifi_available != wifi_avail
+                        || expanded.m4.bt_available != bt_avail
+                    {
+                        expanded.m4.wifi_on = wifi_on;
+                        expanded.m4.bt_on = bt_on;
+                        expanded.m4.wifi_available = wifi_avail;
+                        expanded.m4.bt_available = bt_avail;
+                        dirty |= geom.expanded && expanded.active_tab == PageKey::Controls;
+                    }
                 }
             }
         }
@@ -885,13 +955,11 @@ fn main() {
                     }
                     HOTKEY_CLIPBOARD_ID => {
                         expanded.active_tab = PageKey::Clipboard;
-                        expanded.settings.open = false;
                         geom.set_expanded(true, page_content_height(&expanded) * scale);
                         dirty = true;
                     }
                     HOTKEY_TRANSLATE_ID => {
                         expanded.active_tab = PageKey::Translate;
-                        expanded.settings.open = false;
                         geom.set_expanded(true, page_content_height(&expanded) * scale);
                         if let Some(txt) = read_clipboard_text() {
                             spawn_translation(&rt, &config, txt, &mut expanded, &tx);
@@ -931,15 +999,7 @@ fn main() {
                 },
                 WinEvent::TrayCommand { id } => match id {
                     CMD_EXIT => running = false,
-                    CMD_SETTINGS => {
-                        passthrough = false;
-                        window.set_passthrough(false);
-                        expanded.settings.open = true;
-                        sync_settings_rows(&config, &mut expanded.settings);
-                        geom.set_expanded(true, page_content_height(&expanded) * scale);
-                        hover_leave_at = None;
-                        dirty = true;
-                    }
+                    CMD_SETTINGS => settings_request = Some(""),
                     CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
                     | CMD_THEME_SKY => {
                         let mode = match id {
@@ -963,6 +1023,19 @@ fn main() {
                     CMD_TOGGLE_PASSTHROUGH => {
                         passthrough = !passthrough;
                         window.set_passthrough(passthrough);
+                        expanded.home.passthrough = passthrough;
+                        config.set(
+                            "island.passthrough",
+                            serde_json::Value::Bool(passthrough),
+                        );
+                        let _ = config.save(&config_path);
+                        if passthrough && geom.expanded && !expanded.home.pinned {
+                            geom.set_expanded(
+                                false,
+                                page_content_height(&expanded) * scale,
+                            );
+                        }
+                        dirty = true;
                     }
                     _ => {}
                 },
@@ -970,17 +1043,95 @@ fn main() {
                     let materials = paths.into_iter().map(Material::File).collect();
                     let _ = capture_tx.send(CaptureRequest::new(materials, &config));
                 }
-                WinEvent::MouseWheel { delta } if !geom.expanded => {
-                    base_view = cycle_compact_view(base_view, delta >= 0.0);
+                WinEvent::MouseWheel { delta, .. } if !geom.expanded && delta != 0.0 => {
+                    let previous = compact.mode;
+                    let selected = if matches!(
+                        previous,
+                        CompactViewMode::Clock | CompactViewMode::Pet | CompactViewMode::Media
+                    ) {
+                        previous
+                    } else {
+                        base_view
+                    };
+                    base_view = cycle_compact_view(selected, delta < 0.0);
+                    suppress_media_auto_show = true;
                     last_cycle = now;
+                    let key = match base_view {
+                        CompactViewMode::Media => "music",
+                        CompactViewMode::Pet => "pet",
+                        _ => "clock",
+                    };
+                    config.set("island.compact_view", serde_json::json!(key));
+                    if let Err(error) = config.save(&config_path) {
+                        warn!(%error,"could not save compact view");
+                    }
+                    if geom.motion_mode != MotionMode::Quiet {
+                        compact.switch_from = Some(previous);
+                        compact.switch_direction = delta.signum();
+                        compact.switch_progress = 0.0;
+                        compact_switch_at = Some(now);
+                        if geom.edge.is_horizontal() {
+                            geom.w.v += 110.0 * delta.signum();
+                        } else {
+                            geom.h.v += 85.0 * delta.signum();
+                        }
+                    }
                     dirty = true;
                 }
-                WinEvent::MouseWheel { delta } if geom.expanded && !expanded.settings.open => {
+                WinEvent::MouseWheel { delta, logical } if geom.expanded => {
+                    let body = body_bounds(&placement.to_client(&geom));
+                    if expanded.active_tab == PageKey::Home {
+                        let zones = layout_expanded_hit_zones(body, &expanded);
+                        if let Some(home) = zones.home
+                            && HomeLayout::contains(home.launcher_strip, logical)
+                        {
+                            let max_scroll = home.max_scroll(expanded.home.launcher.len());
+                            if max_scroll > 0.0 {
+                                let next = (expanded.home.launcher_scroll - delta * 64.0)
+                                    .clamp(0.0, max_scroll);
+                                if (next - expanded.home.launcher_scroll).abs() > 0.1 {
+                                    expanded.home.launcher_scroll = next;
+                                    dirty = true;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if logical.y < body.y + PAD - 2.0 + NAV_H + 8.0
+                        || !matches!(expanded.active_tab, PageKey::Clipboard | PageKey::Knowledge)
+                    {
+                        if wheel_remainder.signum() != delta.signum() {
+                            wheel_remainder = 0.0;
+                        }
+                        wheel_remainder += delta;
+                        let steps = wheel_remainder.trunc();
+                        wheel_remainder -= steps;
+                        if let Some(next) =
+                            wheel_tab(&expanded.visible_tabs, expanded.active_tab, steps as isize)
+                        {
+                            expanded.active_tab = next;
+                            if next == PageKey::Knowledge
+                                && let Some(store) = &knowledge_store
+                            {
+                                sync_knowledge_views(store, &mut expanded);
+                            }
+                            dirty = true;
+                        }
+                        continue;
+                    }
+                    if expanded.active_tab == PageKey::Clipboard {
+                        let zones = layout_expanded_hit_zones(body, &expanded);
+                        if zones.clipboard_max_scroll > 0.0 {
+                            let next = (expanded.clipboard_scroll - delta * 64.0)
+                                .clamp(0.0, zones.clipboard_max_scroll);
+                            if (next - expanded.clipboard_scroll).abs() > 0.1 {
+                                expanded.clipboard_scroll = next;
+                                dirty = true;
+                            }
+                        }
+                        continue;
+                    }
                     let (offset, count) = match expanded.active_tab {
-                        PageKey::Clipboard => (
-                            &mut expanded.clipboard_offset,
-                            expanded.clipboard_cards.len(),
-                        ),
                         PageKey::Knowledge => (
                             &mut expanded.knowledge_offset,
                             expanded.knowledge_cards.len(),
@@ -1002,8 +1153,95 @@ fn main() {
                     logical,
                     ..
                 } => {
-                    let zones = layout_expanded_hit_zones(body_bounds(&geom), &expanded);
+                    let zones = layout_expanded_hit_zones(
+                        body_bounds(&placement.to_client(&geom)),
+                        &expanded,
+                    );
                     if geom.expanded
+                        && let Some(HomeTarget::Launcher(index)) = zones
+                            .home
+                            .and_then(|home| home.hit(logical, &expanded.home))
+                    {
+                        let current_name = expanded
+                            .home
+                            .launcher
+                            .iter()
+                            .find(|tile| tile.index == index)
+                            .map(|tile| tile.name.clone())
+                            .unwrap_or_default();
+                        let action = window.choose_menu(&[
+                            TrayMenuItem::Command {
+                                id: 1,
+                                label: "打开".into(),
+                            },
+                            TrayMenuItem::Separator,
+                            TrayMenuItem::Command {
+                                id: 2,
+                                label: "重命名…".into(),
+                            },
+                            TrayMenuItem::Command {
+                                id: 3,
+                                label: "从启动器移除".into(),
+                            },
+                        ]);
+                        match action {
+                            Some(1) => {
+                                let _ = home_state::launch_home_item(&config, index);
+                            }
+                            Some(2) => {
+                                if let Some(name) =
+                                    prompt_text(window.hwnd(), "重命名应用", &current_name, false)
+                                    && home_state::rename_launcher_item(&mut config, index, &name)
+                                {
+                                    let _ = config.save(&config_path);
+                                    expanded.home.launcher =
+                                        home_state::extract_home_launchers(&config);
+                                    renderer.set_launcher_icons(&home_state::launcher_icon_keys(
+                                        &expanded.home.launcher,
+                                    ));
+                                    dirty = true;
+                                }
+                            }
+                            Some(3) => {
+                                if home_state::remove_launcher_item(&mut config, index) {
+                                    let _ = config.save(&config_path);
+                                    expanded.home.launcher =
+                                        home_state::extract_home_launchers(&config);
+                                    renderer.set_launcher_icons(&home_state::launcher_icon_keys(
+                                        &expanded.home.launcher,
+                                    ));
+                                    dirty = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if geom.expanded
+                        && let Some(WeatherAction::City(index)) = zones.hit_weather(logical)
+                        && let Some(city) = weather_cities.get(index)
+                    {
+                        let result =
+                            weather_ui::pick_city(&window, &config, city).and_then(|candidate| {
+                                if candidate != config {
+                                    let pin_changed = candidate.get("weather.pinned_city")
+                                        != config.get("weather.pinned_city");
+                                    candidate
+                                        .save(&config_path)
+                                        .map_err(|error| error.to_string())?;
+                                    apply_previous =
+                                        Some(std::mem::replace(&mut config, candidate));
+                                    if pin_changed {
+                                        weather_pending_selection =
+                                            Some(weather_ui::primary(&config));
+                                    }
+                                }
+                                Ok(())
+                            });
+                        if let Err(error) = result {
+                            expanded.m4.weather_status = error;
+                            weather_status_until = Some(now + Duration::from_secs(4));
+                        }
+                        dirty = true;
+                    } else if geom.expanded
                         && let Some(id) = zones.hit_clipboard_card(logical)
                         && let Some(store) = &mut clip_store
                         && let Some(item) = store.items().iter().find(|item| item.id == id)
@@ -1031,7 +1269,7 @@ fn main() {
                         if let Err(error) = store.save(&clip_path) {
                             warn!(%error, "could not save clipboard history");
                         }
-                        sync_clipboard_views(store, &mut expanded);
+                        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
                         dirty = true;
                     } else if geom.expanded
                         && let Some(id) = zones.hit_knowledge_card(logical)
@@ -1051,42 +1289,83 @@ fn main() {
                 }
                 WinEvent::MouseDown {
                     button: MouseButton::Left,
+                    screen,
                     logical,
-                    ..
                 } => {
-                    press_origin = Some(logical);
-                    drag_offset = PointF::new(geom.cx.x - logical.x, geom.cy.x - logical.y);
-                    dragging = false;
-                    hover_leave_at = None;
-                }
-                WinEvent::MouseMove { logical, .. } => {
-                    hover_leave_at = None;
-                    if let Some(origin) = press_origin {
-                        let dist = (logical.x - origin.x).hypot(logical.y - origin.y);
-                        if !dragging && dist >= DRAG_SLOP {
-                            dragging = true;
-                            window.clear_input_region();
-                            window.set_mouse_capture();
-                            geom.begin_drag();
+                    let local = placement.to_client(&geom);
+                    if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
+                        pointer_press = Some(PointerPress {
+                            screen,
+                            offset: PointF::new(
+                                geom.cx.x - screen.x / placement.dpi,
+                                geom.cy.x - screen.y / placement.dpi,
+                            ),
+                            dpi: placement.dpi,
+                            foreground: IslandWindow::foreground_window(),
+                            play: play_target(&local, &expanded, &compact, logical).map(|target| {
+                                (target, media_app_id.clone(), compact.media_title.clone())
+                            }),
+                        });
+                        hover_enter_at = None;
+                        hover_leave_at = None;
+                        if geom.expanded && expanded.active_tab == PageKey::Home {
+                            let zones = layout_expanded_hit_zones(body_bounds(&local), &expanded);
+                            let pressed = zones
+                                .home
+                                .and_then(|home| home.hit(logical, &expanded.home));
+                            if pressed != expanded.home.pressed {
+                                expanded.home.pressed = pressed;
+                                dirty = true;
+                            }
                         }
-                        if dragging {
-                            geom.drag_to(PointF::new(
-                                logical.x + drag_offset.x,
-                                logical.y + drag_offset.y,
-                            ));
+                    }
+                }
+                WinEvent::MouseMove {
+                    logical, left_down, ..
+                } => {
+                    hover_leave_at = None;
+                    if !left_down && geom.mode != IslandMode::Dragging {
+                        pointer_press = None;
+                        if expanded.home.pressed.take().is_some() {
                             dirty = true;
                         }
-                    } else if geom.expanded {
-                        let zones = layout_expanded_hit_zones(body_bounds(&geom), &expanded);
+                    }
+                    if pointer_press.is_none() && geom.expanded {
+                        let zones = layout_expanded_hit_zones(
+                            body_bounds(&placement.to_client(&geom)),
+                            &expanded,
+                        );
+                        let home_hover = zones
+                            .home
+                            .and_then(|home| home.hit(logical, &expanded.home));
+                        if home_hover != expanded.home.hover {
+                            expanded.home.hover = home_hover;
+                            dirty = true;
+                        }
+                        let over_media = zones
+                            .home
+                            .is_some_and(|home| HomeLayout::contains(home.media, logical));
+                        cover_hover.to(if over_media { 1.0 } else { 0.0 }, None, None);
+                        let weather_hover = zones.hit_weather(logical);
+                        if weather_hover != expanded.m4.weather_hover {
+                            expanded.m4.weather_hover = weather_hover;
+                            dirty = true;
+                        }
+                        let clip_hover = zones.hit_clipboard_target(logical);
+                        if clip_hover != expanded.clipboard_hover {
+                            expanded.clipboard_hover = clip_hover;
+                            dirty = true;
+                        }
                         let hover = zones.hit_tab(logical);
                         if hover != expanded.hover_tab {
                             expanded.hover_tab = hover;
                             dirty = true;
                         }
-                    } else if hover_expand
+                    } else if pointer_press.is_none()
+                        && hover_expand
                         && isl_cfg.expand_mode == "hover"
                         && geom.mode == IslandMode::Anchored
-                        && geom.hit_test(logical)
+                        && geom.hit_test(placement.client_to_display(logical))
                     {
                         if hover_enter_at.is_none() {
                             hover_enter_at = Some(now);
@@ -1096,131 +1375,46 @@ fn main() {
                 WinEvent::MouseUp {
                     button: MouseButton::Left,
                     logical,
-                    ..
+                    screen,
                 } => {
-                    if dragging {
-                        window.release_mouse_capture();
-                        geom.end_drag();
-                        let (work_now, dpi_now) = IslandWindow::monitor_work_rect(
-                            isl_cfg.screen as usize,
-                            config.get_str("island.screen_name").unwrap_or_default(),
-                        );
-                        let (ox, oy) = window.screen_origin();
-                        let screen_cx = ox as f32 / dpi_now + geom.cx.x;
-                        let screen_cy = oy as f32 / dpi_now + geom.cy.x;
-                        let new_pos = if geom.edge.is_horizontal() {
-                            ((screen_cx - work_now.x - win_w * 0.5)
-                                / (work_now.w - win_w).max(1.0))
-                            .clamp(0.0, 1.0)
-                        } else {
-                            ((screen_cy - work_now.y - win_h * 0.5)
-                                / (work_now.h - win_h).max(1.0))
-                            .clamp(0.0, 1.0)
-                        };
-                        let (nx, ny) =
-                            compute_window_origin(work_now, win_w, win_h, geom.edge, new_pos);
-                        window.set_position(
-                            (nx * dpi_now).round() as i32,
-                            (ny * dpi_now).round() as i32,
-                        );
-                        // Re-center the island cleanly on its anchored edge inside the moved window.
-                        if geom.edge.is_horizontal() {
-                            geom.cx.snap(win_w * 0.5);
-                        } else {
-                            geom.cy.snap(win_h * 0.5);
-                        }
-                        geom.snap_to(geom.edge);
-                        let edge_str = match geom.edge {
-                            Edge::Top => "top",
-                            Edge::Bottom => "bottom",
-                            Edge::Left => "left",
-                            Edge::Right => "right",
-                        };
-                        config.set("island.edge", serde_json::json!(edge_str));
-                        config.set("island.pos", serde_json::json!(new_pos));
-                        let _ = config.save(&config_path);
-                        let (pw, ph) = window.physical_size();
-                        let (px, py) = window.screen_origin();
-                        if let Some(bd) = capture_screen_region(px, py, pw as i32, ph as i32, 8) {
-                            last_sig = bd.signature;
-                            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
-                            has_initial_backdrop = true;
-                        }
-                        let bb = body_bounds(&geom);
-                        window.set_input_region(bb);
-                        last_input_rgn = bb;
+                    let Some(press) = pointer_press.take() else {
+                        continue;
+                    };
+                    if expanded.home.pressed.take().is_some() {
                         dirty = true;
-                    } else if press_origin.is_some() {
+                    }
+                    if geom.mode == IslandMode::Dragging {
+                        placement.drag_to(&mut geom, screen, press.offset);
+                        placement.finish_drag(&mut geom, &mut config, &config_path);
+                        dirty = true;
+                        continue;
+                    }
+                    let local = placement.to_client(&geom);
+                    if !press.is_click(screen, IslandWindow::foreground_window())
+                        || !local.hit_test(logical)
+                    {
+                        continue;
+                    }
+                    let release = play_target(&local, &expanded, &compact, logical);
+                    if press.play.is_some() {
+                        if let Some(command) =
+                            press.play_command(release, &media_app_id, &compact.media_title)
+                        {
+                            let _ = media_tx.send(command);
+                        }
+                        continue;
+                    }
+                    if release.is_none() {
                         if geom.expanded {
-                            let bb = body_bounds(&geom);
+                            let bb = body_bounds(&local);
                             let zones = layout_expanded_hit_zones(bb, &expanded);
-                            if expanded.settings.open {
-                                let content = RectF {
-                                    x: bb.x + PAD,
-                                    y: bb.y + PAD - 2.0 + NAV_H + 8.0,
-                                    w: (bb.w - PAD * 2.0).max(40.0),
-                                    h: (bb.h - (PAD - 2.0) - NAV_H - 8.0 - PAD).max(40.0),
-                                };
-                                let sz = layout_settings_hit_zones(content, &expanded.settings);
-                                if sz.hit_close(logical) || zones.hit_settings(logical) {
-                                    expanded.settings.open = false;
-                                    dirty = true;
-                                } else if let Some(cat) = sz.hit_category(logical) {
-                                    expanded.settings.category_idx = cat;
-                                    sync_settings_rows(&config, &mut expanded.settings);
-                                    dirty = true;
-                                } else if let Some(key) = sz.hit_row_action(logical) {
-                                    let key = key.to_owned();
-                                    if key.starts_with("hotkeys.") || key.starts_with("translate.")
-                                    {
-                                        if let Err(error) = settings_input::edit(
-                                            &key,
-                                            &mut config,
-                                            &config_path,
-                                            &window,
-                                            &mut hotkeys,
-                                        ) {
-                                            let _ = tx.send(AsyncMsg::Captured(error, false));
-                                        }
-                                        if key.starts_with("translate.")
-                                            && let Ok((settings, label)) =
-                                                translation::resolve(&config)
-                                        {
-                                            expanded.translate.platform_label = label;
-                                            expanded.translate.target_lang = settings.target_lang;
-                                        }
+                            if zones.hit_settings(logical) {
+                                settings_request =
+                                    Some(if expanded.active_tab == PageKey::Knowledge {
+                                        "knowledge"
                                     } else {
-                                        apply_setting_toggle(
-                                            &key,
-                                            &mut config,
-                                            &config_path,
-                                            &mut theme,
-                                            &mut geom,
-                                            &window,
-                                            &mut passthrough,
-                                        );
-                                    }
-                                    let next = config.island();
-                                    if next.expand_mode != isl_cfg.expand_mode {
-                                        hover_enter_at = None;
-                                        hover_leave_at = None;
-                                        if next.expand_mode == "always"
-                                            || next.expand_mode == "never"
-                                        {
-                                            geom.set_expanded(
-                                                next.expand_mode == "always",
-                                                page_content_height(&expanded) * scale,
-                                            );
-                                        }
-                                    }
-                                    isl_cfg = next;
-                                    sync_settings_rows(&config, &mut expanded.settings);
-                                    dirty = true;
-                                }
-                            } else if zones.hit_settings(logical) {
-                                expanded.settings.open = true;
-                                sync_settings_rows(&config, &mut expanded.settings);
-                                dirty = true;
+                                        ""
+                                    });
                             } else if zones.hit_search(logical) {
                                 if let Some(query) = prompt_text(
                                     window.hwnd(),
@@ -1241,39 +1435,203 @@ fn main() {
                                     if let Some(store) = &knowledge_store {
                                         sync_knowledge_views(store, &mut expanded);
                                     }
+                                } else if tab == PageKey::Controls {
+                                    let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
+                                }
+                                dirty = true;
+                            } else if let Some(action) = zones.hit_weather(logical) {
+                                match action {
+                                    WeatherAction::City(index) => {
+                                        weather_selected = index;
+                                        weather_ui::sync_views(
+                                            &weather_cities,
+                                            &weather_data,
+                                            weather_selected,
+                                            &mut expanded,
+                                            &mut compact,
+                                        );
+                                    }
+                                    WeatherAction::Add if !weather_add_busy => {
+                                        if let Some(query) = prompt_text(
+                                            window.hwnd(),
+                                            "添加城市 · 城市名 / 纬度,经度",
+                                            "",
+                                            false,
+                                        ) {
+                                            let query = query.trim().to_owned();
+                                            if !query.is_empty() {
+                                                weather_add_busy = true;
+                                                weather_status_until = None;
+                                                expanded.m4.weather_status =
+                                                    format!("正在查找 {query}…");
+                                                let tx = tx.clone();
+                                                rt.spawn(async move {
+                                                    let result =
+                                                        weather_ui::resolve_city(&query).await;
+                                                    let _ =
+                                                        tx.send(AsyncMsg::WeatherCityAdded(result));
+                                                });
+                                            }
+                                        }
+                                    }
+                                    WeatherAction::More => {
+                                        if let Some(city) =
+                                            weather_ui::choose_city(&window, &config)
+                                            && let Some(index) =
+                                                weather_cities.iter().position(|entry| {
+                                                    weather_ui::same_city(entry, &city)
+                                                })
+                                        {
+                                            weather_selected = index;
+                                            weather_ui::sync_views(
+                                                &weather_cities,
+                                                &weather_data,
+                                                weather_selected,
+                                                &mut expanded,
+                                                &mut compact,
+                                            );
+                                        }
+                                    }
+                                    WeatherAction::Refresh => {
+                                        weather_refresh = true;
+                                        if !weather_add_busy {
+                                            expanded.m4.weather_status = "正在刷新…".into();
+                                            weather_status_until =
+                                                Some(now + Duration::from_secs(2));
+                                        }
+                                    }
+                                    WeatherAction::Add => {}
+                                }
+                                dirty = true;
+                            } else if let Some(action) = zones.hit_message_action(logical) {
+                                if action == 1 {
+                                    for (_, _, count) in &mut expanded.m4.msg_counts {
+                                        *count = 0;
+                                    }
+                                    compact.badges.clear();
+                                    expanded.msg_badge_count = 0;
+                                } else {
+                                    settings_request = Some("notify");
                                 }
                                 dirty = true;
                             } else if let Some(kind) = zones.hit_message(logical) {
-                                if let Some(path) = notification_target(&config, kind)
-                                    && launch_app(path)
-                                {
-                                    if let Some((_, _, count)) = expanded
-                                        .m4
-                                        .msg_counts
-                                        .iter_mut()
-                                        .find(|(key, _, _)| key == kind)
-                                    {
-                                        *count = 0;
+                                if open_notification_app(&config, kind) {
+                                    clear_unread_kind(&mut expanded, &mut compact, kind);
+                                    if geom.expanded && !expanded.home.pinned {
+                                        geom.set_expanded(
+                                            false,
+                                            page_content_height(&expanded) * scale,
+                                        );
                                     }
-                                    compact.badges.retain(|key| key != kind);
-                                    expanded.msg_badge_count = expanded
-                                        .m4
-                                        .msg_counts
-                                        .iter()
-                                        .map(|(_, _, count)| count)
-                                        .sum();
                                     dirty = true;
                                 }
-                            } else if let Some(ratio) = zones.hit_media_timeline(logical) {
-                                let _ = media_tx.send(MediaCommand::Seek(ratio));
-                            } else if zones.hit_media_prev(logical) {
-                                let _ = media_tx.send(MediaCommand::Previous);
-                            } else if zones.hit_media_play(logical) {
-                                let _ = media_tx.send(MediaCommand::PlayPause);
-                            } else if zones.hit_media_next(logical) {
-                                let _ = media_tx.send(MediaCommand::Next);
-                            } else if let Some(path) = zones.hit_launcher(logical) {
-                                let _ = launch_app(path);
+                            } else if let Some(target) = zones
+                                .home
+                                .and_then(|home| home.hit(logical, &expanded.home))
+                            {
+                                match target {
+                                    HomeTarget::Seek => {
+                                        if let Some(ratio) = zones.hit_media_timeline(logical) {
+                                            media_timeline.optimistic_seek(ratio, now);
+                                            expanded.home.position =
+                                                media_timeline.current_position(now);
+                                            let _ = media_tx.send(MediaCommand::Seek {
+                                                app: media_app_id.clone(),
+                                                title: compact.media_title.clone(),
+                                                ratio,
+                                            });
+                                            dirty = true;
+                                        }
+                                    }
+                                    HomeTarget::Previous => {
+                                        let _ = media_tx.send(MediaCommand::Previous {
+                                            app: media_app_id.clone(),
+                                            title: compact.media_title.clone(),
+                                        });
+                                    }
+                                    HomeTarget::Play => {
+                                        let _ = media_tx.send(MediaCommand::PlayPause {
+                                            app: media_app_id.clone(),
+                                            title: compact.media_title.clone(),
+                                        });
+                                    }
+                                    HomeTarget::Next => {
+                                        let _ = media_tx.send(MediaCommand::Next {
+                                            app: media_app_id.clone(),
+                                            title: compact.media_title.clone(),
+                                        });
+                                    }
+                                    HomeTarget::Pet => {
+                                        pet.tap(now);
+                                        dirty = true;
+                                    }
+                                    HomeTarget::Pin => {
+                                        let new_pinned = !expanded.home.pinned;
+                                        let new_mode = if new_pinned { "always" } else { "hover" };
+                                        isl_cfg.expand_mode = new_mode.to_owned();
+                                        expanded.home.pinned = new_pinned;
+                                        config.set(
+                                            "island.expand_mode",
+                                            serde_json::Value::String(new_mode.to_owned()),
+                                        );
+                                        config.set(
+                                            "island.pinned",
+                                            serde_json::Value::Bool(new_pinned),
+                                        );
+                                        let _ = config.save(&config_path);
+                                        hover_enter_at = None;
+                                        hover_leave_at = None;
+                                        dirty = true;
+                                    }
+                                    HomeTarget::Passthrough => {
+                                        passthrough = !passthrough;
+                                        window.set_passthrough(passthrough);
+                                        expanded.home.passthrough = passthrough;
+                                        config.set(
+                                            "island.passthrough",
+                                            serde_json::Value::Bool(passthrough),
+                                        );
+                                        let _ = config.save(&config_path);
+                                        if passthrough && geom.expanded && !expanded.home.pinned {
+                                            geom.set_expanded(
+                                                false,
+                                                page_content_height(&expanded) * scale,
+                                            );
+                                        }
+                                        dirty = true;
+                                    }
+                                    HomeTarget::Mute => {
+                                        let next_muted = !expanded.home.muted;
+                                        if audio.set_muted(next_muted) {
+                                            expanded.home.muted = next_muted;
+                                            compact.muted = next_muted;
+                                            last_vol_key = Some((expanded.volume_pct, next_muted));
+                                            dirty = true;
+                                        }
+                                    }
+                                    HomeTarget::Settings => {
+                                        settings_request = Some("");
+                                    }
+                                    HomeTarget::AddLauncher => {
+                                        if let Some(path) =
+                                            pick_open_file(window.hwnd(), "添加应用或文件")
+                                            && home_state::add_launcher_item(&mut config, &path)
+                                        {
+                                            let _ = config.save(&config_path);
+                                            expanded.home.launcher =
+                                                home_state::extract_home_launchers(&config);
+                                            renderer.set_launcher_icons(
+                                                &home_state::launcher_icon_keys(
+                                                    &expanded.home.launcher,
+                                                ),
+                                            );
+                                            dirty = true;
+                                        }
+                                    }
+                                    HomeTarget::Launcher(index) => {
+                                        let _ = home_state::launch_home_item(&config, index);
+                                    }
+                                }
                             } else if let Some(sub) = zones.hit_stock_subtab(logical) {
                                 expanded.m4.stock_subtab = sub;
                                 dirty = true;
@@ -1400,15 +1758,142 @@ fn main() {
                                 && let Some(report) = &research_report
                             {
                                 view_text(window.hwnd(), "TradingAgents 研究报告", report);
-                            } else if let Some(ratio) = zones.hit_volume_ratio(logical) {
-                                if audio.set_volume(ratio) {
-                                    expanded.volume_pct = (ratio * 100.0).round() as u32;
-                                    dirty = true;
-                                }
-                            } else if let Some(mode) = zones.hit_clash_mode(logical) {
-                                if !clash_busy && let Some(endpoint) = &clash_endpoint {
-                                    request_clash(&rt, endpoint.clone(), Some(mode), &tx);
-                                    clash_busy = true;
+                            } else if let Some(action) = zones.hit_control(logical, &expanded.m4) {
+                                match action {
+                                    ControlAction::VolumeMute => {
+                                        let next_muted = !expanded.m4.volume_muted;
+                                        if audio.set_muted(next_muted) {
+                                            expanded.m4.volume_muted = next_muted;
+                                            expanded.home.muted = next_muted;
+                                            compact.muted = next_muted;
+                                            last_vol_key = Some((expanded.volume_pct, next_muted));
+                                            dirty = true;
+                                        }
+                                    }
+                                    ControlAction::Volume(ratio) => {
+                                        if audio.set_volume(ratio) {
+                                            expanded.volume_pct = (ratio * 100.0).round() as u32;
+                                            if ratio > 0.001 && expanded.m4.volume_muted {
+                                                let _ = audio.set_muted(false);
+                                                expanded.m4.volume_muted = false;
+                                                expanded.home.muted = false;
+                                                compact.muted = false;
+                                            }
+                                            last_vol_key = Some((
+                                                expanded.volume_pct,
+                                                expanded.m4.volume_muted,
+                                            ));
+                                            dirty = true;
+                                        }
+                                    }
+                                    ControlAction::Brightness(ratio) => {
+                                        let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u32;
+                                        expanded.m4.brightness_pct = Some(pct);
+                                        let _ = ctrl_tx.send(ControlCommand::SetBrightness(pct));
+                                        dirty = true;
+                                    }
+                                    ControlAction::ClashOpen => {
+                                        if let Some(app) = config.get_str("clash.app") {
+                                            let _ = launch_app(app);
+                                        }
+                                    }
+                                    ControlAction::ClashMode(mode) => {
+                                        expanded.m4.clash_mode = mode.to_owned();
+                                        let _ = ctrl_tx.send(ControlCommand::SetMode(mode));
+                                        dirty = true;
+                                    }
+                                    ControlAction::ClashNodeMenu => {
+                                        if !clash_snapshot.nodes.is_empty() {
+                                            let mut items: Vec<TrayMenuItem> = clash_snapshot
+                                                .nodes
+                                                .iter()
+                                                .take(40)
+                                                .enumerate()
+                                                .map(|(i, n)| {
+                                                    let mark = if *n == clash_snapshot.node {
+                                                        "✓ "
+                                                    } else {
+                                                        "   "
+                                                    };
+                                                    let short = short_clash_node(n);
+                                                    let label = if n.contains('@') {
+                                                        let prefix =
+                                                            n.split('@').next().unwrap_or("");
+                                                        format!("{mark}{short}  ({prefix})")
+                                                    } else {
+                                                        format!("{mark}{short}")
+                                                    };
+                                                    TrayMenuItem::Command {
+                                                        id: (i + 1) as u16,
+                                                        label,
+                                                    }
+                                                })
+                                                .collect();
+                                            let delay_id = (items.len() + 1) as u16;
+                                            items.push(TrayMenuItem::Separator);
+                                            items.push(TrayMenuItem::Command {
+                                                id: delay_id,
+                                                label: "   测试当前节点延迟".into(),
+                                            });
+                                            if let Some(choice) = window.choose_menu(&items) {
+                                                if choice == delay_id {
+                                                    let _ = ctrl_tx.send(
+                                                        ControlCommand::TestDelay(
+                                                            clash_snapshot.node.clone(),
+                                                        ),
+                                                    );
+                                                } else if let Some(node) = clash_snapshot
+                                                    .nodes
+                                                    .get((choice - 1) as usize)
+                                                {
+                                                    let _ = ctrl_tx.send(
+                                                        ControlCommand::SelectNode(
+                                                            clash_snapshot.group.clone(),
+                                                            node.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    ControlAction::ToggleWifi => {
+                                        if expanded.m4.wifi_available {
+                                            let next = !expanded.m4.wifi_on;
+                                            expanded.m4.wifi_on = next;
+                                            let _ = ctrl_tx.send(ControlCommand::SetWifi(next));
+                                            dirty = true;
+                                        } else {
+                                            let _ = launch_app("ms-settings:network-wifi");
+                                        }
+                                    }
+                                    ControlAction::ToggleBluetooth => {
+                                        if expanded.m4.bt_available {
+                                            let next = !expanded.m4.bt_on;
+                                            expanded.m4.bt_on = next;
+                                            let _ =
+                                                ctrl_tx.send(ControlCommand::SetBluetooth(next));
+                                            dirty = true;
+                                        } else {
+                                            let _ = launch_app("ms-settings:bluetooth");
+                                        }
+                                    }
+                                    ControlAction::ToggleSysProxy => {
+                                        let next = !expanded.m4.clash_sysproxy;
+                                        let port = config
+                                            .get_u64("clash.proxy_port")
+                                            .unwrap_or(7897)
+                                            as u16;
+                                        expanded.m4.clash_sysproxy = next;
+                                        let _ = ctrl_tx
+                                            .send(ControlCommand::SetSysProxy(next, port));
+                                        dirty = true;
+                                    }
+                                    ControlAction::ToggleTun => {
+                                        let next = !expanded.m4.clash_tun;
+                                        expanded.m4.clash_tun = next;
+                                        let _ = ctrl_tx.send(ControlCommand::SetTun(next));
+                                        dirty = true;
+                                    }
                                 }
                             } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
                                 expanded.knowledge_filter = filter.to_owned();
@@ -1439,15 +1924,63 @@ fn main() {
                                     text
                                 };
                                 view_text(window.hwnd(), &task.name, &text);
-                            } else if let Some(clip_id) = zones.hit_clipboard_card(logical) {
-                                if let Some(item) = clip_store.as_ref().and_then(|store| {
-                                    store.items().iter().find(|item| item.id == clip_id)
-                                }) && item.copy_to_clipboard(&clip_path)
-                                {
-                                    last_clip_sequence = clipboard_sequence();
-                                    geom.set_expanded(false, page_content_height(&expanded) * scale);
-                                    send_ctrl_v();
-                                    dirty = true;
+                            } else if let Some(target) = zones.hit_clipboard_target(logical) {
+                                if let Some(store) = &mut clip_store {
+                                    match target {
+                                        ClipboardTarget::Clear => {
+                                            if store.clear_unpinned() {
+                                                if let Err(error) = store.save(&clip_path) {
+                                                    warn!(%error, "could not save clipboard history");
+                                                }
+                                                expanded.clipboard_scroll = 0.0;
+                                                sync_clipboard_views(
+                                                    store,
+                                                    &clip_path,
+                                                    &mut expanded,
+                                                    &mut renderer,
+                                                );
+                                                dirty = true;
+                                            }
+                                        }
+                                        ClipboardTarget::Pin(clip_id) => {
+                                            store.toggle_pin(&clip_id);
+                                            if let Err(error) = store.save(&clip_path) {
+                                                warn!(%error, "could not save clipboard history");
+                                            }
+                                            sync_clipboard_views(
+                                                store,
+                                                &clip_path,
+                                                &mut expanded,
+                                                &mut renderer,
+                                            );
+                                            dirty = true;
+                                        }
+                                        ClipboardTarget::Delete(clip_id) => {
+                                            store.remove(&clip_id);
+                                            if let Err(error) = store.save(&clip_path) {
+                                                warn!(%error, "could not save clipboard history");
+                                            }
+                                            sync_clipboard_views(
+                                                store,
+                                                &clip_path,
+                                                &mut expanded,
+                                                &mut renderer,
+                                            );
+                                            dirty = true;
+                                        }
+                                        ClipboardTarget::Copy(clip_id) => {
+                                            if let Some(item) =
+                                                store.items().iter().find(|item| item.id == clip_id)
+                                                && item.copy_to_clipboard(&clip_path)
+                                            {
+                                                last_clip_sequence = clipboard_sequence();
+                                                expanded.clipboard_copied_id = Some(clip_id);
+                                                clipboard_copied_until =
+                                                    Some(now + Duration::from_millis(900));
+                                                dirty = true;
+                                            }
+                                        }
+                                    }
                                 }
                             } else if zones.hit_translate_copy(logical) {
                                 if write_clipboard_text(&expanded.translate.result_text) {
@@ -1471,21 +2004,34 @@ fn main() {
                                     dirty = true;
                                 }
                             }
-                        } else if compact.mode == CompactViewMode::Media
-                            && !compact.media_title.is_empty()
-                        {
-                            let _ = media_tx.send(MediaCommand::PlayPause);
                         } else if isl_cfg.expand_mode != "never" {
                             geom.set_expanded(true, page_content_height(&expanded) * scale);
                             dirty = true;
                         }
                     }
-                    press_origin = None;
-                    dragging = false;
+                }
+                WinEvent::CancelPointer => {
+                    pointer_press = None;
+                    hover_enter_at = None;
+                    if expanded.home.pressed.take().is_some() {
+                        dirty = true;
+                    }
+                    if geom.mode == IslandMode::Dragging {
+                        placement.finish_drag(&mut geom, &mut config, &config_path);
+                        dirty = true;
+                    }
                 }
                 WinEvent::MouseLeave => {
+                    dirty |= expanded.m4.weather_hover.take().is_some();
+                    dirty |= expanded.clipboard_hover.take().is_some();
+                    dirty |= expanded.home.hover.take().is_some();
+                    dirty |= expanded.home.pressed.take().is_some();
+                    cover_hover.to(0.0, None, None);
                     hover_enter_at = None;
-                    if geom.expanded && !dragging && isl_cfg.expand_mode == "hover" {
+                    if geom.expanded
+                        && geom.mode != IslandMode::Dragging
+                        && isl_cfg.expand_mode == "hover"
+                    {
                         hover_leave_at = Some(now);
                     }
                 }
@@ -1494,15 +2040,410 @@ fn main() {
                     renderer.resize(pw, ph, new_dpi);
                     dirty = true;
                 }
+                WinEvent::ShellFlash { hwnd } => {
+                    if !is_shell_flash_candidate(hwnd) {
+                        continue;
+                    }
+                    let exe = exe_name_of_hwnd(hwnd);
+                    if let Some(app) = flash_processes.get(&exe) {
+                        let deduped = last_flash_by_kind
+                            .get(&app.kind)
+                            .is_some_and(|prev| now.duration_since(*prev) < Duration::from_secs(8));
+                        if !deduped {
+                            last_flash_by_kind.insert(app.kind.clone(), now);
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs_f64();
+                            let _ = tx.send(AsyncMsg::Notifications(vec![NotificationItem {
+                                id: 0,
+                                kind: app.kind.clone(),
+                                name: app.name.clone(),
+                                sender: String::new(),
+                                body: String::new(),
+                                app_id: exe,
+                                timestamp: ts,
+                            }]));
+                        }
+                    }
+                }
                 WinEvent::Wake => {
-                    passthrough = false;
-                    window.set_passthrough(false);
+                    if passthrough {
+                        passthrough = false;
+                        window.set_passthrough(false);
+                        expanded.home.passthrough = false;
+                        config.set("island.passthrough", serde_json::Value::Bool(false));
+                        let _ = config.save(&config_path);
+                    }
                     hover_enter_at = None;
                     hover_leave_at = None;
                     geom.set_expanded(true, page_content_height(&expanded) * scale);
                     dirty = true;
                 }
                 _ => {}
+            }
+        }
+
+        if let Some(request) = settings_request.take() {
+            let selected = wisland_render::SETTINGS_CATEGORIES
+                .iter()
+                .position(|entry| entry.0 == request);
+            if let Some(panel) = settings_panel.as_mut() {
+                panel.raise(selected, &config);
+            } else {
+                match SettingsPanel::open(
+                    &renderer,
+                    &config,
+                    placement.work,
+                    placement.dpi,
+                    selected.unwrap_or(last_settings_category),
+                ) {
+                    Ok(panel) => settings_panel = Some(panel),
+                    Err(error) => {
+                        warn!(%error,"could not open preferences");
+                        let _ = tx.send(AsyncMsg::Captured("设置窗口打开失败".into(), false));
+                    }
+                }
+            }
+        }
+        let panel_action = settings_panel
+            .as_mut()
+            .and_then(|panel| panel.poll(&config, &config_path));
+        if let Some(action) = panel_action {
+            let panel = settings_panel.as_mut().expect("open preferences");
+            match action {
+                PanelAction::Close => {
+                    last_settings_category = panel.category();
+                    health_generation += 1;
+                    settings_panel = None;
+                }
+                PanelAction::Save => {
+                    match settings_input::apply(
+                        &panel.draft,
+                        &config,
+                        &config_path,
+                        &window,
+                        &mut hotkeys,
+                        knowledge_store.as_ref(),
+                    ) {
+                        Ok(next) => {
+                            if next != config {
+                                apply_previous = Some(std::mem::replace(&mut config, next));
+                            }
+                            panel.saved(&config);
+                        }
+                        Err(error) => panel.status(error),
+                    }
+                }
+                PanelAction::CheckConnection => {
+                    health_generation += 1;
+                    panel.status("正在检查连接…".into());
+                    let cfg = panel.draft.config.clone();
+                    let tx = tx.clone();
+                    let generation = health_generation;
+                    rt.spawn(async move {
+                        let status = check_knowledge_health(&cfg).await;
+                        let _ = tx.send(AsyncMsg::KnowledgeHealth(generation, status));
+                    });
+                }
+            }
+        }
+
+        if let Some(previous) = apply_previous.take() {
+            let next = config.island();
+            let changed = |key: &str| config.get(key) != previous.get(key);
+            if changed("island") {
+                let previous_island = previous.island();
+                if next.edge != previous_island.edge
+                    || next.pos != previous_island.pos
+                    || next.screen != previous_island.screen
+                    || changed("island.screen_name")
+                {
+                    let (work, target_dpi) = IslandWindow::monitor_work_rect(
+                        next.screen as usize,
+                        config.get_str("island.screen_name").unwrap_or_default(),
+                    );
+                    placement = Placement::new(work, target_dpi);
+                    let (width, height) = compact.size_hint_for_edge(next.edge);
+                    let was_expanded = geom.expanded;
+                    geom = IslandGeometry::new(
+                        work,
+                        next.edge,
+                        next.pos as f32,
+                        width * scale,
+                        height * scale,
+                    );
+                    geom.set_layout_scale(scale);
+                    geom.set_expanded(was_expanded, page_content_height(&expanded) * scale);
+                    pointer_press = None;
+                }
+                theme.set_mode(next.theme);
+                geom.motion_mode = next.motion;
+                window.set_keep_on_top(next.keep_on_top);
+                let _ = window.set_exclude_from_capture(next.exclude_from_capture);
+                if next.exclude_from_capture != isl_cfg.exclude_from_capture {
+                    backdrop_needs_refresh = true;
+                }
+                passthrough = next.passthrough;
+                window.set_passthrough(passthrough);
+                expanded.home.passthrough = passthrough;
+                expanded.home.pinned = next.expand_mode == "always";
+                last_service_poll = now;
+                if changed("island.avoid_other_islands")
+                    && config.get_bool("island.avoid_other_islands") == Some(false)
+                {
+                    placement.adjust_for_blockers(&window, &mut geom, next.pos as f32, false);
+                }
+                if next.font_family != isl_cfg.font_family {
+                    if let Some(settings) = settings_panel.as_mut() {
+                        settings.refresh_font(&next.font_family);
+                    }
+                    if let Err(error) = renderer.set_font_family(&next.font_family) {
+                        if let Some(settings) = settings_panel.as_mut() {
+                            settings.status(format!("字体应用失败：{error}"));
+                        }
+                    }
+                }
+                if next.expand_mode != isl_cfg.expand_mode {
+                    hover_enter_at = None;
+                    hover_leave_at = None;
+                    if next.expand_mode == "always" || next.expand_mode == "never" {
+                        geom.set_expanded(
+                            next.expand_mode == "always",
+                            page_content_height(&expanded) * scale,
+                        );
+                    }
+                }
+                if changed("island.compact_view") {
+                    base_view = compact_view(&next.compact_view);
+                    suppress_media_auto_show = true;
+                    last_cycle = now;
+                }
+                if changed("island.auto_cycle_s") {
+                    last_cycle = now;
+                }
+                hover_expand_ms = config.get_u64("island.hover_expand_ms").unwrap_or(120);
+                collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
+                auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
+                hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
+                hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+                if !hide_fullscreen {
+                    window.show();
+                }
+                compact_on_maximize = config
+                    .get_bool("island.compact_on_maximize")
+                    .unwrap_or(true);
+                blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
+                sync_tabs(&config, &mut expanded);
+                isl_cfg = next;
+            }
+            if changed("media") {
+                media_auto_show = config.get_bool("media.auto_show").unwrap_or(true);
+                if changed("media.priority") {
+                    let _ = media_tx.send(MediaCommand::Priority(extract_string_list(
+                        &config,
+                        "media.priority",
+                    )));
+                }
+                if changed("media.lyrics")
+                    || changed("media.lyrics_sources")
+                    || changed("media.lyrics_custom_url")
+                {
+                    if let Some(job) = lyrics_job.take() {
+                        job.abort();
+                    }
+                    lyrics_service = configured_lyrics(&config);
+                    lyrics_track = None;
+                    compact.media_title.clear();
+                    compact.lyric_line = None;
+                }
+            }
+            if changed("weather") {
+                weather_reset_cache = changed("weather.units") || changed("weather.api_key");
+                weather_refresh = true;
+            }
+            if changed("stocks") || changed("island.hidden_tabs") {
+                stocks_worker.abort();
+                expanded.m4.stocks.clear();
+                stocks_worker = spawn_stocks(
+                    &rt,
+                    &config,
+                    expanded.visible_tabs.contains(&PageKey::Stocks),
+                    &tx,
+                );
+            }
+            if changed("notify") || changed("dsh") {
+                sync_message_modules(
+                    &config,
+                    &mut expanded,
+                    &mut compact,
+                    &mut message_kinds,
+                    &mut body_preview,
+                );
+                if changed("notify.toast_apps")
+                    || changed("notify.flash_processes")
+                    || changed("dsh")
+                {
+                    flash_processes = extract_flash_processes(&config);
+                    notify_worker.abort();
+                    notify_worker = spawn_notifications(&rt, &config, &tx);
+                }
+            }
+            if changed("notify.popup")
+                || changed("island.exclude_from_capture")
+                || changed("island.screen_name")
+            {
+                desktop_popups = notifications::DesktopPopups::configured(
+                    &config,
+                    placement.work,
+                    placement.dpi,
+                );
+            }
+            if changed("translate") {
+                if let Ok((settings, label)) = translation::resolve(&config) {
+                    expanded.translate.platform_label = label;
+                    expanded.translate.target_lang = settings.target_lang;
+                }
+            }
+            if changed("launcher") {
+                expanded.home.launcher = home_state::extract_home_launchers(&config);
+                let max_scroll = HomeLayout::new(RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: EXP_W - PAD * 2.0,
+                    h: 240.0,
+                })
+                .max_scroll(expanded.home.launcher.len());
+                expanded.home.launcher_scroll = expanded.home.launcher_scroll.clamp(0.0, max_scroll);
+                renderer.set_launcher_icons(&home_state::launcher_icon_keys(
+                    &expanded.home.launcher,
+                ));
+            }
+            if changed("clipboard.max") {
+                clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
+            }
+            if changed("clash") {
+                let next_dir = config
+                    .get_str("clash.config_dir")
+                    .map(|dir| PathBuf::from(expand_env_vars(dir)))
+                    .unwrap_or_default();
+                let _ = ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
+            }
+            if changed("knowledge") {
+                knowledge_sync.abort();
+                let tx = tx.clone();
+                knowledge_sync = rt.spawn(sync_queue(
+                    PathBuf::from("data/knowledge"),
+                    config.clone(),
+                    move || {
+                        let _ = tx.send(AsyncMsg::KnowledgeChanged);
+                    },
+                ));
+                if let Some(store) = &knowledge_store {
+                    sync_knowledge_views(store, &mut expanded);
+                }
+            }
+            dirty = true;
+        }
+        if weather_refresh {
+            weather_refresh = false;
+            weather_worker.abort();
+            weather_generation += 1;
+            let desired = weather_pending_selection
+                .take()
+                .or_else(|| weather_cities.get(weather_selected).cloned());
+            let next_cities = weather_ui::cities(&config);
+            let next_data = next_cities
+                .iter()
+                .map(|city| {
+                    if weather_reset_cache {
+                        return None;
+                    }
+                    weather_cities
+                        .iter()
+                        .position(|previous| weather_ui::same_city(previous, city))
+                        .and_then(|index| weather_data[index].clone())
+                })
+                .collect();
+            weather_reset_cache = false;
+            weather_selected = desired
+                .as_ref()
+                .and_then(|city| {
+                    next_cities
+                        .iter()
+                        .position(|entry| weather_ui::same_city(entry, city))
+                })
+                .unwrap_or(0);
+            weather_cities = next_cities;
+            weather_data = next_data;
+            weather_ui::sync_views(
+                &weather_cities,
+                &weather_data,
+                weather_selected,
+                &mut expanded,
+                &mut compact,
+            );
+            weather_worker = rt.spawn(weather_ui::run_weather_worker(
+                config.clone(),
+                weather_cities.clone(),
+                weather_generation,
+                tx.clone(),
+            ));
+            dirty = true;
+        }
+        if weather_status_until.is_some_and(|deadline| now >= deadline) {
+            weather_status_until = None;
+            expanded.m4.weather_status = if expanded.m4.weather.temp_text.is_empty() {
+                String::new()
+            } else {
+                expanded.m4.weather.error.clone()
+            };
+            dirty = true;
+        }
+
+        if expanded.active_tab != previous_tab {
+            expanded.nav_from = previous_tab;
+            previous_tab = expanded.active_tab;
+            nav_spring.snap(if geom.motion_mode == MotionMode::Quiet {
+                1.0
+            } else {
+                0.0
+            });
+            nav_spring.to(1.0, None, None);
+            dirty = true;
+        }
+        if nav_spring.is_at_rest() {
+            nav_spring.snap(nav_spring.target);
+        } else {
+            nav_spring.step(dt);
+        }
+        if expanded.nav_progress != nav_spring.x && nav_spring.x.is_finite() {
+            expanded.nav_progress = nav_spring.x.clamp(0.0, 1.0);
+            dirty = true;
+        }
+
+        // A non-activating island can miss button-up after the pointer leaves its window.
+        if let Some(press) = &pointer_press {
+            if !press.is_held(
+                IslandWindow::left_button_down(),
+                IslandWindow::foreground_window(),
+            ) {
+                if geom.mode == IslandMode::Dragging {
+                    placement.finish_drag(&mut geom, &mut config, &config_path);
+                    dirty = true;
+                }
+                pointer_press = None;
+                hover_enter_at = None;
+            } else if let Some(screen) = IslandWindow::cursor_position() {
+                if geom.mode != IslandMode::Dragging && press.moved(screen) {
+                    geom.begin_drag();
+                    hover_enter_at = None;
+                    hover_leave_at = None;
+                    dirty = true;
+                }
+                if geom.mode == IslandMode::Dragging {
+                    dirty |= placement.drag_to(&mut geom, screen, press.offset);
+                }
             }
         }
 
@@ -1516,7 +2457,7 @@ fn main() {
         }
         if let Some(t) = hover_leave_at {
             if geom.expanded
-                && !dragging
+                && geom.mode != IslandMode::Dragging
                 && now.duration_since(t) >= Duration::from_millis(collapse_delay_ms)
             {
                 hover_leave_at = None;
@@ -1536,7 +2477,16 @@ fn main() {
                 dirty = true;
             }
 
-            if hide_fullscreen || compact_on_maximize {
+            let hug = config.get_bool("island.hug_fullscreen").unwrap_or(true);
+            if expanded.msg_badge_count > 0 {
+                let fg_exe = foreground_exe_name();
+                if let Some(app) = flash_processes.get(&fg_exe)
+                    && clear_unread_kind(&mut expanded, &mut compact, &app.kind)
+                {
+                    dirty = true;
+                }
+            }
+            if hide_fullscreen || compact_on_maximize || hug {
                 let fg = query_foreground_state(window.hwnd());
                 if hide_fullscreen {
                     if fg.is_fullscreen {
@@ -1552,10 +2502,33 @@ fn main() {
                     dirty = true;
                 }
                 minimized_for_maximize = maximized;
+                if geom.mode == IslandMode::Anchored
+                    && let Some(bounds) =
+                        window.display_bounds(hug && !hide_fullscreen && fg.is_fullscreen)
+                {
+                    dirty |= placement.update_work_area(bounds, &mut geom);
+                }
+            }
+            if geom.mode == IslandMode::Anchored
+                && config
+                    .get_bool("island.avoid_other_islands")
+                    .unwrap_or(true)
+            {
+                dirty |= placement.adjust_for_blockers(
+                    &window,
+                    &mut geom,
+                    config.get_f64("island.pos").unwrap_or(0.5) as f32,
+                    true,
+                );
             }
 
             if let Some(vol) = audio.volume_status() {
                 expanded.volume_pct = (vol.volume * 100.0).round() as u32;
+                if expanded.home.muted != vol.muted || expanded.m4.volume_muted != vol.muted {
+                    expanded.home.muted = vol.muted;
+                    expanded.m4.volume_muted = vol.muted;
+                    dirty = true;
+                }
                 let key = (expanded.volume_pct, vol.muted);
                 if last_vol_key.is_some_and(|prev| prev != key) {
                     compact.volume = vol.volume;
@@ -1584,7 +2557,7 @@ fn main() {
                         if let Err(error) = store.save(&clip_path) {
                             warn!(%error, "could not save clipboard history");
                         }
-                        sync_clipboard_views(store, &mut expanded);
+                        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
                         dirty = true;
                     }
                 }
@@ -1607,18 +2580,56 @@ fn main() {
             }
         }
 
+        if clipboard_copied_until.is_some_and(|until| now >= until) {
+            clipboard_copied_until = None;
+            if expanded.clipboard_copied_id.take().is_some() {
+                dirty = true;
+            }
+        }
+        if let Some(until) = breath_until {
+            if now >= until {
+                breath_until = None;
+                geom.breath_alpha.to(0.0, Some(38.0), Some(1.0));
+            }
+        } else if geom.breath_alpha.target > 0.0 {
+            geom.breath_alpha.to(0.0, Some(38.0), Some(1.0));
+        }
         let resolved_mode = if volume_until.is_some_and(|t| now < t) {
             CompactViewMode::Volume
         } else if activity_until.is_some_and(|t| now < t) {
             CompactViewMode::Activity
-        } else if media_auto_show && compact.media_playing && !compact.media_title.is_empty() {
+        } else if media_auto_show
+            && !suppress_media_auto_show
+            && compact.media_playing
+            && !compact.media_title.is_empty()
+        {
             CompactViewMode::Media
         } else {
-            if geom.breath_alpha.target > 0.0 {
-                geom.breath_alpha.to(0.0, Some(60.0), Some(1.0));
-            }
             base_view
         };
+        if let Some(start) = compact_switch_at {
+            let elapsed = now.duration_since(start).as_secs_f32();
+            compact.switch_progress = wisland_core::spring::smooth(elapsed / 0.26);
+            if elapsed >= 0.26 || geom.expanded {
+                compact.switch_from = None;
+                compact_switch_at = None;
+            }
+            dirty = true;
+        }
+        let live_pos = media_timeline.current_position(now);
+        if let Some(pos) = live_pos {
+            media_position = pos;
+        }
+        if expanded.home.position != live_pos {
+            expanded.home.position = live_pos;
+            dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
+        }
+        if !cover_hover.is_at_rest() {
+            cover_hover.step(dt);
+            expanded.home.cover_hover = cover_hover.x.clamp(0.0, 1.0);
+            dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
+        }
+
         let line = lyrics_track
             .as_ref()
             .and_then(|track| track.line_at(media_position))
@@ -1636,69 +2647,130 @@ fn main() {
         }
         if geom.expanded {
             let want_h = page_content_height(&expanded) * scale;
-            let want_total = want_h + (wisland_core::state::NAV_H + wisland_core::state::PAD * 2.0 + 6.0) * scale;
+            let want_total =
+                want_h + wisland_core::state::NAV_H + wisland_core::state::PAD * 2.0 + 6.0;
             if (geom.h.target - want_total).abs() > 1.0 {
                 geom.set_expanded(true, want_h);
             }
         }
         dirty |= lyric_changed || mode_changed;
 
-        if compact.mode == CompactViewMode::Media && compact.media_playing {
+        let peak_now = if compact.media_playing {
             let p = audio.peak();
             compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
+            compact.audio_peak
+        } else {
+            compact.audio_peak *= 0.85;
+            0.0
+        };
+        if compact.mode == CompactViewMode::Media && compact.media_playing {
             dirty = true;
         }
-        if compact.mode == CompactViewMode::Pet && !geom.expanded {
-            dirty = true;
-        }
-
-        if isl_cfg.exclude_from_capture && now.duration_since(last_capture) >= blur_interval {
-            last_capture = now;
-            let (pw, ph) = window.physical_size();
-            let (px, py) = window.screen_origin();
-            if let Some(bd) = capture_screen_region(px, py, pw as i32, ph as i32, 8) {
-                if bd.signature != last_sig {
-                    last_sig = bd.signature;
-                    renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
-                    let elapsed_s = t_start.elapsed().as_secs_f64();
-                    if theme.feed_luminance(bd.luminance, elapsed_s) {
-                        info!(dark = theme.palette().dark, "auto theme flipped");
-                    }
-                    dirty = true;
-                }
-            }
-        }
-
-        if let Some(popups) = &mut desktop_popups {
-            popups.update(theme.palette(), now, |kind| {
-                if let Some(path) = notification_target(&config, kind) {
-                    let _ = launch_app(path);
-                }
+        let pet_active = (geom.expanded && expanded.active_tab == PageKey::Home)
+            || (!geom.expanded && compact.mode == CompactViewMode::Pet);
+        if pet_active {
+            let local_geom = placement.to_client(&geom);
+            let bb = body_bounds(&local_geom);
+            let (origin_x, origin_y) = window.screen_origin();
+            let cursor_local = IslandWindow::cursor_position().map(|pt| {
+                PointF::new(
+                    (pt.x - origin_x as f32) / placement.dpi,
+                    (pt.y - origin_y as f32) / placement.dpi,
+                )
             });
+            let (pet_center, pet_rect, pet_scale) = if geom.expanded {
+                let zones = layout_expanded_hit_zones(bb, &expanded);
+                let rect = zones.home.map(|h| h.pet).unwrap_or(bb);
+                (rect.center(), rect, 2.3)
+            } else {
+                (bb.center(), bb, 1.0)
+            };
+            let (look_px, near) = if let Some(cur) = cursor_local {
+                let expanded_rect = RectF {
+                    x: pet_rect.x - 24.0,
+                    y: pet_rect.y - 24.0,
+                    w: pet_rect.w + 48.0,
+                    h: pet_rect.h + 48.0,
+                };
+                (
+                    PointF::new(cur.x - pet_center.x, cur.y - pet_center.y),
+                    HomeLayout::contains(expanded_rect, cur),
+                )
+            } else {
+                (PointF::new(0.0, 0.0), false)
+            };
+            let frame = pet.step(
+                now,
+                dt,
+                look_px,
+                near,
+                pet_scale,
+                compact.media_playing,
+                peak_now,
+            );
+            frame.apply_home(&mut expanded.home);
+            frame.apply_compact(&mut compact);
+            dirty = true;
         }
-        let animating = geom.step(dt);
-        if animating || dirty {
-            if let Ok(mut guard) = hit_geom.lock() {
-                *guard = geom.clone();
+
+        let popups_animating = desktop_popups.as_mut().is_some_and(|popups| {
+            popups.update(theme.palette(), now, |kind| {
+                if open_notification_app(&config, kind) {
+                    clear_unread_kind(&mut expanded, &mut compact, kind);
+                }
+            })
+        });
+        if let Some(panel) = settings_panel.as_mut() {
+            if settings_dark != theme.palette().dark {
+                settings_dark = theme.palette().dark;
+                panel.invalidate();
             }
-            let paths = geom.build_paths();
-            // Smooth crossfade based on current width so expanded UI never squishes inside the pill.
+            panel.render(theme.palette());
+        }
+        let previous_mode = geom.mode;
+        let animating = geom.step(dt);
+        let capture_due =
+            isl_cfg.exclude_from_capture && now.duration_since(last_capture) >= blur_interval;
+        if animating || dirty || previous_mode != geom.mode || capture_due {
+            let moved =
+                placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
+            if moved {
+                backdrop_needs_refresh = true;
+                has_initial_backdrop = false;
+                last_sig = 0;
+                let (pw, ph) = window.physical_size();
+                renderer.resize(pw, ph, window.dpi_scale());
+            }
+            if capture_due || (backdrop_needs_refresh && geom.mode == IslandMode::Anchored) {
+                backdrop_needs_refresh = false;
+                last_capture = now;
+                let (pw, ph) = window.physical_size();
+                let (px, py) = window.screen_origin();
+                if let Some(bd) = capture_screen_region(px, py, pw as i32, ph as i32, 8) {
+                    if bd.signature != last_sig || !has_initial_backdrop {
+                        last_sig = bd.signature;
+                        renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+                        theme.feed_luminance(bd.luminance, t_start.elapsed().as_secs_f64());
+                    }
+                    has_initial_backdrop = true;
+                }
+            }
+            let local = placement.to_client(&geom);
+            if let Ok(mut guard) = hit_geom.lock() {
+                *guard = local.clone();
+            }
+            let paths = local.build_paths();
             let (cw, _) = compact.size_hint_for_edge(geom.edge);
             let exp_t =
                 ((geom.w.x - cw * scale) / ((EXP_W - cw).max(40.0) * scale)).clamp(0.0, 1.0);
             let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0);
             let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
-            let bb = body_bounds(&geom);
-            if !dragging
-                && geom.mode == IslandMode::Anchored
-                && ((bb.x - last_input_rgn.x).abs() > 1.0
-                    || (bb.y - last_input_rgn.y).abs() > 1.0
-                    || (bb.w - last_input_rgn.w).abs() > 1.0
-                    || (bb.h - last_input_rgn.h).abs() > 1.0)
-            {
-                window.set_input_region(bb);
-                last_input_rgn = bb;
+            let bb = body_bounds(&local);
+            let region = paths.bounds(bb);
+            if region != last_input_rgn {
+                window.set_input_region(region);
+                last_input_rgn = region;
             }
             let frame = GlassFrame {
                 viewport_logical: (win_w, win_h),
@@ -1710,7 +2782,7 @@ fn main() {
                 breath_color,
                 breath_alpha: geom.breath_alpha.x,
                 breath_band_px: breath_band_px(&geom),
-                use_backdrop: isl_cfg.exclude_from_capture || has_initial_backdrop,
+                use_backdrop: has_initial_backdrop,
                 compact: if compact_alpha > 0.01 {
                     Some(&compact)
                 } else {
@@ -1729,12 +2801,15 @@ fn main() {
             }
             dirty = false;
             std::thread::sleep(Duration::from_millis(8));
+        } else if popups_animating {
+            std::thread::sleep(Duration::from_millis(8));
         } else {
             std::thread::sleep(Duration::from_millis(16));
         }
     }
 
     hotkeys.unregister_all(window.hwnd());
+    stocks_worker.abort();
     weather_worker.abort();
     knowledge_sync.abort();
     notify_worker.abort();
@@ -1753,68 +2828,245 @@ fn query_fund(rt: &tokio::runtime::Runtime, code: String, tx: &mpsc::UnboundedSe
     });
 }
 
-fn request_clash(
-    rt: &tokio::runtime::Runtime,
-    endpoint: ClashEndpoint,
-    requested: Option<&'static str>,
-    tx: &mpsc::UnboundedSender<AsyncMsg>,
-) {
-    let tx = tx.clone();
-    rt.spawn(async move {
-        let result = async {
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(4))
-                .build()
-                .ok()?;
-            let url = format!("{}/configs", endpoint.base_url);
-            let authorize = |request: reqwest::RequestBuilder| {
-                if endpoint.secret.is_empty() {
-                    request
-                } else {
-                    request.bearer_auth(&endpoint.secret)
-                }
+enum ControlCommand {
+    SetConfigDir(PathBuf),
+    RefreshSystem,
+    SetBrightness(u32),
+    SetWifi(bool),
+    SetBluetooth(bool),
+    SetSysProxy(bool, u16),
+    SetMode(&'static str),
+    SetTun(bool),
+    SelectNode(String, String),
+    TestDelay(String),
+}
+
+fn short_clash_node(name: &str) -> &str {
+    if let Some((_, rest)) = name.split_once('@') {
+        rest.char_indices()
+            .nth(5)
+            .map_or(rest, |(idx, _)| &rest[..idx])
+    } else {
+        name
+    }
+}
+
+fn fmt_speed_bps(bps: f64) -> String {
+    let mut v = bps.max(0.0);
+    for unit in ["B/s", "K/s", "M/s", "G/s"] {
+        if v < 1024.0 || unit == "G/s" {
+            return if unit == "B/s" || v >= 100.0 {
+                format!("{}{unit}", v.round() as u64)
+            } else {
+                format!("{v:.1}{unit}")
             };
-            if let Some(mode) = requested {
-                authorize(client.patch(&url).json(&serde_json::json!({"mode": mode})))
-                    .send()
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?;
+        }
+        v /= 1024.0;
+    }
+    "0B/s".into()
+}
+
+fn run_controls_worker(
+    mut config_dir: PathBuf,
+    commands: std::sync::mpsc::Receiver<ControlCommand>,
+    changes: &mpsc::UnboundedSender<AsyncMsg>,
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut clash = ClashClient::new();
+    let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
+    let _ = changes.send(AsyncMsg::Radios(query_radios()));
+    let _ = changes.send(AsyncMsg::Clash(clash.poll(&config_dir)));
+    loop {
+        match commands.recv_timeout(Duration::from_millis(1200)) {
+            Ok(ControlCommand::SetConfigDir(dir)) => {
+                config_dir = dir;
+                clash = ClashClient::new();
             }
-            let body = authorize(client.get(&url))
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?
-                .text()
-                .await
-                .ok()?;
-            parse_clash_mode_json(&body).map(|mode| mode.as_str().to_owned())
+            Ok(ControlCommand::RefreshSystem) => {
+                let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
+                let _ = changes.send(AsyncMsg::Radios(query_radios()));
+            }
+            Ok(ControlCommand::SetBrightness(pct)) => {
+                let _ = set_brightness(pct);
+                if let Some(actual) = query_brightness() {
+                    let _ = changes.send(AsyncMsg::Brightness(Some(actual)));
+                }
+            }
+            Ok(ControlCommand::SetWifi(on)) => {
+                let _ = set_wifi_enabled(on);
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = changes.send(AsyncMsg::Radios(query_radios()));
+            }
+            Ok(ControlCommand::SetBluetooth(on)) => {
+                let _ = set_bluetooth_enabled(on);
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = changes.send(AsyncMsg::Radios(query_radios()));
+            }
+            Ok(ControlCommand::SetSysProxy(on, port)) => {
+                let _ = write_sysproxy(on, port);
+            }
+            Ok(ControlCommand::SetMode(mode)) => {
+                let _ = clash.set_mode(&config_dir, mode);
+            }
+            Ok(ControlCommand::SetTun(on)) => {
+                let _ = clash.set_tun(&config_dir, on);
+            }
+            Ok(ControlCommand::SelectNode(group, node)) => {
+                let _ = clash.select_node(&config_dir, &group, &node);
+            }
+            Ok(ControlCommand::TestDelay(node)) => {
+                let delay = clash.test_delay(&config_dir, &node);
+                let _ = changes.send(AsyncMsg::ClashDelay(node, delay));
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
         }
-        .await;
-        if result.is_some() || requested.is_some() {
-            let _ = tx.send(AsyncMsg::ClashMode(
-                result.ok_or_else(|| "Clash 模式切换失败".into()),
-            ));
-        } else {
-            let _ = tx.send(AsyncMsg::ClashMode(Ok(String::new())));
+        if changes.send(AsyncMsg::Clash(clash.poll(&config_dir))).is_err() {
+            return;
         }
-    });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayTarget {
+    Compact,
+    Expanded,
+}
+
+struct PointerPress {
+    screen: PointF,
+    offset: PointF,
+    dpi: f32,
+    foreground: isize,
+    play: Option<(PlayTarget, String, String)>,
+}
+
+impl PointerPress {
+    fn moved(&self, screen: PointF) -> bool {
+        (screen.x - self.screen.x).hypot(screen.y - self.screen.y) >= DRAG_SLOP * self.dpi
+    }
+
+    fn is_held(&self, button_down: bool, foreground: isize) -> bool {
+        button_down && foreground == self.foreground
+    }
+
+    fn is_click(&self, screen: PointF, foreground: isize) -> bool {
+        foreground == self.foreground && !self.moved(screen)
+    }
+
+    fn play_command(
+        self,
+        release: Option<PlayTarget>,
+        app: &str,
+        title: &str,
+    ) -> Option<MediaCommand> {
+        let (target, pressed_app, pressed_title) = self.play?;
+        (release == Some(target)
+            && !pressed_app.is_empty()
+            && pressed_app == app
+            && pressed_title == title)
+            .then_some(MediaCommand::PlayPause {
+                app: pressed_app,
+                title: pressed_title,
+            })
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    fn press(play: Option<PlayTarget>) -> PointerPress {
+        PointerPress {
+            screen: PointF::new(100.0, 200.0),
+            offset: PointF::default(),
+            dpi: 2.0,
+            foreground: 1,
+            play: play.map(|target| (target, "app".into(), "song".into())),
+        }
+    }
+
+    #[test]
+    fn a_released_button_or_foreground_change_ends_the_gesture() {
+        let press = press(None);
+        assert!(press.is_held(true, 1));
+        assert!(!press.is_held(false, 1));
+        assert!(!press.is_held(true, 2));
+        assert!(press.is_click(PointF::new(108.0, 200.0), 1));
+        assert!(!press.is_click(PointF::new(116.0, 200.0), 1));
+        assert!(!press.is_click(PointF::new(100.0, 200.0), 2));
+    }
+
+    #[test]
+    fn playback_requires_the_same_button_and_track_at_both_ends() {
+        assert!(
+            press(None)
+                .play_command(Some(PlayTarget::Compact), "app", "song")
+                .is_none()
+        );
+        assert!(
+            press(Some(PlayTarget::Compact))
+                .play_command(None, "app", "song")
+                .is_none()
+        );
+        assert!(
+            press(Some(PlayTarget::Expanded))
+                .play_command(Some(PlayTarget::Compact), "app", "song")
+                .is_none()
+        );
+        assert!(
+            press(Some(PlayTarget::Compact))
+                .play_command(Some(PlayTarget::Compact), "other", "song")
+                .is_none()
+        );
+        assert!(
+            press(Some(PlayTarget::Compact))
+                .play_command(Some(PlayTarget::Compact), "app", "new song")
+                .is_none()
+        );
+        assert!(
+            matches!(press(Some(PlayTarget::Compact)).play_command(Some(PlayTarget::Compact), "app", "song"),
+            Some(MediaCommand::PlayPause { app, title }) if app == "app" && title == "song")
+        );
+    }
+}
+
+fn play_target(
+    local: &IslandGeometry,
+    expanded: &ExpandedRenderState,
+    compact: &CompactRenderState,
+    point: PointF,
+) -> Option<PlayTarget> {
+    let body = body_bounds(local);
+    if local.expanded {
+        return layout_expanded_hit_zones(body, expanded)
+            .hit_media_play(point)
+            .then_some(PlayTarget::Expanded);
+    }
+    if compact.mode != CompactViewMode::Media
+        || compact.media_title.is_empty()
+        || compact.switch_from.is_some()
+    {
+        return None;
+    }
+    let button = compact.media_play_rect(body, local.edge);
+    (point.x >= button.x
+        && point.x <= button.x + button.w
+        && point.y >= button.y
+        && point.y <= button.y + button.h)
+        .then_some(PlayTarget::Compact)
 }
 
 enum MediaCommand {
-    Seek(f64),
-    Previous,
-    PlayPause,
-    Next,
+    Priority(Vec<String>),
+    Seek { app: String, title: String, ratio: f64 },
+    Previous { app: String, title: String },
+    PlayPause { app: String, title: String },
+    Next { app: String, title: String },
 }
 
 fn run_media_worker(
-    priority: &[String],
+    mut priority: Vec<String>,
     commands: std::sync::mpsc::Receiver<MediaCommand>,
     changes: &mpsc::UnboundedSender<AsyncMsg>,
 ) {
@@ -1822,22 +3074,23 @@ fn run_media_worker(
     let media = MediaController::default();
     loop {
         match commands.recv_timeout(Duration::from_millis(250)) {
-            Ok(MediaCommand::Seek(ratio)) => {
-                let _ = media.seek(priority, ratio);
+            Ok(MediaCommand::Priority(next)) => priority = next,
+            Ok(MediaCommand::Seek { app, title, ratio }) => {
+                let _ = media.seek(&priority, &app, &title, ratio);
             }
-            Ok(MediaCommand::Previous) => {
-                let _ = media.prev(priority);
+            Ok(MediaCommand::Previous { app, title }) => {
+                let _ = media.skip_for(&priority, &app, &title, false);
             }
-            Ok(MediaCommand::PlayPause) => {
-                let _ = media.play_pause(priority);
+            Ok(MediaCommand::PlayPause { app, title }) => {
+                let _ = media.play_pause_for(&priority, &app, &title);
             }
-            Ok(MediaCommand::Next) => {
-                let _ = media.next(priority);
+            Ok(MediaCommand::Next { app, title }) => {
+                let _ = media.skip_for(&priority, &app, &title, true);
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let state = media.poll_state(priority).unwrap_or_default();
+        let state = media.poll_state(&priority).unwrap_or_default();
         if changes.send(AsyncMsg::Media(state)).is_err() {
             return;
         }
@@ -1882,7 +3135,11 @@ fn spawn_translation(
 }
 
 fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
-    const ORDER: [CompactViewMode; 2] = [CompactViewMode::Clock, CompactViewMode::Pet];
+    const ORDER: [CompactViewMode; 3] = [
+        CompactViewMode::Clock,
+        CompactViewMode::Pet,
+        CompactViewMode::Media,
+    ];
     let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
     let next = if forward {
         (idx + 1) % ORDER.len()
@@ -1892,183 +3149,243 @@ fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMod
     ORDER[next]
 }
 
-async fn run_weather_worker(config: Config, tx: mpsc::UnboundedSender<AsyncMsg>) {
-    let get_name = |key: &str| {
-        config
-            .get_str(key)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-    };
-    let section = ["weather.pinned_city", "weather.ip_city"]
-        .into_iter()
-        .find(|key| get_name(&format!("{key}.name")).is_some());
-    let city = section
-        .and_then(|key| get_name(&format!("{key}.name")))
-        .or_else(|| get_name("weather.city"))
-        .unwrap_or("上海");
-    let coordinate_section = section.unwrap_or("weather");
-    let mut coordinates = config
-        .get_f64(&format!("{coordinate_section}.lat"))
-        .zip(config.get_f64(&format!("{coordinate_section}.lon")));
-    if coordinates.is_none() && (city == "上海" || city.eq_ignore_ascii_case("shanghai")) {
-        coordinates = Some((31.2304, 121.4737));
-    }
-    let interval = config
-        .get_u64("weather.interval_min")
-        .unwrap_or(15)
-        .clamp(5, 1440);
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-    else {
-        return;
-    };
-    let mut weather = WeatherPageView {
-        city: city.into(),
-        ..Default::default()
-    };
-    loop {
-        if coordinates.is_none() {
-            coordinates = geocode_weather(&client, city).await;
-        }
-        let next = match coordinates {
-            Some((lat, lon)) => fetch_weather(&client, city, lat, lon).await,
-            None => None,
-        };
-        let delay = if let Some(next) = next {
-            weather = next;
-            Duration::from_secs(interval * 60)
-        } else {
-            if weather.temp_text.is_empty() {
-                weather.condition = "暂时无法获取天气".into();
-            }
-            Duration::from_secs(30)
-        };
-        if tx.send(AsyncMsg::Weather(weather.clone())).is_err() {
-            return;
-        }
-        tokio::time::sleep(delay).await;
-    }
-}
-
-async fn geocode_weather(client: &reqwest::Client, city: &str) -> Option<(f64, f64)> {
-    let response: serde_json::Value = client
-        .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", city), ("count", "1"), ("language", "zh")])
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let first = response.pointer("/results/0")?;
-    first["latitude"].as_f64().zip(first["longitude"].as_f64())
-}
-
-async fn fetch_weather(
-    client: &reqwest::Client,
-    city: &str,
-    lat: f64,
-    lon: f64,
-) -> Option<WeatherPageView> {
-    let forecast: WeatherForecast = client
-        .get("https://api.open-meteo.com/v1/forecast")
-        .query(&[("latitude", lat), ("longitude", lon)])
-        .query(&FORECAST_FIELDS)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let snap = &forecast.current;
-    let mut details = Vec::new();
-    if let Some(value) = snap.apparent_temperature {
-        details.push(format!("体感 {value:.0}°"));
-    }
-    if let Some(value) = snap.relative_humidity_2m {
-        details.push(format!("湿度 {value:.0}%"));
-    }
-    if let Some(value) = snap.wind_speed_10m {
-        details.push(format!("风速 {value:.1} km/h"));
-    }
-    let hourly = forecast
-        .hours()
-        .take(6)
-        .map(|(timestamp, temp, code)| {
-            let local_seconds = timestamp
-                .saturating_add(forecast.utc_offset_seconds)
-                .rem_euclid(86400);
-            WeatherHourView {
-                hour: format!(
-                    "{:02}:{:02}",
-                    local_seconds / 3600,
-                    (local_seconds / 60) % 60
-                ),
-                temp: format!("{temp:.0}°"),
-                glyph: weather_glyph(code),
+fn spawn_notifications(
+    rt: &tokio::runtime::Runtime,
+    config: &Config,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+) -> tokio::task::JoinHandle<()> {
+    let notify_apps = extract_toast_apps(&config);
+    let flash_apps = extract_flash_processes(&config);
+    let dsh = config
+        .get_bool("dsh.enabled")
+        .unwrap_or(true)
+        .then(|| {
+            let path = notifications::dsh_sessions_dir(&config)?;
+            let length = config
+                .get_u64("dsh.body_chars")
+                .unwrap_or(120)
+                .clamp(1, 2000);
+            Some(wisland_services::dsh::DshWatcher::new(
+                path,
+                length as usize,
+            ))
+        })
+        .flatten();
+    {
+        let tx = tx.clone();
+        rt.spawn(async move {
+            let mut poller = WpnDbPoller::new(notify_apps);
+            let mut dsh = dsh;
+            let mut first_scan = true;
+            let mut visible_popups: std::collections::HashSet<isize> =
+                std::collections::HashSet::new();
+            let mut popup_last: BTreeMap<String, Instant> = BTreeMap::new();
+            loop {
+                let flash_map = flash_apps.clone();
+                let prev_popups = visible_popups.clone();
+                let Ok((returned, watcher, mut notes, cur_popups)) =
+                    tokio::task::spawn_blocking(move || {
+                        let mut notes = poller.poll();
+                        let cur_list = scan_notify_popups();
+                        let cur_set: std::collections::HashSet<isize> =
+                            cur_list.iter().map(|(h, _)| *h).collect();
+                        if !first_scan && !cursor_in_system_tray() {
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs_f64();
+                            for (hwnd, exe) in cur_list {
+                                if !prev_popups.contains(&hwnd)
+                                    && let Some(app) = flash_map.get(&exe)
+                                {
+                                    notes.push(NotificationItem {
+                                        id: 0,
+                                        kind: app.kind.clone(),
+                                        name: app.name.clone(),
+                                        sender: String::new(),
+                                        body: String::new(),
+                                        app_id: exe,
+                                        timestamp: ts,
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(watcher) = &mut dsh {
+                            if let Ok(replies) = watcher.scan()
+                                && !first_scan
+                            {
+                                notes.extend(replies.into_iter().map(|reply| NotificationItem {
+                                    id: 0,
+                                    kind: "dsh".into(),
+                                    name: "DeepSeek".into(),
+                                    sender: reply.title,
+                                    body: reply.body,
+                                    app_id: reply.session_id,
+                                    timestamp: reply.timestamp,
+                                }));
+                            }
+                        }
+                        (poller, dsh, notes, cur_set)
+                    })
+                    .await
+                else {
+                    break;
+                };
+                poller = returned;
+                dsh = watcher;
+                visible_popups = cur_popups;
+                first_scan = false;
+                let now_p = Instant::now();
+                notes.retain(|n| {
+                    if n.id != 0 || n.kind == "dsh" {
+                        return true;
+                    }
+                    let deduped = popup_last
+                        .get(&n.kind)
+                        .is_some_and(|prev| {
+                            now_p.duration_since(*prev) < Duration::from_millis(1500)
+                        });
+                    if !deduped {
+                        popup_last.insert(n.kind.clone(), now_p);
+                    }
+                    !deduped
+                });
+                if !notes.is_empty() && tx.send(AsyncMsg::Notifications(notes)).is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1500)).await;
             }
         })
-        .collect();
-    Some(WeatherPageView {
-        city: city.into(),
-        temp_text: format!("{:.0}°", snap.temperature),
-        condition: weather_code_zh(snap.weather_code).into(),
-        glyph: weather_glyph(snap.weather_code),
-        details: details.join("  ·  "),
-        hourly,
+    }
+}
+
+fn configured_lyrics(config: &Config) -> Option<Arc<LyricsService>> {
+    config.get_bool("media.lyrics").unwrap_or(true).then(|| {
+        Arc::new(LyricsService::configured(
+            config
+                .get_str("media.lyrics_sources")
+                .unwrap_or("kugou,netease,lrclib")
+                .split(','),
+            config
+                .get_str("media.lyrics_custom_url")
+                .unwrap_or_default(),
+        ))
     })
 }
 
-fn weather_glyph(code: u8) -> char {
-    if code == 0 {
-        Glyphs::SUN
-    } else {
-        Glyphs::CLOUD
-    }
+fn spawn_stocks(
+    rt: &tokio::runtime::Runtime,
+    config: &Config,
+    enabled: bool,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+) -> tokio::task::JoinHandle<()> {
+    let watchlist = extract_string_list(&config, "stocks.watchlist");
+    let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(2);
+    let settings = config.clone();
+    let tx = tx.clone();
+    rt.spawn(async move {
+        let Ok(svc) = StockService::new() else { return };
+        if !enabled || watchlist.is_empty() {
+            return;
+        }
+        let alert_path = PathBuf::from("data/stock_alerts.json");
+        let mut history = stock_alerts::AlertHistory::read(&alert_path)
+            .inspect_err(|error| warn!(%error, "could not read stock alerts"))
+            .ok();
+        loop {
+            let clock = chrono::Utc::now();
+            if let Ok(quotes) = svc.fetch_quotes(&watchlist).await {
+                let alerts = if let Some(history) = &mut history {
+                    let alerts = history.evaluate(&quotes, &settings, clock);
+                    if let Err(error) = history.persist(&alert_path) {
+                        warn!(%error, "could not save stock alerts");
+                    }
+                    alerts
+                } else {
+                    Vec::new()
+                };
+                let rows = quotes
+                    .into_iter()
+                    .map(|q| StockRowView {
+                        code: q.code,
+                        name: q.name,
+                        price: format!("{:.2}", q.price),
+                        pct_text: format!("{:+.2}%", q.pct),
+                        is_up: q.pct >= 0.0,
+                    })
+                    .collect();
+                let _ = tx.send(AsyncMsg::Stocks(rows, alerts));
+            }
+            let trading = ["a", "hk", "us"]
+                .into_iter()
+                .any(|market| stock_alerts::active_day(market, clock).is_some());
+            tokio::time::sleep(Duration::from_secs(if trading {
+                interval_s
+            } else {
+                interval_s.max(60)
+            }))
+            .await;
+        }
+    })
 }
 
-fn weather_code_zh(code: u8) -> &'static str {
-    match code {
-        0 => "晴朗",
-        1..=3 => "多云",
-        45 | 48 => "有雾",
-        51..=67 => "降雨",
-        71..=77 => "降雪",
-        80..=82 => "阵雨",
-        95..=99 => "雷暴",
-        _ => "阴",
-    }
-}
-
-fn sync_clipboard_views(store: &ClipboardStore, expanded: &mut ExpandedRenderState) {
-    expanded.clipboard_offset = expanded
-        .clipboard_offset
-        .min(store.items().len().saturating_sub(1) / 2 * 2);
+fn sync_clipboard_views(
+    store: &ClipboardStore,
+    clip_path: &std::path::Path,
+    expanded: &mut ExpandedRenderState,
+    renderer: &mut LiquidGlassRenderer,
+) {
     let mut items: Vec<_> = store.items().iter().collect();
     items.sort_by_key(|item| !item.pinned);
+    let mut image_paths = Vec::new();
     expanded.clipboard_cards = items
         .into_iter()
-        .map(|item| ClipboardCardView {
-            id: item.id.clone(),
-            preview: if item.kind == "image" {
-                "图片".into()
+        .map(|item| {
+            let is_image = item.kind == "image";
+            let resolved_image = if is_image {
+                let orig = std::path::Path::new(&item.image_path);
+                let local = clip_path
+                    .parent()
+                    .zip(orig.file_name())
+                    .map(|(p, name)| p.join("clips").join(name))
+                    .filter(|p| p.is_file());
+                let resolved = local
+                    .as_deref()
+                    .unwrap_or(orig)
+                    .to_string_lossy()
+                    .into_owned();
+                if !resolved.is_empty() {
+                    image_paths.push(resolved.clone());
+                }
+                resolved
             } else {
-                item.text.chars().take(48).collect()
-            },
-            is_image: item.kind == "image",
-            pinned: item.pinned,
-            time_label: if item.pinned {
-                "已置顶".into()
+                String::new()
+            };
+            let preview = if is_image {
+                String::new()
             } else {
-                "点击粘贴".into()
-            },
+                item.text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(400)
+                    .collect()
+            };
+            let time_label = chrono::DateTime::from_timestamp(item.time as i64, 0)
+                .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+            ClipboardCardView {
+                id: item.id.clone(),
+                preview,
+                is_image,
+                image_path: resolved_image,
+                pinned: item.pinned,
+                time_label,
+            }
         })
         .collect();
+    renderer.set_clipboard_images(&image_paths);
 }
 
 fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderState) {
@@ -2127,232 +3444,104 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
         .collect();
 }
 
-fn sync_settings_rows(config: &Config, settings: &mut wisland_render::SettingsViewState) {
-    let gpu_label = settings.gpu_label.clone();
-    let isl = config.island();
-    settings.rows = match settings.category_idx {
-        0 => vec![
-            SettingRowView {
-                key: "island.theme".into(),
-                label: "主题风格".into(),
-                value: format!("{:?}", isl.theme),
-                toggleable: true,
-            },
-            SettingRowView {
-                key: "island.motion".into(),
-                label: "动效风格".into(),
-                value: format!("{:?}", isl.motion),
-                toggleable: true,
-            },
-            SettingRowView {
-                key: "island.expand_mode".into(),
-                label: "展开方式".into(),
-                value: isl.expand_mode,
-                toggleable: true,
-            },
-            SettingRowView {
-                key: "island.exclude_from_capture".into(),
-                label: "防截屏 / 实时毛玻璃".into(),
-                value: if isl.exclude_from_capture {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .into(),
-                toggleable: true,
-            },
-            SettingRowView {
-                key: "island.passthrough".into(),
-                label: "鼠标穿透模式".into(),
-                value: if isl.passthrough { "开启" } else { "关闭" }.into(),
-                toggleable: true,
-            },
-        ],
-        1 => settings_input::hotkey_rows(config),
-        2 => vec![
-            SettingRowView {
-                key: "media.lyrics".into(),
-                label: "显示同步歌词".into(),
-                value: if config.get_bool("media.lyrics").unwrap_or(true) {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .into(),
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "media.lyrics_sources".into(),
-                label: "歌词源顺序".into(),
-                value: config
-                    .get_str("media.lyrics_sources")
-                    .unwrap_or("kugou,netease,lrclib")
-                    .into(),
-                toggleable: false,
-            },
-        ],
-        4 => vec![
-            SettingRowView {
-                key: "stocks.interval".into(),
-                label: "行情刷新间隔".into(),
-                value: format!("{} 秒", config.get_u64("stocks.interval").unwrap_or(5)),
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "stocks.pct_alert".into(),
-                label: "涨跌幅异动提醒阈值".into(),
-                value: format!("±{:.1}%", config.get_f64("stocks.pct_alert").unwrap_or(3.0)),
-                toggleable: false,
-            },
-        ],
-        5 => vec![
-            SettingRowView {
-                key: "weather.city".into(),
-                label: "当前城市".into(),
-                value: config.get_str("weather.city").unwrap_or("上海").into(),
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "weather.interval_min".into(),
-                label: "自动刷新周期".into(),
-                value: format!(
-                    "{} 分钟",
-                    config.get_u64("weather.interval_min").unwrap_or(15)
-                ),
-                toggleable: false,
-            },
-        ],
-        6 => settings_input::translation_rows(config),
-        8 => vec![
-            SettingRowView {
-                key: "knowledge.vault".into(),
-                label: "Obsidian 仓库路径".into(),
-                value: config
-                    .get_str("knowledge.vault")
-                    .unwrap_or("未配置")
-                    .to_owned(),
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "knowledge.auto_upload".into(),
-                label: "自动上传整理".into(),
-                value: if config.get_bool("knowledge.auto_upload").unwrap_or(true) {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .into(),
-                toggleable: true,
-            },
-        ],
-        10 => vec![
-            SettingRowView {
-                key: "about.version".into(),
-                label: "版本".into(),
-                value: settings.version_label.clone(),
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "about.gpu".into(),
-                label: "当前渲染显卡".into(),
-                value: gpu_label,
-                toggleable: false,
-            },
-            SettingRowView {
-                key: "about.custom_build".into(),
-                label: "更新保护 (CUSTOM_BUILD)".into(),
-                value: if settings.custom_build {
-                    "已启用"
-                } else {
-                    "未启用"
-                }
-                .into(),
-                toggleable: false,
-            },
-        ],
-        _ => vec![SettingRowView {
-            key: "config.path".into(),
-            label: "配置文件".into(),
-            value: "config.json (热重载)".into(),
-            toggleable: false,
-        }],
-    };
-}
-
-fn apply_setting_toggle(
-    key: &str,
-    config: &mut Config,
-    config_path: &PathBuf,
-    theme: &mut ThemeState,
-    geom: &mut IslandGeometry,
-    window: &IslandWindow,
-    passthrough: &mut bool,
-) {
-    match key {
-        "island.theme" => {
-            let next = match theme.mode() {
-                ThemeMode::Auto => ("light", ThemeMode::Light),
-                ThemeMode::Light => ("dark", ThemeMode::Dark),
-                ThemeMode::Dark => ("rouge", ThemeMode::Rouge),
-                ThemeMode::Rouge => ("sky", ThemeMode::Sky),
-                ThemeMode::Sky => ("auto", ThemeMode::Auto),
-            };
-            config.set("island.theme", serde_json::json!(next.0));
-            theme.set_mode(next.1);
-        }
-        "island.motion" => {
-            let next = match geom.motion_mode {
-                MotionMode::Full => ("standard", MotionMode::Standard),
-                MotionMode::Standard => ("quiet", MotionMode::Quiet),
-                MotionMode::Quiet => ("full", MotionMode::Full),
-            };
-            config.set("island.motion", serde_json::json!(next.0));
-            geom.motion_mode = next.1;
-        }
-        "island.expand_mode" => {
-            let next = match config.get_str("island.expand_mode").unwrap_or("hover") {
-                "hover" => "always",
-                "always" => "never",
-                _ => "hover",
-            };
-            config.set("island.expand_mode", serde_json::json!(next));
-            config.set("island.pinned", serde_json::json!(next == "always"));
-        }
-        "island.exclude_from_capture" => {
-            let next = !config
-                .get_bool("island.exclude_from_capture")
-                .unwrap_or(false);
-            config.set("island.exclude_from_capture", serde_json::json!(next));
-            let _ = window.set_exclude_from_capture(next);
-        }
-        "island.passthrough" => {
-            *passthrough = !*passthrough;
-            config.set("island.passthrough", serde_json::json!(*passthrough));
-            window.set_passthrough(*passthrough);
-        }
-        "knowledge.auto_upload" => {
-            let next = !config.get_bool("knowledge.auto_upload").unwrap_or(true);
-            config.set("knowledge.auto_upload", serde_json::json!(next));
-        }
-        _ => return,
+async fn check_knowledge_health(config: &Config) -> String {
+    let configured = config.get_str("knowledge.server_url").unwrap_or_default();
+    let address =
+        if configured.trim().is_empty() && config.get_bool("knowledge.ssh_enabled") == Some(true) {
+            format!(
+                "http://127.0.0.1:{}",
+                config.get_u64("knowledge.ssh_local_port").unwrap_or(18767)
+            )
+        } else {
+            configured.to_owned()
+        };
+    let token = config.get_str("knowledge.token").unwrap_or_default();
+    if address.is_empty() || token.is_empty() {
+        return "请填写服务器地址和访问令牌".into();
     }
-    let _ = config.save(config_path);
+    let Ok(client) = wisland_knowledge::client::KnowledgeHttpClient::new(&address, token) else {
+        return "服务器地址无效".into();
+    };
+    match tokio::time::timeout(Duration::from_secs(10), client.health()).await {
+        Ok(Ok(health)) if matches!(health.api_version, 3 | 4) => {
+            format!("连接正常 · API v{}", health.api_version)
+        }
+        Ok(Ok(_)) => "服务版本不匹配".into(),
+        _ => "连接失败，请检查地址、令牌和 SSH 隧道".into(),
+    }
 }
 
-fn extract_launcher_tiles(config: &Config) -> Vec<LauncherTileView> {
-    config
-        .get("launcher")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let name = item.get("name")?.as_str()?.to_owned();
-                    let path = item.get("path")?.as_str()?.to_owned();
-                    Some(LauncherTileView { name, path })
-                })
-                .collect()
+fn wheel_tab(tabs: &[PageKey], current: PageKey, steps: isize) -> Option<PageKey> {
+    let index = tabs.iter().position(|tab| *tab == current)?;
+    let next = index
+        .saturating_add_signed(steps.saturating_neg())
+        .min(tabs.len() - 1);
+    (next != index).then_some(tabs[next])
+}
+
+fn compact_view(value: &str) -> CompactViewMode {
+    match value {
+        "pet" => CompactViewMode::Pet,
+        "media" | "music" => CompactViewMode::Media,
+        _ => CompactViewMode::Clock,
+    }
+}
+
+fn sync_tabs(config: &Config, expanded: &mut ExpandedRenderState) {
+    let hidden = extract_string_list(config, "island.hidden_tabs");
+    let order = extract_string_list(config, "island.tab_order");
+    let mut result = Vec::new();
+    for page in order
+        .iter()
+        .filter_map(|key| PageKey::ALL.into_iter().find(|page| page.as_str() == key))
+        .chain(PageKey::ALL)
+    {
+        if !result.contains(&page)
+            && (matches!(page, PageKey::Home | PageKey::Messages)
+                || !hidden.iter().any(|key| key == page.as_str()))
+        {
+            result.push(page);
+        }
+    }
+    expanded.visible_tabs = result;
+    if !expanded.visible_tabs.contains(&expanded.active_tab) {
+        expanded.active_tab = PageKey::Home;
+    }
+}
+
+fn sync_message_modules(
+    config: &Config,
+    expanded: &mut ExpandedRenderState,
+    compact: &mut CompactRenderState,
+    module_ids: &mut Vec<String>,
+    previews: &mut Vec<String>,
+) {
+    *previews = extract_string_list(config, "notify.body_preview");
+    *module_ids = extract_string_list(config, "notify.modules");
+    if config.get_bool("dsh.enabled") == Some(false) {
+        module_ids.retain(|kind| kind != "dsh");
+    }
+    let old = std::mem::take(&mut expanded.m4.msg_counts);
+    expanded.m4.msg_counts = settings_input::MESSAGE_MODULES
+        .iter()
+        .filter(|(key, _)| module_ids.iter().any(|kind| kind == key))
+        .map(|&(key, label)| {
+            (
+                key.into(),
+                label.into(),
+                old.iter()
+                    .find(|(kind, _, _)| kind == key)
+                    .map_or(0, |(_, _, count)| *count),
+            )
         })
-        .unwrap_or_default()
+        .collect();
+    expanded.msg_badge_count = expanded
+        .m4
+        .msg_counts
+        .iter()
+        .map(|(_, _, count)| count)
+        .sum();
+    compact.badges.retain(|kind| module_ids.contains(kind));
 }
 
 fn extract_string_list(config: &Config, path: &str) -> Vec<String> {
@@ -2367,19 +3556,109 @@ fn extract_string_list(config: &Config, path: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn notification_target<'a>(config: &'a Config, kind: &str) -> Option<&'a str> {
-    config
+fn clear_unread_kind(
+    expanded: &mut ExpandedRenderState,
+    compact: &mut CompactRenderState,
+    kind: &str,
+) -> bool {
+    let mut cleared = false;
+    if let Some((_, _, count)) = expanded
+        .m4
+        .msg_counts
+        .iter_mut()
+        .find(|(key, _, _)| key == kind)
+        && *count > 0
+    {
+        *count = 0;
+        cleared = true;
+    }
+    let before = compact.badges.len();
+    compact.badges.retain(|key| key != kind);
+    cleared |= compact.badges.len() != before;
+    expanded.msg_badge_count = expanded
+        .m4
+        .msg_counts
+        .iter()
+        .map(|(_, _, count)| count)
+        .sum();
+    cleared
+}
+
+fn open_notification_app(config: &Config, kind: &str) -> bool {
+    let configured = config
         .get_str(&format!("notify.open.{kind}"))
-        .filter(|path| !path.trim().is_empty())
-        .or_else(|| match kind {
-            "qq" => Some("QQ.exe"),
-            "wechat" => Some("Weixin.exe"),
-            "mail" => Some("thunderbird.exe"),
-            "feishu" => Some("Feishu.exe"),
-            "dingtalk" => Some("DingTalk.exe"),
-            "dsh" => Some("DeepSeek.exe"),
+        .unwrap_or_default();
+    let candidates: &[&str] = match kind {
+        "qq" => &["qq.exe"],
+        "wechat" => &["weixin.exe", "wechat.exe"],
+        "mail" => &["thunderbird.exe", "olk.exe", "outlook.exe", "hxoutlook.exe"],
+        "feishu" => &["feishu.exe", "lark.exe"],
+        "dingtalk" => &["dingtalk.exe"],
+        "dsh" => &["deepseek.exe"],
+        _ => &[],
+    };
+    let mut hotkey: Option<String> = None;
+    if let Some(map) = config.get("apps.restore_hotkey").and_then(|v| v.as_object()) {
+        for exe in candidates {
+            if let Some(hk) = map.get(*exe).and_then(|v| v.as_str())
+                && !hk.trim().is_empty()
+            {
+                hotkey = Some(hk.to_owned());
+                break;
+            }
+        }
+    }
+    if hotkey.is_none() {
+        hotkey = match kind {
+            "wechat" => Some("Ctrl+Alt+W".into()),
+            "qq" => Some("Ctrl+Alt+Z".into()),
             _ => None,
-        })
+        };
+    }
+    open_or_focus_app(configured, candidates, hotkey.as_deref())
+}
+
+fn extract_flash_processes(config: &Config) -> BTreeMap<String, ToastApp> {
+    let mut out = BTreeMap::new();
+    for (exe, kind, name) in [
+        ("qq.exe", "qq", "QQ"),
+        ("weixin.exe", "wechat", "微信"),
+        ("wechat.exe", "wechat", "微信"),
+        ("thunderbird.exe", "mail", "邮件"),
+        ("hxoutlook.exe", "mail", "邮件"),
+        ("olk.exe", "mail", "邮件"),
+        ("outlook.exe", "mail", "邮件"),
+        ("feishu.exe", "feishu", "飞书"),
+        ("lark.exe", "feishu", "飞书"),
+        ("dingtalk.exe", "dingtalk", "钉钉"),
+    ] {
+        out.insert(
+            exe.to_owned(),
+            ToastApp {
+                kind: kind.to_owned(),
+                name: name.to_owned(),
+            },
+        );
+    }
+    if let Some(map) = config
+        .get("notify.flash_processes")
+        .and_then(|v| v.as_object())
+    {
+        for (exe, val) in map {
+            let kind = val
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("other")
+                .to_owned();
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(exe)
+                .to_owned();
+            out.insert(exe.to_ascii_lowercase(), ToastApp { kind, name });
+        }
+    }
+    out
 }
 
 fn extract_toast_apps(config: &Config) -> BTreeMap<String, ToastApp> {
@@ -2418,27 +3697,6 @@ fn breath_band_px(geom: &IslandGeometry) -> f32 {
         geom.w.x
     };
     (depth * BREATH_BAND.0).clamp(BREATH_BAND.1, BREATH_BAND.2)
-}
-
-fn compute_window_origin(
-    work: RectF,
-    win_w: f32,
-    win_h: f32,
-    edge: Edge,
-    pos_frac: f32,
-) -> (f32, f32) {
-    match edge {
-        Edge::Top => (work.x + (work.w - win_w) * pos_frac, work.y),
-        Edge::Bottom => (
-            work.x + (work.w - win_w) * pos_frac,
-            work.y + work.h - win_h,
-        ),
-        Edge::Left => (work.x, work.y + (work.h - win_h) * pos_frac),
-        Edge::Right => (
-            work.x + work.w - win_w,
-            work.y + (work.h - win_h) * pos_frac,
-        ),
-    }
 }
 
 fn default_tray_items() -> Vec<TrayMenuItem> {

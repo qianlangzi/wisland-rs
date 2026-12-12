@@ -2,20 +2,21 @@ pub mod brand;
 pub mod compact;
 pub mod d2d;
 pub mod expanded;
+mod home_images;
+mod home_view;
 pub mod pages_m4;
 pub mod popup;
 pub mod settings_view;
+mod weather_view;
 
 pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
 pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe_adapter_name};
 pub use expanded::{
-    CardTone, ClipboardCardView, ExpandedHitZones, ExpandedRenderState, KnowledgeCardView, PageKey,
-    TranslatePageView, layout_expanded_hit_zones,
+    CardTone, ClipboardCardView, ClipboardTarget, ExpandedHitZones, ExpandedRenderState,
+    KnowledgeCardView, PageKey, TranslatePageView, layout_expanded_hit_zones,
 };
-pub use pages_m4::{
-    LauncherTileView, M4PagesData, MessageHistoryRow, StockRowView, WeatherHourView,
-    WeatherPageView,
-};
+pub use home_view::{HomeLayout, HomeTarget, HomeView, LauncherTileView, PetMood};
+pub use pages_m4::{ControlAction, ControlsLayout, M4PagesData, MessageHistoryRow, StockRowView};
 pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 pub use settings_view::{
     SETTINGS_CATEGORIES, SettingRowView, SettingsHitZones, SettingsViewState,
@@ -32,6 +33,66 @@ mod tests {
 
     use crate::d2d::{GpuPreference, build_d2d_path, probe_adapter_name};
     use crate::{CompactRenderState, CompactViewMode};
+
+    #[test]
+    fn settings_scroll_makes_later_rows_clickable_and_keeps_save_separate() {
+        let content = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 980.0,
+            h: 690.0,
+        };
+        let mut view = crate::SettingsViewState {
+            rows: (0..18)
+                .map(|index| crate::SettingRowView {
+                    key: index.to_string(),
+                    label: index.to_string(),
+                    value: String::new(),
+                    toggleable: true,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let initial = crate::layout_settings_hit_zones(content, &view);
+        assert_eq!(initial.row_actions.first().unwrap().0, "0");
+        assert!(initial.row_actions.iter().all(|(key, _)| key != "17"));
+        view.row_offset = view.rows.len() - initial.visible_count();
+        let scrolled = crate::layout_settings_hit_zones(content, &view);
+        let (_, row) = scrolled.row_actions.last().unwrap();
+        assert_eq!(scrolled.hit_row_action(row.center()), Some("17"));
+        let save = scrolled.apply_btn.unwrap().center();
+        assert!(scrolled.hit_apply(save));
+        assert!(scrolled.hit_row_action(save).is_none());
+    }
+
+    #[test]
+    fn active_pill_moves_between_the_old_and_new_tab() {
+        let body = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 640.0,
+            h: 420.0,
+        };
+        let mut state = crate::ExpandedRenderState::default();
+        let start = crate::layout_expanded_hit_zones(body, &state)
+            .nav_pill
+            .unwrap();
+        state.active_tab = crate::PageKey::Weather;
+        let end = crate::layout_expanded_hit_zones(body, &state)
+            .nav_pill
+            .unwrap();
+        state.nav_progress = 0.0;
+        assert_eq!(
+            crate::layout_expanded_hit_zones(body, &state).nav_pill,
+            Some(start)
+        );
+        state.nav_progress = 0.5;
+        let middle = crate::layout_expanded_hit_zones(body, &state)
+            .nav_pill
+            .unwrap();
+        assert!(start.x < middle.x && middle.x < end.x);
+    }
 
     #[test]
     fn builds_d2d_geometries_for_all_four_edges_and_neck() {
@@ -97,4 +158,38 @@ mod tests {
         assert!(search.x + search.w < settings.x);
         assert_eq!(zones.tabs.len(), 8);
     }
+
+    #[test]
+    fn popup_lifecycle_and_slot_geometry() {
+        use crate::popup::{
+            POPUP_CARD_H, POPUP_CARD_W, POPUP_PAD_X, POPUP_PAD_Y, PopupItem, PopupPosition,
+            popup_slot_rect,
+        };
+        let work = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1040.0,
+        };
+        let r0 = popup_slot_rect(work, PopupPosition::BottomRight, 1.0, 0);
+        let r1 = popup_slot_rect(work, PopupPosition::BottomRight, 1.0, 1);
+        assert_eq!(r0.w, POPUP_CARD_W + POPUP_PAD_X * 2.0);
+        assert_eq!(r0.h, POPUP_CARD_H + POPUP_PAD_Y * 2.0);
+        assert!(r1.y < r0.y, "second bottom popup should stack above the first");
+
+        let mut item = PopupItem::new("wechat".into(), "微信".into(), "你好".into());
+        assert_eq!(item.opacity(), 0.0);
+        item.age_s = 0.2;
+        assert_eq!(item.opacity(), 1.0);
+        assert!(!item.is_expired());
+        item.vanish = 0.5;
+        assert!(item.opacity() > 0.0 && item.opacity() < 1.0);
+        item.vanish = 1.0;
+        assert_eq!(item.opacity(), 0.0);
+        assert!(item.is_expired());
+    }
 }
+
+pub use weather_view::{
+    WeatherAction, WeatherCityView, WeatherDayView, WeatherHourView, WeatherPageView,
+};

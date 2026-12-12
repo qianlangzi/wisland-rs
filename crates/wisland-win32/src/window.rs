@@ -15,7 +15,8 @@ use windows::{
         },
         Graphics::Gdi::{
             ClientToScreen, CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC,
-            HMONITOR, MONITORINFO, MONITORINFOEXW, ScreenToClient, SetWindowRgn,
+            HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+            MonitorFromWindow, ScreenToClient, SetWindowRgn,
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -29,7 +30,8 @@ use windows::{
                 SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
             },
             Input::KeyboardAndMouse::{
-                ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
@@ -84,6 +86,7 @@ pub enum WinEvent {
     MouseMove {
         logical: PointF,
         screen: PointF,
+        left_down: bool,
     },
     MouseDown {
         button: MouseButton,
@@ -97,8 +100,10 @@ pub enum WinEvent {
     },
     MouseWheel {
         delta: f32,
+        logical: PointF,
     },
     MouseLeave,
+    CancelPointer,
     Hotkey {
         id: i32,
     },
@@ -106,10 +111,17 @@ pub enum WinEvent {
         id: u16,
     },
     FilesDropped(Vec<PathBuf>),
+    ShellFlash {
+        hwnd: isize,
+    },
     Wake,
     DpiChanged {
         scale: f32,
     },
+    Resized,
+    TextInput(u16),
+    SaveShortcut,
+    Escape,
     Quit,
 }
 
@@ -119,6 +131,8 @@ struct WindowState {
     scale: Cell<f32>,
     tracking: Cell<bool>,
     passthrough: Cell<bool>,
+    panel: bool,
+    shellhook_msg: Cell<u32>,
     hit_test: RefCell<Option<HitTestFn>>,
     events: RefCell<Vec<WinEvent>>,
     tray_menu: RefCell<Option<Rc<[TrayMenuItem]>>>,
@@ -159,6 +173,19 @@ impl Drop for IslandInstance {
 
 impl IslandWindow {
     pub fn new(logical_w: f32, logical_h: f32, title: &str) -> Result<Self, Win32Error> {
+        Self::create(logical_w, logical_h, title, false)
+    }
+
+    pub fn new_panel(logical_w: f32, logical_h: f32, title: &str) -> Result<Self, Win32Error> {
+        Self::create(logical_w, logical_h, title, true)
+    }
+
+    fn create(
+        logical_w: f32,
+        logical_h: f32,
+        title: &str,
+        panel: bool,
+    ) -> Result<Self, Win32Error> {
         let _dpi = PhysicalDpiContext::enter();
         let scale = dpi_scale(unsafe { GetDpiForSystem() });
         let width = physical_extent(logical_w, scale)?;
@@ -166,12 +193,18 @@ impl IslandWindow {
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None)? }.0);
         register_class(instance)?;
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let extended = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let (extended, style) = if panel {
+            (extended, WS_POPUP | WS_THICKFRAME)
+        } else {
+            (extended | WS_EX_NOACTIVATE, WS_POPUP)
+        };
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                extended,
                 WINDOW_CLASS,
                 PCWSTR(title.as_ptr()),
-                WS_POPUP,
+                style,
                 0,
                 0,
                 width,
@@ -183,10 +216,13 @@ impl IslandWindow {
             )?
         };
         let window = Self {
-            state: Rc::new(WindowState::default()),
+            state: Rc::new(WindowState {
+                panel,
+                ..Default::default()
+            }),
         };
         window.state.hwnd.set(hwnd);
-        unsafe { DragAcceptFiles(hwnd, true) };
+        unsafe { DragAcceptFiles(hwnd, !panel) };
         let scale = dpi_scale(unsafe { GetDpiForWindow(hwnd) });
         window.state.scale.set(scale);
         let width = physical_extent(logical_w, scale)?;
@@ -209,6 +245,24 @@ impl IslandWindow {
                 let error = Error::from_win32();
                 drop(Rc::from_raw(raw));
                 return Err(error.into());
+            }
+        }
+        if panel {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                )
+            };
+        } else {
+            let msg = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+            if msg != 0 && unsafe { RegisterShellHookWindow(hwnd) }.as_bool() {
+                window.state.shellhook_msg.set(msg);
             }
         }
         Ok(window)
@@ -252,25 +306,10 @@ impl IslandWindow {
     }
 
     pub fn monitor_work_rect(index: usize, name: &str) -> (RectF, f32) {
-        let _dpi = PhysicalDpiContext::enter();
-        let mut monitors = Vec::<(MONITORINFOEXW, f32)>::new();
-        unsafe {
-            let _ = EnumDisplayMonitors(
-                None,
-                None,
-                Some(collect_monitor),
-                LPARAM((&mut monitors as *mut Vec<(MONITORINFOEXW, f32)>) as isize),
-            );
-        }
-        monitors.sort_by_key(|(info, _)| info.monitorInfo.dwFlags & 1 == 0);
-        let named = monitors.iter().find(|(info, _)| {
-            let end = info
-                .szDevice
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(info.szDevice.len());
-            String::from_utf16_lossy(&info.szDevice[..end]).eq_ignore_ascii_case(name)
-        });
+        let monitors = available_monitors();
+        let named = monitors
+            .iter()
+            .find(|(info, _)| monitor_name(info).eq_ignore_ascii_case(name));
         let Some((info, scale)) = named
             .or_else(|| monitors.get(index))
             .or_else(|| monitors.first())
@@ -280,20 +319,74 @@ impl IslandWindow {
                 dpi_scale(unsafe { GetDpiForSystem() }),
             );
         };
-        let rect = info.monitorInfo.rcWork;
-        (
-            RectF {
-                x: rect.left as f32 / scale,
-                y: rect.top as f32 / scale,
-                w: (rect.right - rect.left) as f32 / scale,
-                h: (rect.bottom - rect.top) as f32 / scale,
+        (logical_work_rect(info, *scale), *scale)
+    }
+
+    pub fn monitor_names() -> Vec<String> {
+        available_monitors()
+            .iter()
+            .map(|(info, _)| monitor_name(info))
+            .collect()
+    }
+
+    pub fn display_bounds(&self, full: bool) -> Option<RectF> {
+        let _dpi = PhysicalDpiContext::enter();
+        let monitor = unsafe { MonitorFromWindow(self.state.hwnd.get(), MONITOR_DEFAULTTONEAREST) };
+        let (info, dpi) = monitor_info(monitor)?;
+        Some(logical_monitor_rect(
+            if full {
+                info.monitorInfo.rcMonitor
+            } else {
+                info.monitorInfo.rcWork
             },
-            *scale,
-        )
+            dpi,
+        ))
+    }
+
+    /// Takes a physical desktop point and returns the work area in that display's logical units.
+    pub fn monitor_at(screen: PointF) -> Option<(RectF, f32, String)> {
+        let _dpi = PhysicalDpiContext::enter();
+        let point = POINT {
+            x: screen.x.round() as i32,
+            y: screen.y.round() as i32,
+        };
+        let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+        let (info, scale) = monitor_info(monitor)?;
+        Some((logical_work_rect(&info, scale), scale, monitor_name(&info)))
+    }
+
+    pub fn foreground_window() -> isize {
+        unsafe { GetForegroundWindow().0 as isize }
+    }
+
+    pub fn cursor_position() -> Option<PointF> {
+        let _dpi = PhysicalDpiContext::enter();
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.ok()?;
+        Some(PointF::new(point.x as f32, point.y as f32))
+    }
+
+    pub fn left_button_down() -> bool {
+        let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        (unsafe { GetAsyncKeyState(i32::from(key.0)) }) < 0
     }
 
     pub fn show(&self) {
         let _ = unsafe { ShowWindow(self.state.hwnd.get(), SW_SHOWNOACTIVATE) };
+    }
+
+    pub fn raise_panel(&self) {
+        if self.state.panel {
+            let hwnd = self.state.hwnd.get();
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
     }
 
     pub fn hide(&self) {
@@ -313,8 +406,12 @@ impl IslandWindow {
         let pad = 20.0;
         let left = ((rect.x - pad) * scale).floor().clamp(0.0, pw as f32) as i32;
         let top = ((rect.y - pad) * scale).floor().clamp(0.0, ph as f32) as i32;
-        let right = ((rect.x + rect.w + pad) * scale).ceil().clamp(0.0, pw as f32) as i32;
-        let bottom = ((rect.y + rect.h + pad) * scale).ceil().clamp(0.0, ph as f32) as i32;
+        let right = ((rect.x + rect.w + pad) * scale)
+            .ceil()
+            .clamp(0.0, pw as f32) as i32;
+        let bottom = ((rect.y + rect.h + pad) * scale)
+            .ceil()
+            .clamp(0.0, ph as f32) as i32;
         unsafe {
             let rgn = CreateRectRgn(left, top, right.max(left + 1), bottom.max(top + 1));
             if !rgn.is_invalid() {
@@ -358,6 +455,15 @@ impl IslandWindow {
                 hwnd,
                 GWL_EXSTYLE,
                 if on { style | bit } else { style & !bit },
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }
@@ -440,6 +546,21 @@ impl IslandWindow {
     }
 }
 
+fn available_monitors() -> Vec<(MONITORINFOEXW, f32)> {
+    let _dpi = PhysicalDpiContext::enter();
+    let mut monitors = Vec::<(MONITORINFOEXW, f32)>::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM((&mut monitors as *mut Vec<(MONITORINFOEXW, f32)>) as isize),
+        );
+    }
+    monitors.sort_by_key(|(info, _)| info.monitorInfo.dwFlags & 1 == 0);
+    monitors
+}
+
 unsafe extern "system" fn collect_monitor(
     monitor: HMONITOR,
     _dc: HDC,
@@ -447,6 +568,13 @@ unsafe extern "system" fn collect_monitor(
     context: LPARAM,
 ) -> BOOL {
     let monitors = unsafe { &mut *(context.0 as *mut Vec<(MONITORINFOEXW, f32)>) };
+    if let Some(info) = monitor_info(monitor) {
+        monitors.push(info);
+    }
+    BOOL(1)
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<(MONITORINFOEXW, f32)> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     let info_ptr = (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>();
@@ -454,9 +582,31 @@ unsafe extern "system" fn collect_monitor(
         let mut x = 96;
         let mut y = 96;
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
-        monitors.push((info, dpi_scale(x)));
+        return Some((info, dpi_scale(x)));
     }
-    BOOL(1)
+    None
+}
+
+fn monitor_name(info: &MONITORINFOEXW) -> String {
+    let end = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    String::from_utf16_lossy(&info.szDevice[..end])
+}
+
+fn logical_work_rect(info: &MONITORINFOEXW, dpi: f32) -> RectF {
+    logical_monitor_rect(info.monitorInfo.rcWork, dpi)
+}
+
+fn logical_monitor_rect(rect: RECT, dpi: f32) -> RectF {
+    RectF {
+        x: rect.left as f32 / dpi,
+        y: rect.top as f32 / dpi,
+        w: (rect.right - rect.left) as f32 / dpi,
+        h: (rect.bottom - rect.top) as f32 / dpi,
+    }
 }
 
 impl Drop for IslandWindow {
@@ -509,8 +659,54 @@ unsafe extern "system" fn window_proc(
         Rc::from_raw(raw)
     };
     let event = match msg {
+        WM_NCCALCSIZE if state.panel => return LRESULT(0),
+        WM_GETMINMAXINFO if state.panel && lparam.0 != 0 => {
+            let bound = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            let dpi = state.scale.get();
+            bound.ptMinTrackSize.x = (780.0 * dpi).round() as i32;
+            bound.ptMinTrackSize.y = (540.0 * dpi).round() as i32;
+            return LRESULT(0);
+        }
+        WM_SIZE if state.panel => WinEvent::Resized,
+        WM_CHAR if state.panel => WinEvent::TextInput(wparam.0 as u16),
+        WM_KEYDOWN if state.panel && wparam.0 as u32 == 0x1b => WinEvent::Escape,
+        WM_KEYDOWN
+            if state.panel
+                && wparam.0 as u32 == 0x53
+                && (unsafe { GetAsyncKeyState(0x11) }) < 0 =>
+        {
+            WinEvent::SaveShortcut
+        }
         WM_NCHITTEST => {
             let mut client = message_point(lparam);
+            if state.panel && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
+                let mut rect = RECT::default();
+                if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                    let margin = (6.0 * state.scale.get()).round() as i32;
+                    let left = client.x < margin;
+                    let right = client.x >= rect.right - margin;
+                    let top = client.y < margin;
+                    let bottom = client.y >= rect.bottom - margin;
+                    let code = match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT as i32,
+                        (_, true, true, _) => HTTOPRIGHT as i32,
+                        (true, _, _, true) => HTBOTTOMLEFT as i32,
+                        (_, true, _, true) => HTBOTTOMRIGHT as i32,
+                        (true, _, _, _) => HTLEFT as i32,
+                        (_, true, _, _) => HTRIGHT as i32,
+                        (_, _, true, _) => HTTOP as i32,
+                        (_, _, _, true) => HTBOTTOM as i32,
+                        _ if client.y < (66.0 * state.scale.get()) as i32
+                            && client.x < rect.right - (94.0 * state.scale.get()) as i32 =>
+                        {
+                            HTCAPTION as i32
+                        }
+                        _ => HTCLIENT as i32,
+                    };
+                    return LRESULT(code as isize);
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
             let cb = state.hit_test.borrow().clone();
             let hit = !state.passthrough.get()
                 && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool()
@@ -522,7 +718,7 @@ unsafe extern "system" fn window_proc(
                 });
             return LRESULT((if hit { HTCLIENT as i32 } else { HTTRANSPARENT }) as isize);
         }
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if !state.panel => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
         | WM_MBUTTONDOWN | WM_MBUTTONUP => {
             let client = message_point(lparam);
@@ -545,7 +741,12 @@ unsafe extern "system" fn window_proc(
                             .tracking
                             .set(unsafe { TrackMouseEvent(&mut tracking) }.is_ok());
                     }
-                    WinEvent::MouseMove { logical, screen }
+                    // MK_LBUTTON is the logical primary button in a mouse message.
+                    WinEvent::MouseMove {
+                        logical,
+                        screen,
+                        left_down: wparam.0 & 1 != 0,
+                    }
                 }
                 WM_LBUTTONDOWN => WinEvent::MouseDown {
                     button: MouseButton::Left,
@@ -583,9 +784,21 @@ unsafe extern "system" fn window_proc(
             state.tracking.set(false);
             WinEvent::MouseLeave
         }
-        WM_MOUSEWHEEL => WinEvent::MouseWheel {
-            delta: (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32,
-        },
+        WM_CANCELMODE => {
+            let _ = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            WinEvent::CancelPointer
+        }
+        WM_CAPTURECHANGED => WinEvent::CancelPointer,
+        WM_MOUSEWHEEL => {
+            let mut client = message_point(lparam);
+            if !unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
+                return LRESULT(0);
+            }
+            WinEvent::MouseWheel {
+                delta: (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32,
+                logical: physical_to_logical(client.x, client.y, state.scale.get()),
+            }
+        }
         WM_HOTKEY => WinEvent::Hotkey {
             id: wparam.0 as i32,
         },
@@ -628,6 +841,14 @@ unsafe extern "system" fn window_proc(
             WinEvent::DpiChanged { scale }
         }
         WM_CLOSE => WinEvent::Quit,
+        other if other != 0 && other == state.shellhook_msg.get() => {
+            const HSHELL_FLASH: usize = 0x8006;
+            if wparam.0 == HSHELL_FLASH && lparam.0 != 0 {
+                WinEvent::ShellFlash { hwnd: lparam.0 }
+            } else {
+                return LRESULT(0);
+            }
+        }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     };
     state.events.borrow_mut().push(event);

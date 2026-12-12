@@ -155,17 +155,9 @@ pub fn foreign_topmost_blockers(self_hwnd: isize, dpi_scale: f32) -> Vec<RectF> 
                 let width = rect.right.saturating_sub(rect.left);
                 let height = rect.bottom.saturating_sub(rect.top);
                 if width > 8 && height > 8 {
-                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut info = MONITORINFO {
-                        cbSize: size_of::<MONITORINFO>() as u32,
-                        ..Default::default()
-                    };
-                    let _ = GetMonitorInfoW(monitor, &mut info);
-                    let origin_x = info.rcMonitor.left as f32;
-                    let origin_y = info.rcMonitor.top as f32;
                     scan.rects.push(RectF {
-                        x: origin_x + (rect.left as f32 - origin_x) / scan.scale,
-                        y: origin_y + (rect.top as f32 - origin_y) / scan.scale,
+                        x: rect.left as f32 / scan.scale,
+                        y: rect.top as f32 / scan.scale,
                         w: width as f32 / scan.scale,
                         h: height as f32 / scan.scale,
                     });
@@ -273,6 +265,77 @@ pub fn query_radios() -> RadioState {
     .unwrap_or_default()
 }
 
+pub fn set_wifi_enabled(on: bool) -> bool {
+    set_radio_kind(RadioKind::WiFi, on)
+}
+
+pub fn set_bluetooth_enabled(on: bool) -> bool {
+    set_radio_kind(RadioKind::Bluetooth, on)
+}
+
+fn set_radio_kind(kind: RadioKind, on: bool) -> bool {
+    crate::on_winrt(move || {
+        let _ = Radio::RequestAccessAsync().and_then(|op| op.get());
+        let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.get()) else {
+            return false;
+        };
+        let target = if on {
+            NativeRadioState::On
+        } else {
+            NativeRadioState::Off
+        };
+        let mut changed = false;
+        for index in 0..radios.Size().unwrap_or(0) {
+            let Ok(radio) = radios.GetAt(index) else {
+                continue;
+            };
+            if radio.Kind() == Ok(kind)
+                && radio.SetStateAsync(target).and_then(|op| op.get()).is_ok()
+            {
+                changed = true;
+            }
+        }
+        changed
+    })
+    .unwrap_or(false)
+}
+
+/// Reads laptop internal display brightness (0..=100) via WMI `WmiMonitorBrightness`.
+pub fn query_brightness() -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim().parse::<u32>().ok().map(|v| v.min(100))
+}
+
+/// Sets laptop internal display brightness (0..=100) via WMI `WmiMonitorBrightnessMethods`.
+pub fn set_brightness(pct: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let pct = pct.min(100);
+    let script = format!(
+        "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1) | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=0;Brightness={pct}}} | Out-Null"
+    );
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +366,12 @@ mod tests {
             nearest_free_center(50.0, 10.0, 0.0, 100.0, &[(55.0, 120.0)], 3.0),
             Some(42.0)
         );
+    }
+
+    #[test]
+    fn repeated_winrt_radio_queries_do_not_crash() {
+        let _ = query_radios();
+        let _ = query_radios();
     }
 
     #[test]

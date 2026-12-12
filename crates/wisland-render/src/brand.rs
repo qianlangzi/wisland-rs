@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -10,23 +10,27 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
+    IWICBitmapSource, WICBitmapInterpolationModeFant, WICBitmapInterpolationModeCubic,
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::PCWSTR;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
+};
 use wisland_core::shape::RectF;
 use wisland_core::theme::kind_color;
 
 use crate::compact::d2d_color;
 
-const KIND_FILES: &[(&str, &str)] = &[
-    ("qq", "qq.png"),
-    ("wechat", "wechat.png"),
-    ("mail", "mail.png"),
-    ("feishu", "feishu.png"),
-    ("dingtalk", "dingtalk.png"),
-    ("dsh", "deepseek.png"),
+const KIND_IMAGES: &[(&str, &[u8])] = &[
+    ("wisland", include_bytes!("../../../assets/logo.png")),
+    ("qq", include_bytes!("../../../assets/qq.png")),
+    ("wechat", include_bytes!("../../../assets/wechat.png")),
+    ("mail", include_bytes!("../../../assets/mail.png")),
+    ("feishu", include_bytes!("../../../assets/feishu.png")),
+    ("dingtalk", include_bytes!("../../../assets/dingtalk.png")),
+    ("dsh", include_bytes!("../../../assets/deepseek.png")),
 ];
 
 #[derive(Clone, Default)]
@@ -36,7 +40,20 @@ pub struct BrandIcons {
 
 impl BrandIcons {
     pub fn load(ctx: &ID2D1DeviceContext) -> Self {
+        struct Apartment(bool);
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
         let mut bitmaps = HashMap::new();
+        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if result.is_err() && result != RPC_E_CHANGED_MODE {
+            return Self { bitmaps };
+        }
+        let _apartment = Apartment(result.is_ok());
         let Ok(factory) = (unsafe {
             CoCreateInstance::<_, IWICImagingFactory>(
                 &CLSID_WICImagingFactory,
@@ -46,13 +63,9 @@ impl BrandIcons {
         }) else {
             return Self { bitmaps };
         };
-        let Some(dir) = find_assets_dir() else {
-            return Self { bitmaps };
-        };
-        for &(kind, file) in KIND_FILES {
-            let path = dir.join(file);
-            if let Some(bmp) = load_png_bitmap(ctx, &factory, &path) {
-                bitmaps.insert(kind, bmp);
+        for &(kind, bytes) in KIND_IMAGES {
+            if let Some(bitmap) = load_image(ctx, &factory, bytes).map(|(bitmap, _)| bitmap) {
+                bitmaps.insert(kind, bitmap);
             }
         }
         Self { bitmaps }
@@ -63,67 +76,54 @@ impl BrandIcons {
     }
 }
 
-fn find_assets_dir() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().skip(1).take(4) {
-            let cand = ancestor.join("assets");
-            if cand.join("qq.png").exists() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let cand = cwd.join("assets");
-        if cand.join("qq.png").exists() {
-            return Some(cand);
-        }
-    }
-    None
-}
-
-fn load_png_bitmap(
+pub(crate) fn load_image(
     ctx: &ID2D1DeviceContext,
     factory: &IWICImagingFactory,
-    path: &Path,
-) -> Option<ID2D1Bitmap1> {
-    if !path.exists() {
-        return None;
-    }
-    let wide: Vec<u16> = path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    bytes: &[u8],
+) -> Option<(ID2D1Bitmap1, wisland_core::theme::Rgba)> {
     unsafe {
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
         let decoder = factory
-            .CreateDecoderFromFilename(
-                PCWSTR(wide.as_ptr()),
-                None,
-                windows::Win32::Foundation::GENERIC_READ,
-                WICDecodeMetadataCacheOnLoad,
-            )
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
             .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &frame,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let mut width = 0u32;
-        let mut height = 0u32;
-        converter.GetSize(&mut width, &mut height).ok()?;
-        if width == 0 || height == 0 {
+        let frame: IWICBitmapSource = decoder.GetFrame(0).ok()?.into();
+        bitmap_from_source(ctx, factory, &frame)
+    }
+}
+
+pub(crate) fn bitmap_from_source(
+    ctx: &ID2D1DeviceContext,
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+) -> Option<(ID2D1Bitmap1, wisland_core::theme::Rgba)> {
+    unsafe {
+        let (mut width, mut height) = (0u32, 0u32);
+        source.GetSize(&mut width, &mut height).ok()?;
+        let largest = width.max(height);
+        if width == 0 || height == 0 || largest > 16_384 {
             return None;
         }
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter.Initialize(
+            source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+            None, 0.0, WICBitmapPaletteTypeCustom,
+        ).ok()?;
+        let scaler = factory.CreateBitmapScaler().ok()?;
+        let decoded: &IWICBitmapSource = if largest > 256 {
+            width = (width * 256 / largest).max(1);
+            height = (height * 256 / largest).max(1);
+            scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeFant)
+                .or_else(|_| scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeCubic))
+                .ok()?;
+            &scaler
+        } else {
+            &converter
+        };
         let stride = width * 4;
         let mut buf = vec![0u8; (stride * height) as usize];
-        converter.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
+        decoded.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
+        let tint = cover_color(&buf);
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -133,14 +133,89 @@ fn load_png_bitmap(
             dpiY: 96.0,
             ..Default::default()
         };
-        ctx.CreateBitmap(
+        let bitmap = ctx.CreateBitmap(
             D2D_SIZE_U { width, height },
             Some(buf.as_ptr().cast()),
             stride,
             &props,
         )
-        .ok()
+        .ok()?;
+        Some((bitmap, tint))
     }
+}
+
+fn cover_color(bgra: &[u8]) -> wisland_core::theme::Rgba {
+    use wisland_core::theme::Rgba;
+    // 12-hue-bin weighted accent extraction matching compact.py::extract_accent_color
+    let mut bins = [[0.0f64; 4]; 12];
+    let mut all = [0.0f64; 4];
+    for px in bgra.chunks_exact(4) {
+        let a = px[3] as f64 / 255.0;
+        if a < 0.2 {
+            continue;
+        }
+        // Un-premultiply PBGRA to straight RGB in [0, 1]
+        let r = (px[2] as f64 / 255.0 / a).clamp(0.0, 1.0);
+        let g = (px[1] as f64 / 255.0 / a).clamp(0.0, 1.0);
+        let b = (px[0] as f64 / 255.0 / a).clamp(0.0, 1.0);
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let v = max_c;
+        if !(0.12..=0.97).contains(&v) {
+            continue;
+        }
+        all[0] += r;
+        all[1] += g;
+        all[2] += b;
+        all[3] += 1.0;
+        let delta = max_c - min_c;
+        let s = if max_c > 1e-6 { delta / max_c } else { 0.0 };
+        if delta > 1e-6 && s >= 0.18 {
+            let mut h = if (max_c - r).abs() < 1e-9 {
+                ((g - b) / delta).rem_euclid(6.0) / 6.0
+            } else if (max_c - g).abs() < 1e-9 {
+                ((b - r) / delta + 2.0) / 6.0
+            } else {
+                ((r - g) / delta + 4.0) / 6.0
+            };
+            if h >= 1.0 {
+                h = 0.0;
+            }
+            let idx = ((h * 12.0) as usize).min(11);
+            let w = s * s * (0.35 + 0.65 * v);
+            bins[idx][0] += r * w;
+            bins[idx][1] += g * w;
+            bins[idx][2] += b * w;
+            bins[idx][3] += w;
+        }
+    }
+    let best = bins
+        .iter()
+        .max_by(|a, b| a[3].total_cmp(&b[3]))
+        .copied()
+        .unwrap_or([0.0; 4]);
+    let [r, g, b] = if best[3] > 0.0 {
+        [best[0] / best[3], best[1] / best[3], best[2] / best[3]]
+    } else if all[3] > 0.0 {
+        [all[0] / all[3], all[1] / all[3], all[2] / all[3]]
+    } else {
+        return Rgba::new(0, 0, 0, 0);
+    };
+    // Boost saturation & value slightly for luminous glow (home.py:290-291)
+    let high = r.max(g).max(b);
+    let low = r.min(g).min(b);
+    if high - low < 0.001 {
+        let gray = (high * 255.0).max(170.0).round() as u8;
+        return Rgba::new(gray, gray, gray, 255);
+    }
+    let value = high.max(170.0 / 255.0);
+    let saturation = (1.4 * (high - low) / high + 40.0 / 255.0).min(1.0);
+    let out = [r, g, b].map(|v| {
+        (value * (1.0 - saturation * (high - v) / (high - low)) * 255.0)
+            .clamp(0.0, 255.0)
+            .round() as u8
+    });
+    Rgba::new(out[0], out[1], out[2], 255)
 }
 
 /// Paints a brand icon chip matching `wisland/ui/brand.py::paint_icon_chip`:

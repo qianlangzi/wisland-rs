@@ -43,6 +43,38 @@ pub struct IslandPaths {
     pub drip: Option<Vec<PathCmd>>,
 }
 
+impl IslandPaths {
+    /// Conservative bounds including the liquid bridge, droplets and Bézier control points.
+    pub fn bounds(&self, mut bounds: RectF) -> RectF {
+        let (mut right, mut bottom) = (bounds.x + bounds.w, bounds.y + bounds.h);
+        let mut include = |point: PointF| {
+            bounds.x = bounds.x.min(point.x);
+            bounds.y = bounds.y.min(point.y);
+            right = right.max(point.x);
+            bottom = bottom.max(point.y);
+        };
+        for command in self
+            .body
+            .iter()
+            .chain(self.neck.iter().flatten())
+            .chain(self.drip.iter().flatten())
+        {
+            match *command {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => include(p),
+                PathCmd::CubicTo(a, b, p) => {
+                    include(a);
+                    include(b);
+                    include(p);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        bounds.w = right - bounds.x;
+        bounds.h = bottom - bounds.y;
+        bounds
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct IslandGeometry {
     pub cx: Spring,
@@ -59,6 +91,7 @@ pub struct IslandGeometry {
     pub motion_mode: MotionMode,
     bounds: RectF,
     compact_size: (f32, f32),
+    layout_scale: f32,
     neck_edge: Option<Edge>,
     drip_origin: Option<(Edge, f32, f32)>,
 }
@@ -113,15 +146,30 @@ impl IslandGeometry {
             motion_mode: MotionMode::Full,
             bounds,
             compact_size: (width, height),
+            layout_scale: 1.0,
             neck_edge: Some(edge),
             drip_origin: None,
+        }
+    }
+
+    pub fn set_layout_scale(&mut self, scale: f32) {
+        self.layout_scale = scale;
+    }
+
+    pub fn set_compact_size(&mut self, width: f32, height: f32) {
+        self.compact_size = (width, height);
+        if !self.expanded {
+            self.set_expanded(false, 0.0);
         }
     }
 
     pub fn set_expanded(&mut self, expanded: bool, content_height: f32) {
         self.expanded = expanded;
         let (width, height) = if expanded {
-            (EXP_W, PAD - 2.0 + NAV_H + 8.0 + content_height + PAD)
+            (
+                EXP_W * self.layout_scale,
+                PAD - 2.0 + NAV_H + 8.0 + content_height + PAD,
+            )
         } else {
             self.compact_size
         };
@@ -129,7 +177,7 @@ impl IslandGeometry {
         self.h.to(height, None, None);
         self.radius.to(base_radius(width, height), None, None);
         if self.mode == IslandMode::Snapping {
-            self.snap_to(self.edge);
+            self.snap_to_at(self.edge, PointF::new(self.cx.target, self.cy.target));
         }
     }
 
@@ -150,18 +198,68 @@ impl IslandGeometry {
         }
     }
 
+    pub fn change_work_area(&mut self, bounds: RectF, center: PointF) {
+        self.bounds = bounds;
+        self.cx.snap(center.x);
+        self.cy.snap(center.y);
+        self.neck_edge = None;
+        self.neck_strength.snap(0.0);
+        self.drip_origin = None;
+        self.drip_r.snap(0.0);
+    }
+
+    /// Expresses the current animation in the rendering window's coordinate system.
+    pub fn relative_to(&self, origin: PointF) -> Self {
+        let mut local = self.clone();
+        local.bounds.x -= origin.x;
+        local.bounds.y -= origin.y;
+        local.cx.x -= origin.x;
+        local.cx.target -= origin.x;
+        local.cy.x -= origin.y;
+        local.cy.target -= origin.y;
+        if let Some((edge, line, along)) = &mut local.drip_origin {
+            let (normal, tangent) = if edge.is_horizontal() {
+                (origin.y, origin.x)
+            } else {
+                (origin.x, origin.y)
+            };
+            *line -= normal;
+            *along -= tangent;
+        }
+        local
+    }
+
     pub fn end_drag(&mut self) {
-        let rect = self.rect();
+        let center = PointF::new(self.cx.target, self.cy.target);
+        let rect = RectF {
+            x: center.x - self.w.x / 2.0,
+            y: center.y - self.h.x / 2.0,
+            ..self.rect()
+        };
         let weight =
             |edge: Edge| self.gap(edge, rect) * if edge.is_horizontal() { 1.0 } else { 1.35 };
         let edge = EDGES
             .into_iter()
             .min_by(|&lhs, &rhs| weight(lhs).total_cmp(&weight(rhs)))
             .unwrap();
-        self.snap_to(edge);
+        self.snap_to_at(edge, center);
     }
 
     pub fn snap_to(&mut self, edge: Edge) {
+        let center = PointF::new(self.cx.x, self.cy.x);
+        self.snap_to_at(edge, center);
+    }
+
+    pub fn slide_to(&mut self, along: f32) {
+        let center = if self.edge.is_horizontal() {
+            PointF::new(along, self.cy.x)
+        } else {
+            PointF::new(self.cx.x, along)
+        };
+        self.snap_to_at(self.edge, center);
+    }
+
+    fn snap_to_at(&mut self, edge: Edge, center: PointF) {
         if self.neck_edge.is_some_and(|current| current != edge) {
             self.break_neck();
         }
@@ -170,7 +268,7 @@ impl IslandGeometry {
         let along = clamp_along(
             self.bounds,
             edge,
-            edge.along(PointF::new(self.cx.x, self.cy.x)),
+            edge.along(center),
             self.w.target,
             self.h.target,
         );

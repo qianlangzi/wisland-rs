@@ -10,13 +10,15 @@ use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{NAV_H, PAD};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
+use crate::home_images::HomeImages;
+use crate::home_view::{HomeLayout, HomeView, paint_home_page};
 use crate::brand::BrandIcons;
 use crate::compact::{TextFormats, d2d_color};
 use crate::pages_m4::{
-    M4PagesData, paint_controls_page, paint_home_page, paint_messages_page, paint_stocks_page,
-    paint_weather_page,
+    ControlAction, ControlsLayout, M4PagesData, paint_controls_page, paint_messages_page,
+    paint_stocks_page,
 };
-use crate::settings_view::{SettingsViewState, paint_settings_view};
+use crate::weather_view::{WeatherAction, WeatherHeader, paint_weather_page, weather_header};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageKey {
@@ -121,8 +123,17 @@ pub struct ClipboardCardView {
     pub id: String,
     pub preview: String,
     pub is_image: bool,
+    pub image_path: String,
     pub pinned: bool,
     pub time_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardTarget {
+    Clear,
+    Copy(String),
+    Pin(String),
+    Delete(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -138,6 +149,8 @@ pub struct TranslatePageView {
 #[derive(Clone, Debug)]
 pub struct ExpandedRenderState {
     pub active_tab: PageKey,
+    pub nav_from: PageKey,
+    pub nav_progress: f32,
     pub visible_tabs: Vec<PageKey>,
     pub hover_tab: Option<PageKey>,
     pub msg_badge_count: usize,
@@ -146,18 +159,22 @@ pub struct ExpandedRenderState {
     pub knowledge_cards: Vec<KnowledgeCardView>,
     pub clipboard_cards: Vec<ClipboardCardView>,
     pub knowledge_offset: usize,
-    pub clipboard_offset: usize,
+    pub clipboard_scroll: f32,
+    pub clipboard_hover: Option<ClipboardTarget>,
+    pub clipboard_copied_id: Option<String>,
     pub translate: TranslatePageView,
     pub media_summary: String,
     pub volume_pct: u32,
     pub m4: M4PagesData,
-    pub settings: SettingsViewState,
+    pub home: HomeView,
 }
 
 impl Default for ExpandedRenderState {
     fn default() -> Self {
         Self {
             active_tab: PageKey::Home,
+            nav_from: PageKey::Home,
+            nav_progress: 1.0,
             visible_tabs: PageKey::ALL.to_vec(),
             hover_tab: None,
             msg_badge_count: 0,
@@ -166,7 +183,9 @@ impl Default for ExpandedRenderState {
             knowledge_cards: Vec::new(),
             clipboard_cards: Vec::new(),
             knowledge_offset: 0,
-            clipboard_offset: 0,
+            clipboard_scroll: 0.0,
+            clipboard_hover: None,
+            clipboard_copied_id: None,
             translate: TranslatePageView {
                 platform_label: "DeepSeek · deepseek-flash".into(),
                 target_lang: "简体中文".into(),
@@ -178,7 +197,7 @@ impl Default for ExpandedRenderState {
             media_summary: "暂无正在播放的媒体".into(),
             volume_pct: 50,
             m4: M4PagesData::default(),
-            settings: SettingsViewState::default(),
+            home: HomeView::default(),
         }
     }
 }
@@ -186,9 +205,16 @@ impl Default for ExpandedRenderState {
 #[derive(Clone, Debug, Default)]
 pub struct ExpandedHitZones {
     pub tabs: Vec<(PageKey, RectF)>,
+    pub nav_pill: Option<RectF>,
     pub search_btn: Option<RectF>,
     pub settings_btn: Option<RectF>,
+    pub home: Option<HomeLayout>,
+    pub clipboard_clear_btn: Option<RectF>,
+    pub clipboard_viewport: Option<RectF>,
+    pub clipboard_max_scroll: f32,
     pub clipboard_cards: Vec<(String, RectF)>,
+    pub clipboard_pins: Vec<(String, RectF)>,
+    pub clipboard_deletes: Vec<(String, RectF)>,
     pub knowledge_cards: Vec<(String, RectF)>,
     pub knowledge_filters: Vec<(&'static str, RectF)>,
     pub translate_clip_btn: Option<RectF>,
@@ -198,16 +224,28 @@ pub struct ExpandedHitZones {
     pub media_play: Option<RectF>,
     pub media_next: Option<RectF>,
     pub media_timeline: Option<RectF>,
+    pub message_buttons: Option<(RectF, RectF)>,
     pub message_tiles: Vec<(String, RectF)>,
-    pub launcher_tiles: Vec<(String, RectF)>,
+    weather_buttons: Option<WeatherHeader>,
     pub stock_subtabs: Vec<(usize, RectF)>,
     pub stock_action_btn: Option<RectF>,
     pub stock_research_report: Option<RectF>,
+    pub controls: Option<ControlsLayout>,
     pub volume_slider: Option<RectF>,
     pub clash_modes: Vec<(&'static str, RectF)>,
 }
 
 impl ExpandedHitZones {
+    pub fn hit_message_action(&self, point: PointF) -> Option<usize> {
+        let (add, clear) = self.message_buttons?;
+        [add, clear]
+            .into_iter()
+            .position(|rect| contains(rect, point))
+    }
+
+    pub fn hit_weather(&self, point: PointF) -> Option<WeatherAction> {
+        self.weather_buttons.as_ref()?.hit(point)
+    }
     pub fn hit_tab(&self, pt: PointF) -> Option<PageKey> {
         self.tabs
             .iter()
@@ -216,10 +254,40 @@ impl ExpandedHitZones {
     }
 
     pub fn hit_clipboard_card(&self, pt: PointF) -> Option<&str> {
+        if let Some(vp) = self.clipboard_viewport
+            && !contains(vp, pt)
+        {
+            return None;
+        }
         self.clipboard_cards
             .iter()
             .find(|(_, r)| contains(*r, pt))
             .map(|(id, _)| id.as_str())
+    }
+
+    pub fn hit_clipboard_target(&self, pt: PointF) -> Option<ClipboardTarget> {
+        if self.clipboard_clear_btn.is_some_and(|r| contains(r, pt)) {
+            return Some(ClipboardTarget::Clear);
+        }
+        if let Some(vp) = self.clipboard_viewport
+            && !contains(vp, pt)
+        {
+            return None;
+        }
+        if let Some((id, _)) = self.clipboard_pins.iter().find(|(_, r)| contains(*r, pt)) {
+            return Some(ClipboardTarget::Pin(id.clone()));
+        }
+        if let Some((id, _)) = self
+            .clipboard_deletes
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+        {
+            return Some(ClipboardTarget::Delete(id.clone()));
+        }
+        self.clipboard_cards
+            .iter()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(id, _)| ClipboardTarget::Copy(id.clone()))
     }
 
     pub fn hit_knowledge_card(&self, pt: PointF) -> Option<&str> {
@@ -248,13 +316,6 @@ impl ExpandedHitZones {
             .map(|(kind, _)| kind.as_str())
     }
 
-    pub fn hit_launcher(&self, pt: PointF) -> Option<&str> {
-        self.launcher_tiles
-            .iter()
-            .find(|(_, r)| contains(*r, pt))
-            .map(|(p, _)| p.as_str())
-    }
-
     pub fn hit_stock_subtab(&self, pt: PointF) -> Option<usize> {
         self.stock_subtabs
             .iter()
@@ -269,6 +330,10 @@ impl ExpandedHitZones {
     pub fn hit_stock_research_report(&self, pt: PointF) -> bool {
         self.stock_research_report
             .is_some_and(|rect| contains(rect, pt))
+    }
+
+    pub fn hit_control(&self, pt: PointF, data: &M4PagesData) -> Option<ControlAction> {
+        self.controls.as_ref()?.hit(pt, data)
     }
 
     pub fn hit_volume_ratio(&self, pt: PointF) -> Option<f32> {
@@ -316,12 +381,84 @@ impl ExpandedHitZones {
     }
 
     pub fn hit_settings(&self, pt: PointF) -> bool {
-        self.settings_btn.is_some_and(|r| contains(r, pt))
+        [self.settings_btn]
+            .into_iter()
+            .flatten()
+            .any(|r| contains(r, pt))
     }
 }
 
 fn contains(r: RectF, pt: PointF) -> bool {
     pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h
+}
+
+fn lerp_rect(start: RectF, end: RectF, amount: f32) -> RectF {
+    let mix = |a: f32, b: f32| a + (b - a) * amount.clamp(0.0, 1.0);
+    RectF {
+        x: mix(start.x, end.x),
+        y: mix(start.y, end.y),
+        w: mix(start.w, end.w),
+        h: mix(start.h, end.h),
+    }
+}
+
+fn tab_rects(body: RectF, tabs: &[PageKey], active: PageKey) -> Vec<(PageKey, RectF)> {
+    let nav_y = body.y + PAD - 2.0;
+    let nav_h = NAV_H;
+    let right_reserved = if active == PageKey::Knowledge {
+        70.0
+    } else {
+        36.0
+    };
+    let tab_h = nav_h - 4.0;
+    let tab_y = nav_y + 2.0;
+    let widths: Vec<f32> = tabs
+        .iter()
+        .map(|&k| {
+            if k == active {
+                34.0 + (k.label().chars().count() as f32) * 12.5 + 46.0
+            } else {
+                34.0
+            }
+        })
+        .collect();
+    let n = widths.len();
+    let sum_w: f32 = widths.iter().sum();
+    let content_width = body.w - PAD * 2.0;
+    let (left, gap) = if n > 1 && tabs.first() == Some(&PageKey::Home) && content_width >= 480.0 {
+        // Match the original nav row: the first icon is over the 200 px player card.
+        let left = 100.0 - widths[0] / 2.0;
+        let last =
+            (content_width - 100.0 + widths[n - 1] / 2.0).min(content_width - right_reserved - 2.0);
+        (left, ((last - left - sum_w) / (n as f32 - 1.0)).max(8.0))
+    } else {
+        let gap = if n > 1 {
+            ((content_width - right_reserved - sum_w) / (n as f32 - 1.0)).clamp(4.0, 16.0)
+        } else {
+            0.0
+        };
+        let total_width = sum_w + gap * n.saturating_sub(1) as f32;
+        let left = ((content_width - total_width) * 0.5)
+            .min(content_width - right_reserved - total_width)
+            .max(2.0);
+        (left, gap)
+    };
+    let mut tx = body.x + PAD + left;
+    let mut output = Vec::with_capacity(n);
+    for (&key, &w) in tabs.iter().zip(&widths) {
+        output.push((
+            key,
+            RectF {
+                x: tx,
+                y: tab_y,
+                w,
+                h: tab_h,
+            },
+        ));
+        tx += w + gap;
+    }
+
+    output
 }
 
 /// Computes layout hit zones for the expanded NavBar and active page (pure geometry, testable).
@@ -340,7 +477,6 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         h: btn_s,
     };
     zones.settings_btn = Some(settings_r);
-    let mut right_reserved = btn_s + 6.0;
     if state.active_tab == PageKey::Knowledge {
         zones.search_btn = Some(RectF {
             x: settings_r.x - 4.0 - btn_s,
@@ -348,46 +484,27 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             w: btn_s,
             h: btn_s,
         });
-        right_reserved += btn_s + 4.0;
     }
 
-    // Centered NavBar tabs matching wisland/ui/nav.py (ICON_W=34, GAP=16, only active expands)
-    let tab_h = nav_h - 4.0;
-    let tab_y = nav_y + 2.0;
-    let widths: Vec<f32> = state
-        .visible_tabs
+    zones.tabs = tab_rects(body, &state.visible_tabs, state.active_tab);
+    zones.nav_pill = zones
+        .tabs
         .iter()
-        .map(|&k| {
-            if k == state.active_tab {
-                34.0 + (k.label().chars().count() as f32) * 13.0 + 26.0
-            } else {
-                34.0
-            }
-        })
-        .collect();
-    let n = widths.len();
-    let sum_w: f32 = widths.iter().sum();
-    let avail_w = (body.w - PAD * 2.0 - right_reserved - 8.0).max(120.0);
-    let gap = if n > 1 {
-        ((avail_w - sum_w) / (n as f32 - 1.0)).clamp(6.0, 16.0)
-    } else {
-        0.0
-    };
-    let total_w = sum_w + gap * (n.saturating_sub(1) as f32);
-    let ideal_left = body.x + (body.w - total_w) * 0.5;
-    let max_left = body.x + body.w - PAD - right_reserved - total_w;
-    let mut tx = ideal_left.min(max_left).max(body.x + PAD + 2.0);
-    for (&key, &w) in state.visible_tabs.iter().zip(&widths) {
-        zones.tabs.push((
-            key,
-            RectF {
-                x: tx,
-                y: tab_y,
-                w,
-                h: tab_h,
-            },
-        ));
-        tx += w + gap;
+        .find(|(page, _)| *page == state.active_tab)
+        .map(|(_, rect)| *rect);
+    if state.nav_progress < 1.0 {
+        let previous = tab_rects(body, &state.visible_tabs, state.nav_from);
+        if let Some(start) = previous
+            .iter()
+            .find(|(page, _)| *page == state.nav_from)
+            .map(|(_, rect)| *rect)
+            && let Some(end) = zones.nav_pill
+        {
+            zones.nav_pill = Some(lerp_rect(start, end, state.nav_progress));
+        }
+        for ((_, current), (_, start)) in zones.tabs.iter_mut().zip(previous) {
+            *current = lerp_rect(start, *current, state.nav_progress);
+        }
     }
 
     let content = RectF {
@@ -397,34 +514,73 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         h: (body.h - (PAD - 2.0) - nav_h - 8.0 - PAD).max(40.0),
     };
 
-    if state.settings.open {
-        return zones;
-    }
-
     match state.active_tab {
+        PageKey::Weather => {
+            zones.weather_buttons = Some(weather_header(
+                content,
+                &state.m4.weather_cities,
+                state.m4.weather_selected,
+            ))
+        }
         PageKey::Clipboard => {
-            let col_gap = 10.0;
-            let row_gap = 10.0;
-            let card_w = (content.w - col_gap) * 0.5;
-            let card_h = 84.0;
-            for (i, item) in state
-                .clipboard_cards
-                .iter()
-                .skip(state.clipboard_offset)
-                .take(6)
-                .enumerate()
-            {
+            if !state.clipboard_cards.is_empty() {
+                zones.clipboard_clear_btn = Some(RectF {
+                    x: content.x + content.w - 86.0,
+                    y: content.y,
+                    w: 72.0,
+                    h: 28.0,
+                });
+            }
+            let viewport = RectF {
+                x: content.x,
+                y: content.y + 34.0,
+                w: content.w,
+                h: (content.h - 34.0).max(0.0),
+            };
+            zones.clipboard_viewport = Some(viewport);
+            let margin_l = 22.0;
+            let margin_r = 26.0;
+            let col_gap = 20.0;
+            let row_gap = 18.0;
+            let grid_w = (viewport.w - margin_l - margin_r).max(160.0);
+            let card_w = (grid_w - col_gap) * 0.5;
+            let card_h = (card_w * 0.82).clamp(150.0, 210.0);
+            let rows = state.clipboard_cards.len().div_ceil(2);
+            let total_h = if rows == 0 {
+                0.0
+            } else {
+                rows as f32 * card_h + (rows.saturating_sub(1)) as f32 * row_gap + 12.0
+            };
+            let max_scroll = (total_h - viewport.h).max(0.0);
+            zones.clipboard_max_scroll = max_scroll;
+            let scroll = state.clipboard_scroll.clamp(0.0, max_scroll);
+            for (i, item) in state.clipboard_cards.iter().enumerate() {
                 let col = (i % 2) as f32;
                 let row = (i / 2) as f32;
                 let r = RectF {
-                    x: content.x + col * (card_w + col_gap),
-                    y: content.y + row * (card_h + row_gap),
+                    x: viewport.x + margin_l + col * (card_w + col_gap),
+                    y: viewport.y + 2.0 + row * (card_h + row_gap) - scroll,
                     w: card_w,
                     h: card_h,
                 };
-                if r.y + r.h <= content.y + content.h + 4.0 {
-                    zones.clipboard_cards.push((item.id.clone(), r));
+                if r.y + r.h < viewport.y - 4.0 || r.y > viewport.y + viewport.h + 4.0 {
+                    continue;
                 }
+                let pin_r = RectF {
+                    x: r.x + r.w - 66.0,
+                    y: r.y + r.h - 34.0,
+                    w: 26.0,
+                    h: 26.0,
+                };
+                let del_r = RectF {
+                    x: r.x + r.w - 36.0,
+                    y: r.y + r.h - 34.0,
+                    w: 26.0,
+                    h: 26.0,
+                };
+                zones.clipboard_cards.push((item.id.clone(), r));
+                zones.clipboard_pins.push((item.id.clone(), pin_r));
+                zones.clipboard_deletes.push((item.id.clone(), del_r));
             }
         }
         PageKey::Knowledge => {
@@ -487,6 +643,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             });
         }
         PageKey::Messages => {
+            zones.message_buttons = Some(crate::pages_m4::message_actions(content));
             let count = state.m4.msg_counts.len().clamp(1, 6);
             let gap = 8.0;
             let slot = (content.w - gap * (count as f32 - 1.0)) / count as f32;
@@ -503,46 +660,14 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Home => {
-            // Left MediaCard (w=200, h=156) matching pages/home.py
-            let media_w = 200.0;
-            if !state.m4.media_title.is_empty() {
-                zones.media_timeline = Some(crate::pages_m4::media_timeline(content, media_w));
+            let home = HomeLayout::new(content);
+            if state.home.can_seek {
+                zones.media_timeline = Some(home.seek);
             }
-            let cx = content.x + media_w * 0.5;
-            let ctl_y = content.y + 114.0;
-            zones.media_prev = Some(RectF {
-                x: cx - 44.0 - 17.0,
-                y: ctl_y + 3.0,
-                w: 34.0,
-                h: 34.0,
-            });
-            zones.media_play = Some(RectF {
-                x: cx - 20.0,
-                y: ctl_y,
-                w: 40.0,
-                h: 40.0,
-            });
-            zones.media_next = Some(RectF {
-                x: cx + 44.0 - 17.0,
-                y: ctl_y + 3.0,
-                w: 34.0,
-                h: 34.0,
-            });
-            // Bottom LaunchStrip (y = content.y + 166, 44x44 icons, first slot is '+' button)
-            let mut lx = content.x + 50.0;
-            let ly = content.y + 166.0;
-            for tile in state.m4.launcher.iter().take(10) {
-                zones.launcher_tiles.push((
-                    tile.path.clone(),
-                    RectF {
-                        x: lx,
-                        y: ly,
-                        w: 44.0,
-                        h: 44.0,
-                    },
-                ));
-                lx += 50.0;
-            }
+            zones.media_prev = Some(home.previous);
+            zones.media_play = Some(home.play);
+            zones.media_next = Some(home.next);
+            zones.home = Some(home);
         }
         PageKey::Stocks => {
             zones.stock_action_btn =
@@ -569,41 +694,22 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Controls => {
-            // Left column (w = content.w - 280): Volume thick pill slider at top
-            let left_w = (content.w - 280.0).max(200.0);
-            zones.volume_slider = Some(RectF {
-                x: content.x,
-                y: content.y,
-                w: left_w,
-                h: 38.0,
-            });
-            // Clash Verge Segmented (w=168, h=28) inside Clash card (y = content.y + 88 + 44)
-            let seg_x = content.x + 14.0;
-            let seg_y = content.y + 88.0 + 48.0;
-            let seg_w = 56.0;
-            for (i, key) in ["rule", "global", "direct"].iter().enumerate() {
-                zones.clash_modes.push((
-                    *key,
-                    RectF {
-                        x: seg_x + i as f32 * seg_w,
-                        y: seg_y,
-                        w: seg_w,
-                        h: 28.0,
-                    },
-                ));
-            }
+            let layout = ControlsLayout::new(content);
+            zones.volume_slider = Some(layout.vol_slider);
+            zones.clash_modes = layout.clash_modes.to_vec();
+            zones.controls = Some(layout);
         }
-        _ => {}
     }
 
     zones
 }
 
 /// Paints the expanded NavBar and active page using Direct2D + DirectWrite.
-pub fn paint_expanded(
+pub(crate) fn paint_expanded(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     brands: &BrandIcons,
+    images: &HomeImages,
     body: RectF,
     palette: &Palette,
     state: &ExpandedRenderState,
@@ -616,29 +722,33 @@ pub fn paint_expanded(
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
 
+    if let Some(r) = zones.nav_pill {
+        let rad = r.h * 0.5;
+        fill_rounded(ctx, r, rad, d2d_color(palette.pill, alpha));
+        // Subtle rim_top highlight stroke matching nav.py::_paint_pill
+        let rim_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: r.x + 0.5,
+                top: r.y + 0.5,
+                right: r.x + r.w - 0.5,
+                bottom: r.y + r.h - 0.5,
+            },
+            radiusX: (rad - 0.5).max(1.0),
+            radiusY: (rad - 0.5).max(1.0),
+        };
+        unsafe {
+            if let Ok(rb) = ctx.CreateSolidColorBrush(&d2d_color(palette.rim1, 0.45 * alpha), None)
+            {
+                ctx.DrawRoundedRectangle(&rim_rr, &rb, 1.0, None);
+            }
+        }
+    }
     // 1. Top NavBar matching wisland/ui/nav.py
     for &(key, r) in &zones.tabs {
         let active = key == state.active_tab;
         let hovered = state.hover_tab == Some(key);
         let rad = r.h * 0.5;
         if active {
-            fill_rounded(ctx, r, rad, d2d_color(palette.pill, alpha));
-            // Subtle rim_top highlight stroke matching nav.py::_paint_pill
-            let rim_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: r.x + 0.5,
-                    top: r.y + 0.5,
-                    right: r.x + r.w - 0.5,
-                    bottom: r.y + r.h - 0.5,
-                },
-                radiusX: (rad - 0.5).max(1.0),
-                radiusY: (rad - 0.5).max(1.0),
-            };
-            unsafe {
-                if let Ok(rb) = ctx.CreateSolidColorBrush(&d2d_color(palette.rim1, 0.45 * alpha), None) {
-                    ctx.DrawRoundedRectangle(&rim_rr, &rb, 1.0, None);
-                }
-            }
             draw_text_aligned(
                 ctx,
                 &formats.icon_md,
@@ -659,7 +769,7 @@ pub fn paint_expanded(
                 RectF {
                     x: r.x + 30.0,
                     y: r.y,
-                    w: r.w - 34.0,
+                    w: (r.w - 34.0).max(1.0),
                     h: r.h,
                 },
                 pill_fg,
@@ -674,7 +784,10 @@ pub fn paint_expanded(
                 ctx,
                 &formats.icon_md,
                 &key.glyph().to_string(),
-                r,
+                RectF {
+                    w: r.w.min(34.0),
+                    ..r
+                },
                 d2d_color(palette.text, icon_a * alpha),
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
@@ -691,7 +804,9 @@ pub fn paint_expanded(
                 radiusY: 3.2,
             };
             unsafe {
-                if let Ok(b) = ctx.CreateSolidColorBrush(&d2d_color(Rgba::rgb(0xff453a), alpha), None) {
+                if let Ok(b) =
+                    ctx.CreateSolidColorBrush(&d2d_color(Rgba::rgb(0xff453a), alpha), None)
+                {
                     ctx.FillEllipse(&dot, &b);
                 }
             }
@@ -729,28 +844,42 @@ pub fn paint_expanded(
         h: (body.h - (PAD - 2.0) - NAV_H - 8.0 - PAD).max(40.0),
     };
 
-    if state.settings.open {
-        paint_settings_view(ctx, formats, content, palette, &state.settings, alpha);
-        return;
+    let progress = state.nav_progress.clamp(0.0, 1.0);
+    let clip = D2D_RECT_F {
+        left: content.x,
+        top: content.y,
+        right: content.x + content.w,
+        bottom: content.y + content.h,
+    };
+    let alpha = alpha * (0.48 + 0.52 * progress);
+    unsafe {
+        ctx.PushAxisAlignedClip(
+            &clip,
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
     }
-
     match state.active_tab {
         PageKey::Knowledge => {
             paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha)
         }
         PageKey::Clipboard => {
-            paint_clipboard_page(ctx, formats, content, &zones, palette, state, alpha)
+            paint_clipboard_page(ctx, formats, images, content, &zones, palette, state, alpha)
         }
         PageKey::Translate => {
             paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
         }
-        PageKey::Home => paint_home_page(ctx, formats, content, palette, state, alpha),
+        PageKey::Home => {
+            paint_home_page(ctx, formats, images, HomeLayout::new(content), palette, &state.home, alpha)
+        }
         PageKey::Messages => {
             paint_messages_page(ctx, formats, brands, content, palette, state, alpha)
         }
         PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
         PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
         PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
+    }
+    unsafe {
+        ctx.PopAxisAlignedClip();
     }
 }
 
@@ -895,6 +1024,7 @@ fn paint_knowledge_page(
 fn paint_clipboard_page(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
+    images: &HomeImages,
     content: RectF,
     zones: &ExpandedHitZones,
     palette: &Palette,
@@ -905,11 +1035,10 @@ fn paint_clipboard_page(
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
     if state.clipboard_cards.is_empty() {
-        fill_rounded(ctx, content, 14.0, d2d_color(palette.card, 0.7 * alpha));
         draw_text_aligned(
             ctx,
             &formats.body_medium,
-            "暂无剪贴板历史，复制文字后将自动出现在此（点击卡片即粘贴）",
+            "暂无剪贴板历史，复制文字或图片后将自动出现在此",
             content,
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -917,45 +1046,270 @@ fn paint_clipboard_page(
         return;
     }
 
-    for (card, (_, r)) in state
-        .clipboard_cards
-        .iter()
-        .skip(state.clipboard_offset)
-        .zip(&zones.clipboard_cards)
-    {
-        fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
-        let prefix = if card.pinned { "★ " } else { "" };
-        let title = if card.is_image {
-            format!("{prefix}[图片] {}", card.preview)
+    // Top-right "清空" pill button matching tools.py::ClipboardPage
+    if let Some(clear_r) = zones.clipboard_clear_btn {
+        let hovered = state.clipboard_hover == Some(ClipboardTarget::Clear);
+        let bg = if hovered {
+            d2d_color(palette.hover, alpha)
         } else {
-            format!("{prefix}{}", card.preview)
+            d2d_color(palette.card, (1.15 * alpha).min(1.0))
         };
+        fill_rounded(ctx, clear_r, clear_r.h * 0.5, bg);
         draw_text_aligned(
             ctx,
-            &formats.body_medium,
-            &title,
+            &formats.icon_sm,
+            &Glyphs::TRASH.to_string(),
             RectF {
-                x: r.x + 12.0,
-                y: r.y + 12.0,
-                w: r.w - 24.0,
-                h: 42.0,
+                x: clear_r.x + 8.0,
+                y: clear_r.y,
+                w: 18.0,
+                h: clear_r.h,
             },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
+            d2d_color(palette.text, 0.85 * alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
         );
         draw_text_aligned(
             ctx,
-            &formats.body_sub,
+            &formats.body_medium,
+            "清空",
+            RectF {
+                x: clear_r.x + 26.0,
+                y: clear_r.y,
+                w: clear_r.w - 32.0,
+                h: clear_r.h,
+            },
+            text1,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    }
+
+    let Some(viewport) = zones.clipboard_viewport else {
+        return;
+    };
+    let vp_clip = D2D_RECT_F {
+        left: viewport.x,
+        top: viewport.y,
+        right: viewport.x + viewport.w,
+        bottom: viewport.y + viewport.h,
+    };
+    unsafe {
+        ctx.PushAxisAlignedClip(
+            &vp_clip,
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+    }
+
+    for ((id, r), ((_, pin_r), (_, del_r))) in zones
+        .clipboard_cards
+        .iter()
+        .zip(zones.clipboard_pins.iter().zip(zones.clipboard_deletes.iter()))
+    {
+        let Some(card) = state.clipboard_cards.iter().find(|c| &c.id == id) else {
+            continue;
+        };
+        let copied = state.clipboard_copied_id.as_deref() == Some(card.id.as_str());
+        let card_hovered = matches!(
+            &state.clipboard_hover,
+            Some(ClipboardTarget::Copy(hid) | ClipboardTarget::Pin(hid) | ClipboardTarget::Delete(hid))
+            if hid == &card.id
+        );
+        let card_bg = if copied {
+            d2d_color(palette.pill, alpha)
+        } else if card_hovered {
+            d2d_color(palette.card, (1.35 * alpha).min(1.0))
+        } else {
+            d2d_color(palette.card, 0.85 * alpha)
+        };
+        fill_rounded(ctx, *r, 18.0, card_bg);
+
+        let body = RectF {
+            x: r.x + 12.0,
+            y: r.y + 12.0,
+            w: (r.w - 24.0).max(0.0),
+            h: (r.h - 48.0).max(0.0),
+        };
+        if copied {
+            draw_text_aligned(
+                ctx,
+                &formats.title_sm,
+                "已复制",
+                body,
+                d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        } else if card.is_image {
+            // Rounded thumbnail container matching ClipRow::paintEvent
+            fill_rounded(ctx, body, 10.0, d2d_color(palette.track, alpha));
+            if let Some(bmp) = images.clips.get(&card.image_path).and_then(|v| v.as_ref()) {
+                draw_aspect_fit_rounded(ctx, bmp, body, 10.0, alpha);
+            } else {
+                draw_text_aligned(
+                    ctx,
+                    &formats.body_sub,
+                    "图片预览不可用",
+                    body,
+                    text3,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+        } else {
+            draw_text_aligned(
+                ctx,
+                &formats.clip_body,
+                &card.preview,
+                body,
+                text1,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+        }
+
+        // Footer: HH:MM timestamp on left, Pin & Delete icon buttons on right
+        draw_text_aligned(
+            ctx,
+            &formats.home_number,
             &card.time_label,
             RectF {
-                x: r.x + 12.0,
-                y: r.y + r.h - 26.0,
-                w: r.w - 24.0,
-                h: 20.0,
+                x: r.x + 14.0,
+                y: r.y + r.h - 34.0,
+                w: 80.0,
+                h: 26.0,
             },
             text3,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
+
+        let pin_hot = state.clipboard_hover == Some(ClipboardTarget::Pin(card.id.clone()));
+        let del_hot = state.clipboard_hover == Some(ClipboardTarget::Delete(card.id.clone()));
+        let pin_glyph = if card.pinned {
+            Glyphs::PIN
+        } else {
+            Glyphs::UNPIN
+        };
+        for (btn, glyph, hot, base_alpha) in [
+            (
+                *pin_r,
+                pin_glyph,
+                pin_hot,
+                if card.pinned { 0.9 } else { 0.4 },
+            ),
+            (*del_r, Glyphs::CLOSE, del_hot, 0.4),
+        ] {
+            if hot {
+                let c = btn.center();
+                unsafe {
+                    if let Ok(b) = ctx.CreateSolidColorBrush(&d2d_color(palette.hover, alpha), None)
+                    {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: c.x, y: c.y },
+                                radiusX: btn.w * 0.5,
+                                radiusY: btn.h * 0.5,
+                            },
+                            &b,
+                        );
+                    }
+                }
+            }
+            let glyph_alpha = if hot { 1.0 } else { base_alpha } * alpha;
+            draw_text_aligned(
+                ctx,
+                &formats.icon_xs,
+                &glyph.to_string(),
+                btn,
+                d2d_color(palette.text, glyph_alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+
+    // Slim right-side scrollbar thumb when scrollable
+    if zones.clipboard_max_scroll > 1.0 && viewport.h > 24.0 {
+        let total_h = viewport.h + zones.clipboard_max_scroll;
+        let thumb_h = ((viewport.h / total_h) * viewport.h).clamp(28.0, viewport.h - 8.0);
+        let ratio = (state.clipboard_scroll / zones.clipboard_max_scroll).clamp(0.0, 1.0);
+        let thumb_y = viewport.y + 4.0 + ratio * (viewport.h - thumb_h - 8.0);
+        let thumb = RectF {
+            x: viewport.x + viewport.w - 8.0,
+            y: thumb_y,
+            w: 5.0,
+            h: thumb_h,
+        };
+        fill_rounded(ctx, thumb, 2.5, d2d_color(palette.text, 0.28 * alpha));
+    }
+
+    unsafe {
+        ctx.PopAxisAlignedClip();
+    }
+}
+
+fn draw_aspect_fit_rounded(
+    ctx: &ID2D1DeviceContext,
+    bitmap: &windows::Win32::Graphics::Direct2D::ID2D1Bitmap1,
+    bounds: RectF,
+    radius: f32,
+    alpha: f32,
+) {
+    use std::mem::ManuallyDrop;
+    use windows::Foundation::Numerics::Matrix3x2;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_PARAMETERS1,
+    };
+    use windows::core::Interface;
+    unsafe {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: bounds.x,
+                top: bounds.y,
+                right: bounds.x + bounds.w,
+                bottom: bounds.y + bounds.h,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let Ok(mask) = ctx
+            .GetFactory()
+            .and_then(|f| f.CreateRoundedRectangleGeometry(&rr))
+        else {
+            return;
+        };
+        let Ok(mask) = mask.cast() else { return };
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rr.rect,
+            geometricMask: ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2 {
+                M11: 1.0,
+                M22: 1.0,
+                ..Default::default()
+            },
+            opacity: 1.0,
+            ..Default::default()
+        };
+        let sz = bitmap.GetSize();
+        if sz.width <= 0.0 || sz.height <= 0.0 {
+            ManuallyDrop::drop(&mut params.geometricMask);
+            return;
+        }
+        let scale = (bounds.w / sz.width).min(bounds.h / sz.height);
+        let dw = sz.width * scale;
+        let dh = sz.height * scale;
+        let dst = D2D_RECT_F {
+            left: bounds.x + (bounds.w - dw) * 0.5,
+            top: bounds.y + (bounds.h - dh) * 0.5,
+            right: bounds.x + (bounds.w + dw) * 0.5,
+            bottom: bounds.y + (bounds.h + dh) * 0.5,
+        };
+        ctx.PushLayer(&params, None);
+        ctx.DrawBitmap(
+            bitmap,
+            Some(&dst),
+            alpha,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            None,
+            None,
+        );
+        ctx.PopLayer();
+        ManuallyDrop::drop(&mut params.geometricMask);
     }
 }
 
