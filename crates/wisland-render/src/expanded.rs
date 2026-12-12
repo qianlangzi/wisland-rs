@@ -15,8 +15,8 @@ use crate::home_view::{HomeLayout, HomeView, paint_home_page};
 use crate::brand::BrandIcons;
 use crate::compact::{TextFormats, d2d_color};
 use crate::pages_m4::{
-    ControlAction, ControlsLayout, M4PagesData, paint_controls_page, paint_messages_page,
-    paint_stocks_page,
+    ControlAction, ControlsLayout, M4PagesData, StocksAction, StocksLayout, paint_controls_page,
+    paint_messages_page, paint_stocks_page,
 };
 use crate::weather_view::{WeatherAction, WeatherHeader, paint_weather_page, weather_header};
 
@@ -236,6 +236,7 @@ pub struct ExpandedHitZones {
     pub stock_subtabs: Vec<(usize, RectF)>,
     pub stock_action_btn: Option<RectF>,
     pub stock_research_report: Option<RectF>,
+    pub stocks_layout: Option<StocksLayout>,
     pub controls: Option<ControlsLayout>,
     pub volume_slider: Option<RectF>,
     pub clash_modes: Vec<(&'static str, RectF)>,
@@ -336,6 +337,14 @@ impl ExpandedHitZones {
     pub fn hit_stock_research_report(&self, pt: PointF) -> bool {
         self.stock_research_report
             .is_some_and(|rect| contains(rect, pt))
+    }
+
+    pub fn hit_stocks(&self, pt: PointF) -> Option<StocksAction> {
+        self.stocks_layout.as_ref()?.hit(pt)
+    }
+
+    pub fn hit_stock_row(&self, pt: PointF) -> Option<&str> {
+        self.stocks_layout.as_ref()?.hit_stock_row(pt)
     }
 
     pub fn hit_control(&self, pt: PointF, data: &M4PagesData) -> Option<ControlAction> {
@@ -678,8 +687,8 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             zones.home = Some(home);
         }
         PageKey::Stocks => {
-            zones.stock_action_btn =
-                crate::pages_m4::stock_action(content, state.m4.stock_subtab).map(|(rect, _)| rect);
+            let layout = StocksLayout::new(content, &state.m4);
+            zones.stock_action_btn = layout.action_btn.map(|(rect, _)| rect);
             if state.m4.stock_subtab == 4 {
                 zones.stock_research_report = Some(RectF {
                     y: content.y + 80.0,
@@ -687,19 +696,10 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
                     ..content
                 });
             }
-            let mut sx = content.x;
-            for i in 0..5 {
-                zones.stock_subtabs.push((
-                    i,
-                    RectF {
-                        x: sx,
-                        y: content.y,
-                        w: 76.0,
-                        h: 26.0,
-                    },
-                ));
-                sx += 84.0;
+            for (i, rect) in layout.subtabs.iter().enumerate() {
+                zones.stock_subtabs.push((i, *rect));
             }
+            zones.stocks_layout = Some(layout);
         }
         PageKey::Controls => {
             let layout = ControlsLayout::new(content);

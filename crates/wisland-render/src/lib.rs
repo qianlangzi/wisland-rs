@@ -16,7 +16,10 @@ pub use expanded::{
     KnowledgeCardView, PageKey, TranslatePageView, layout_expanded_hit_zones,
 };
 pub use home_view::{HomeLayout, HomeTarget, HomeView, LauncherTileView, PetMood};
-pub use pages_m4::{ControlAction, ControlsLayout, M4PagesData, MessageHistoryRow, StockRowView};
+pub use pages_m4::{
+    ControlAction, ControlsLayout, FundWatchView, M4PagesData, MessageHistoryRow, StockRowView,
+    StocksAction, StocksLayout, stock_market_key,
+};
 pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 pub use settings_view::{
     SETTINGS_CATEGORIES, SettingRowView, SettingsHitZones, SettingsViewState,

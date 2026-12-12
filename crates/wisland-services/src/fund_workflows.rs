@@ -26,6 +26,59 @@ pub struct PublishedNav {
     pub date: NaiveDate,
     pub nav: f64,
     pub change: Option<f64>,
+    pub recent_navs: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FundSearchHit {
+    pub code: String,
+    pub name: String,
+}
+
+pub async fn search_funds(query: &str) -> Result<Vec<FundSearchHit>, String> {
+    let key = query.trim();
+    if key.is_empty() {
+        return Err("请输入基金名称或六位代码".into());
+    }
+    let search: Value = async {
+        client()?
+            .get("https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx")
+            .query(&[("m", "1"), ("key", key)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+    }
+    .await
+    .map_err(|_| "基金搜索失败，请稍后重试")?;
+    let hits: Vec<FundSearchHit> = search["Datas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["FundBaseInfo"].is_object())
+        .filter_map(|entry| {
+            let code = entry["CODE"].as_str()?.trim();
+            let name = entry["NAME"].as_str()?.trim();
+            (valid_code(code) && !name.is_empty()).then(|| FundSearchHit {
+                code: code.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect();
+    Ok(hits)
+}
+
+pub async fn resolve_and_fetch_nav(query: &str) -> Result<PublishedNav, String> {
+    let trimmed = query.trim();
+    if valid_code(trimmed) {
+        return published_nav(trimmed).await;
+    }
+    let hits = search_funds(trimmed).await?;
+    let Some(first) = hits.first() else {
+        return Err(format!("未找到与“{trimmed}”匹配的场外基金"));
+    };
+    published_nav(&first.code).await
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -62,7 +115,7 @@ pub async fn published_nav(code: &str) -> Result<PublishedNav, String> {
         let nav: Value = client
             .get("https://api.fund.eastmoney.com/f10/lsjz")
             .header("Referer", "https://fundf10.eastmoney.com/")
-            .query(&[("fundCode", code), ("pageIndex", "1"), ("pageSize", "1")])
+            .query(&[("fundCode", code), ("pageIndex", "1"), ("pageSize", "20")])
             .send()
             .await?
             .error_for_status()?
@@ -75,17 +128,27 @@ pub async fn published_nav(code: &str) -> Result<PublishedNav, String> {
     let Some((name, nav)) = data else {
         return Err("未找到该基金".into());
     };
-    let row = &nav["Data"]["LSJZList"][0];
-    let (nav, date) = number(&row["DWJZ"])
+    let list = nav["Data"]["LSJZList"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let row = list.first().ok_or("该基金暂无可用的单位净值")?;
+    let (nav_val, date) = number(&row["DWJZ"])
         .filter(|value| *value > 0.0)
         .zip(row["FSRQ"].as_str().and_then(|date| date.parse().ok()))
         .ok_or("该基金暂无可用的单位净值")?;
+    let mut recent_navs: Vec<f32> = list
+        .iter()
+        .filter_map(|item| number(&item["DWJZ"]).map(|v| v as f32))
+        .collect();
+    recent_navs.reverse();
     Ok(PublishedNav {
         code: code.into(),
         name,
         date,
-        nav,
+        nav: nav_val,
         change: number(&row["JZZZL"]),
+        recent_navs,
     })
 }
 

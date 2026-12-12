@@ -37,15 +37,18 @@ use wisland_core::theme::{
 use wisland_knowledge::{KnowledgeStore, TaskState};
 use wisland_render::{
     ActivityBanner, CardTone, ClipboardCardView, ClipboardTarget, CompactRenderState,
-    CompactViewMode, ControlAction, ExpandedRenderState, GlassFrame, GpuPreference, HomeLayout,
-    HomeTarget, KnowledgeCardView, LiquidGlassRenderer, MessageHistoryRow, PageKey, StockRowView,
-    WeatherAction, WeatherPageView, layout_expanded_hit_zones,
+    CompactViewMode, ControlAction, ExpandedRenderState, FundWatchView, GlassFrame, GpuPreference,
+    HomeLayout, HomeTarget, KnowledgeCardView, LiquidGlassRenderer, MessageHistoryRow, PageKey,
+    StockRowView, StocksAction, WeatherAction, WeatherPageView, layout_expanded_hit_zones,
+    stock_market_key,
 };
-use wisland_services::fund_workflows::{PublishedNav, published_nav, simulate, valid_code};
+use wisland_services::fund_workflows::{
+    PublishedNav, resolve_and_fetch_nav, simulate, valid_code,
+};
 use wisland_services::translate::TranslateService;
 use wisland_services::{
     lyrics::{LyricsService, LyricsTrack, TrackKey},
-    stocks::StockService,
+    stocks::{StockService, normalize_stock_code},
 };
 use wisland_win32::tray::{
     CMD_EXIT, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE,
@@ -78,7 +81,13 @@ const DRAG_SLOP: f32 = 8.0;
 
 enum AsyncMsg {
     Backdrop(backdrop::Viewport, Option<wisland_win32::CapturedBackdrop>),
-    Stocks(Vec<StockRowView>, Vec<wisland_services::stocks::StockAlert>),
+    Stocks(
+        Vec<StockRowView>,
+        Vec<wisland_services::stocks::StockAlert>,
+        [String; 3],
+    ),
+    StockMinute(u64, String, Vec<f32>),
+    StockSearchAdded(Result<(String, String, String), String>),
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
     Translated(Result<String, String>),
@@ -92,7 +101,7 @@ enum AsyncMsg {
     Media(wisland_win32::MediaState),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
-    FundQuote(String, Result<PublishedNav, String>),
+    FundQuote(u64, Result<PublishedNav, String>),
     FundSimulation(u64, String, Vec<String>),
     ResearchDone(Vec<String>),
 }
@@ -399,19 +408,28 @@ fn main() {
         .get_str("stocks.fund_code")
         .unwrap_or_default()
         .to_owned();
-    let mut fund_pending = fund_code.clone();
+    let mut fund_request_id: u64 = 0;
+    let mut minute_request_id: u64 = 0;
     let mut fund_quote: Option<PublishedNav> = None;
     let mut simulation_request_id = 0;
     let mut research_running = false;
     let mut research_report: Option<String> = None;
+    let init_utc = chrono::Utc::now();
+    expanded.m4.stock_market_status = [
+        format!("A股 · {}", stock_alerts::market_status("a", init_utc)),
+        format!("港股 · {}", stock_alerts::market_status("hk", init_utc)),
+        format!("美股 · {}", stock_alerts::market_status("us", init_utc)),
+    ];
     expanded.m4.stock_details = [
-        vec!["输入六位基金代码，查询已公布净值".into()],
+        vec!["输入基金名称或六位代码，查询已公布净值".into()],
         funds::ledger_lines(funds::read_ledger(&ledger_path), &fund_code, None),
         vec!["用同一笔预算对比每周和每月定投".into()],
         vec!["通过已配置的 TradingAgents 分析指定股票".into()],
     ];
     if valid_code(&fund_code) {
-        query_fund(&rt, fund_code.clone(), &tx);
+        fund_request_id += 1;
+        expanded.m4.fund_watch.status = format!("正在查询 {fund_code}…");
+        query_fund(&rt, fund_request_id, fund_code.clone(), &tx);
     }
 
     // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
@@ -579,8 +597,9 @@ fn main() {
                         }
                     }
                 }
-                AsyncMsg::Stocks(rows, alerts) => {
+                AsyncMsg::Stocks(rows, alerts, statuses) => {
                     expanded.m4.stocks = rows;
+                    expanded.m4.stock_market_status = statuses;
                     if let Some(alert) = alerts.last() {
                         compact.activity = Some(ActivityBanner {
                             glyph: Glyphs::STOCK,
@@ -600,12 +619,73 @@ fn main() {
                     }
                     dirty = true;
                 }
-                AsyncMsg::FundQuote(code, result) if code == fund_pending => {
+                AsyncMsg::StockMinute(req_id, code, points) if req_id == minute_request_id => {
+                    if expanded
+                        .m4
+                        .stock_selected
+                        .as_deref()
+                        .is_some_and(|sel| sel.eq_ignore_ascii_case(&code))
+                    {
+                        expanded.m4.stock_minute_points = points;
+                        expanded.m4.stock_minute_loading = false;
+                        dirty = true;
+                    }
+                }
+                AsyncMsg::StockMinute(..) => {}
+                AsyncMsg::StockSearchAdded(outcome) => {
+                    match outcome {
+                        Ok((code, name, market)) => {
+                            let mut list = extract_string_list(&config, "stocks.watchlist");
+                            if !list.iter().any(|c| c.eq_ignore_ascii_case(&code)) {
+                                list.push(code.clone());
+                                config.set("stocks.watchlist", serde_json::json!(list));
+                                if let Err(error) = config.save(&config_path) {
+                                    warn!(%error, "could not save watchlist");
+                                }
+                                stocks_worker.abort();
+                                stocks_worker = spawn_stocks(
+                                    &rt,
+                                    &config,
+                                    config.get_bool("features.stocks").unwrap_or(true),
+                                    &tx,
+                                );
+                            }
+                            expanded.m4.stock_market = match market.as_str() {
+                                "hk" => 1,
+                                "us" => 2,
+                                _ => 0,
+                            };
+                            expanded.m4.stock_status = if name.is_empty() {
+                                format!("已添加 {code}")
+                            } else {
+                                format!("已添加 {name} ({code})")
+                            };
+                        }
+                        Err(msg) => {
+                            expanded.m4.stock_status = msg;
+                        }
+                    }
+                    dirty = true;
+                }
+                AsyncMsg::FundQuote(req_id, result) if req_id == fund_request_id => {
                     match result {
                         Ok(quote) => {
                             let changed = quote.code != fund_code;
                             fund_code.clone_from(&quote.code);
                             expanded.m4.stock_details[0] = funds::quote_lines(&quote);
+                            expanded.m4.fund_watch = FundWatchView {
+                                code: quote.code.clone(),
+                                name: quote.name.clone(),
+                                date: quote.date.to_string(),
+                                nav_text: format!("{:.4}", quote.nav),
+                                change_text: quote
+                                    .change
+                                    .map(|pct| format!("{pct:+.2}%"))
+                                    .unwrap_or_else(|| "--".into()),
+                                is_up: quote.change.map(|pct| pct >= 0.0),
+                                recent_navs: quote.recent_navs.clone(),
+                                status: String::new(),
+                            };
                             fund_quote = Some(quote);
                             if changed {
                                 config.set("stocks.fund_code", serde_json::json!(&fund_code));
@@ -622,6 +702,7 @@ fn main() {
                             );
                         }
                         Err(error) => {
+                            expanded.m4.fund_watch.status = error.clone();
                             let mut lines = vec![error];
                             if let Some(quote) = &fund_quote {
                                 lines.extend(funds::quote_lines(quote));
@@ -1820,102 +1901,91 @@ fn main() {
                                         let _ = home_state::launch_home_item(&config, index);
                                     }
                                 }
-                            } else if let Some(sub) = zones.hit_stock_subtab(logical) {
-                                expanded.m4.stock_subtab = sub;
-                                dirty = true;
-                            } else if zones.hit_stock_action(logical) {
-                                match expanded.m4.stock_subtab {
-                                    1 => {
-                                        if let Some(code) = prompt_text(
-                                            window.hwnd(),
-                                            "查询六位基金代码",
-                                            &fund_code,
-                                            false,
-                                        ) {
-                                            let code = code.trim().to_owned();
-                                            if valid_code(&code) {
-                                                fund_pending.clone_from(&code);
-                                                expanded.m4.stock_details[0] =
-                                                    vec![format!("正在查询 {code}…")];
-                                                query_fund(&rt, code, &tx);
-                                            } else {
-                                                expanded.m4.stock_details[0] =
-                                                    vec!["请输入六位基金代码".into()];
-                                            }
-                                        }
+                            } else if let Some(action) = zones.hit_stocks(logical) {
+                                match action {
+                                    StocksAction::Subtab(sub) => {
+                                        expanded.m4.stock_subtab = sub;
                                     }
-                                    2 if valid_code(&fund_code) => {
-                                        let result = funds::read_ledger(&ledger_path).and_then(|ledger| {
-                                            let entries = ledger.get(&fund_code).map_or(&[][..], Vec::as_slice);
-                                            let caption = format!("{fund_code} 定投记录，每行填写 YYYY-MM-DD 金额 份额");
-                                            let Some(text) = prompt_text(window.hwnd(), &caption, &funds::edit_text(entries), true) else {
-                                                return Ok(ledger);
-                                            };
-                                            funds::replace_entries(&ledger_path, &fund_code, entries, &text)
-                                        });
-                                        expanded.m4.stock_details[1] = funds::ledger_lines(
-                                            result,
-                                            &fund_code,
-                                            fund_quote.as_ref(),
-                                        );
+                                    StocksAction::Market(m) => {
+                                        expanded.m4.stock_market = m;
+                                        expanded.m4.stock_selected = None;
+                                        expanded.m4.stock_minute_points.clear();
+                                        expanded.m4.stock_minute_loading = false;
+                                        expanded.m4.stock_status.clear();
                                     }
-                                    3 if valid_code(&fund_code) => {
-                                        let end = Local::now().date_naive();
-                                        let start = end - chrono::Days::new(365);
-                                        let initial = format!("{start} {end} 10000 0.15");
-                                        let caption =
-                                            "定投模拟，依次填写起始日期 结束日期 总预算 申购费率%";
-                                        if let Some(text) =
-                                            prompt_text(window.hwnd(), caption, &initial, false)
+                                    StocksAction::SelectStock(code) => {
+                                        if expanded
+                                            .m4
+                                            .stock_selected
+                                            .as_deref()
+                                            .is_some_and(|sel| sel.eq_ignore_ascii_case(&code))
                                         {
-                                            simulation_request_id += 1;
-                                            match funds::simulation_request(&text) {
-                                                Ok(request) => {
-                                                    expanded.m4.stock_details[2] =
-                                                        vec!["正在读取历史净值…".into()];
-                                                    let tx = tx.clone();
-                                                    let code = fund_code.clone();
-                                                    let request_id = simulation_request_id;
-                                                    rt.spawn(async move {
-                                                        let lines = match simulate(&code, request)
-                                                            .await
-                                                        {
-                                                            Ok(result) => funds::simulation_lines(
-                                                                &code, result,
-                                                            ),
-                                                            Err(error) => vec![error],
-                                                        };
-                                                        let _ = tx.send(AsyncMsg::FundSimulation(
-                                                            request_id, code, lines,
-                                                        ));
-                                                    });
-                                                }
-                                                Err(error) => {
-                                                    expanded.m4.stock_details[2] = vec![error]
-                                                }
-                                            }
+                                            expanded.m4.stock_selected = None;
+                                            expanded.m4.stock_minute_points.clear();
+                                            expanded.m4.stock_minute_loading = false;
+                                        } else {
+                                            let sym_hint = expanded
+                                                .m4
+                                                .stocks
+                                                .iter()
+                                                .find(|s| s.code.eq_ignore_ascii_case(&code))
+                                                .map(|s| s.sym.clone());
+                                            expanded.m4.stock_selected = Some(code.clone());
+                                            expanded.m4.stock_minute_points.clear();
+                                            expanded.m4.stock_minute_loading = true;
+                                            minute_request_id += 1;
+                                            let req_id = minute_request_id;
+                                            let tx = tx.clone();
+                                            rt.spawn(async move {
+                                                let points = match StockService::new() {
+                                                    Ok(svc) => svc
+                                                        .fetch_minute(&code, sym_hint.as_deref())
+                                                        .await
+                                                        .unwrap_or_default(),
+                                                    Err(_) => Vec::new(),
+                                                };
+                                                let _ = tx.send(AsyncMsg::StockMinute(
+                                                    req_id, code, points,
+                                                ));
+                                            });
                                         }
                                     }
-                                    2 | 3 => {
-                                        expanded.m4.stock_details[expanded.m4.stock_subtab - 1] =
-                                            vec!["请先查询基金".into()];
+                                    StocksAction::DetailClose => {
+                                        expanded.m4.stock_selected = None;
+                                        expanded.m4.stock_minute_points.clear();
+                                        expanded.m4.stock_minute_loading = false;
                                     }
-                                    4 if !research_running => {
-                                        let default = expanded
+                                    StocksAction::DetailRemove(code) => {
+                                        let mut list =
+                                            extract_string_list(&config, "stocks.watchlist");
+                                        list.retain(|c| !c.eq_ignore_ascii_case(&code));
+                                        config.set("stocks.watchlist", serde_json::json!(list));
+                                        if let Err(error) = config.save(&config_path) {
+                                            warn!(%error, "could not save watchlist");
+                                        }
+                                        expanded
                                             .m4
                                             .stocks
-                                            .first()
-                                            .map_or("", |stock| stock.code.as_str());
-                                        if let Some(code) = prompt_text(
-                                            window.hwnd(),
-                                            "输入要研究的股票代码",
-                                            default,
-                                            false,
-                                        ) {
+                                            .retain(|s| !s.code.eq_ignore_ascii_case(&code));
+                                        expanded.m4.stock_selected = None;
+                                        expanded.m4.stock_minute_points.clear();
+                                        expanded.m4.stock_minute_loading = false;
+                                        expanded.m4.stock_status = format!("已移除 {code}");
+                                        stocks_worker.abort();
+                                        stocks_worker = spawn_stocks(
+                                            &rt,
+                                            &config,
+                                            config.get_bool("features.stocks").unwrap_or(true),
+                                            &tx,
+                                        );
+                                    }
+                                    StocksAction::DetailResearch(code) => {
+                                        expanded.m4.stock_subtab = 4;
+                                        if !research_running {
                                             research_running = true;
                                             research_report = None;
                                             expanded.m4.stock_details[3] =
-                                                vec!["正在生成研究…".into()];
+                                                vec![format!("正在研究 {code}…")];
                                             let tx = tx.clone();
                                             let settings = config.clone();
                                             let date = (chrono::Utc::now()
@@ -1939,7 +2009,230 @@ fn main() {
                                             });
                                         }
                                     }
-                                    _ => {}
+                                    StocksAction::ActionBtn => match expanded.m4.stock_subtab {
+                                        0 => {
+                                            if let Some(query) = prompt_text(
+                                                window.hwnd(),
+                                                "添加自选股（输入代码、名称或拼音，如 600519 / 茅台 / QQQ / 腾讯）",
+                                                "",
+                                                false,
+                                            ) {
+                                                let query = query.trim().to_owned();
+                                                if !query.is_empty() {
+                                                    if let Some((code, market)) =
+                                                        normalize_stock_code(&query)
+                                                    {
+                                                        let _ = tx.send(
+                                                            AsyncMsg::StockSearchAdded(Ok((
+                                                                code,
+                                                                String::new(),
+                                                                market.to_owned(),
+                                                            ))),
+                                                        );
+                                                    } else {
+                                                        expanded.m4.stock_status =
+                                                            format!("正在搜索 “{query}”…");
+                                                        let tx = tx.clone();
+                                                        rt.spawn(async move {
+                                                            let outcome = match StockService::new()
+                                                            {
+                                                                Ok(svc) => match svc
+                                                                    .search(&query)
+                                                                    .await
+                                                                {
+                                                                    Ok(hits) => {
+                                                                        if let Some(first) =
+                                                                            hits.into_iter().next()
+                                                                        {
+                                                                            Ok((
+                                                                                first.code,
+                                                                                first.name,
+                                                                                first.market,
+                                                                            ))
+                                                                        } else {
+                                                                            Err(format!(
+                                                                                "未找到与“{query}”匹配的股票"
+                                                                            ))
+                                                                        }
+                                                                    }
+                                                                    Err(_) => Err(
+                                                                        "股票搜索失败，请稍后重试"
+                                                                            .into(),
+                                                                    ),
+                                                                },
+                                                                Err(_) => {
+                                                                    Err("搜索服务初始化失败".into())
+                                                                }
+                                                            };
+                                                            let _ = tx.send(
+                                                                AsyncMsg::StockSearchAdded(outcome),
+                                                            );
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        1 => {
+                                            let initial = if fund_code.is_empty() {
+                                                "纳斯达克100ETF联接"
+                                            } else {
+                                                fund_code.as_str()
+                                            };
+                                            if let Some(query) = prompt_text(
+                                                window.hwnd(),
+                                                "查询场外基金（输入基金名称或六位代码，如 纳斯达克100ETF联接 / 006479）",
+                                                initial,
+                                                false,
+                                            ) {
+                                                let query = query.trim().to_owned();
+                                                if !query.is_empty() {
+                                                    fund_request_id += 1;
+                                                    expanded.m4.fund_watch.status =
+                                                        format!("正在查询 {query}…");
+                                                    expanded.m4.stock_details[0] =
+                                                        vec![format!("正在查询 {query}…")];
+                                                    query_fund(&rt, fund_request_id, query, &tx);
+                                                }
+                                            }
+                                        }
+                                        2 if valid_code(&fund_code) => {
+                                            let result = funds::read_ledger(&ledger_path).and_then(
+                                                |ledger| {
+                                                    let entries = ledger
+                                                        .get(&fund_code)
+                                                        .map_or(&[][..], Vec::as_slice);
+                                                    let caption = format!(
+                                                        "{fund_code} 定投记录，每行填写 YYYY-MM-DD 金额 份额"
+                                                    );
+                                                    let Some(text) = prompt_text(
+                                                        window.hwnd(),
+                                                        &caption,
+                                                        &funds::edit_text(entries),
+                                                        true,
+                                                    ) else {
+                                                        return Ok(ledger);
+                                                    };
+                                                    funds::replace_entries(
+                                                        &ledger_path,
+                                                        &fund_code,
+                                                        entries,
+                                                        &text,
+                                                    )
+                                                },
+                                            );
+                                            expanded.m4.stock_details[1] = funds::ledger_lines(
+                                                result,
+                                                &fund_code,
+                                                fund_quote.as_ref(),
+                                            );
+                                        }
+                                        3 if valid_code(&fund_code) => {
+                                            let end = Local::now().date_naive();
+                                            let start = end - chrono::Days::new(365);
+                                            let initial = format!("{start} {end} 10000 0.15");
+                                            let caption = "定投模拟，依次填写起始日期 结束日期 总预算 申购费率%";
+                                            if let Some(text) = prompt_text(
+                                                window.hwnd(),
+                                                caption,
+                                                &initial,
+                                                false,
+                                            ) {
+                                                simulation_request_id += 1;
+                                                match funds::simulation_request(&text) {
+                                                    Ok(request) => {
+                                                        expanded.m4.stock_details[2] =
+                                                            vec!["正在读取历史净值…".into()];
+                                                        let tx = tx.clone();
+                                                        let code = fund_code.clone();
+                                                        let request_id = simulation_request_id;
+                                                        rt.spawn(async move {
+                                                            let lines =
+                                                                match simulate(&code, request).await
+                                                                {
+                                                                    Ok(result) => {
+                                                                        funds::simulation_lines(
+                                                                            &code, result,
+                                                                        )
+                                                                    }
+                                                                    Err(error) => vec![error],
+                                                                };
+                                                            let _ = tx.send(
+                                                                AsyncMsg::FundSimulation(
+                                                                    request_id, code, lines,
+                                                                ),
+                                                            );
+                                                        });
+                                                    }
+                                                    Err(error) => {
+                                                        expanded.m4.stock_details[2] = vec![error]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        2 | 3 => {
+                                            expanded.m4.stock_details
+                                                [expanded.m4.stock_subtab - 1] =
+                                                vec!["请先在「基金盯盘」查询基金".into()];
+                                        }
+                                        4 if !research_running => {
+                                            let active_m =
+                                                stock_market_key(expanded.m4.stock_market);
+                                            let default = expanded
+                                                .m4
+                                                .stock_selected
+                                                .as_deref()
+                                                .or_else(|| {
+                                                    expanded
+                                                        .m4
+                                                        .stocks
+                                                        .iter()
+                                                        .find(|s| s.market == active_m)
+                                                        .map(|s| s.code.as_str())
+                                                })
+                                                .or_else(|| {
+                                                    expanded
+                                                        .m4
+                                                        .stocks
+                                                        .first()
+                                                        .map(|s| s.code.as_str())
+                                                })
+                                                .unwrap_or("usQQQ");
+                                            if let Some(code) = prompt_text(
+                                                window.hwnd(),
+                                                "输入要研究的股票代码（如 usQQQ / usNVDA / hk00700）",
+                                                default,
+                                                false,
+                                            ) {
+                                                research_running = true;
+                                                research_report = None;
+                                                expanded.m4.stock_details[3] =
+                                                    vec![format!("正在研究 {code}…")];
+                                                let tx = tx.clone();
+                                                let settings = config.clone();
+                                                let date = (chrono::Utc::now()
+                                                    + chrono::TimeDelta::hours(
+                                                        if code
+                                                            .trim()
+                                                            .to_ascii_lowercase()
+                                                            .starts_with("us")
+                                                        {
+                                                            0
+                                                        } else {
+                                                            8
+                                                        },
+                                                    ))
+                                                .date_naive();
+                                                rt.spawn(async move {
+                                                    let report =
+                                                        research::run(settings, &code, date)
+                                                            .await
+                                                            .unwrap_or_else(|error| vec![error]);
+                                                    let _ = tx.send(AsyncMsg::ResearchDone(report));
+                                                });
+                                            }
+                                        }
+                                        _ => {}
+                                    },
                                 }
                                 dirty = true;
                             } else if zones.hit_stock_research_report(logical)
@@ -3181,11 +3474,16 @@ fn main() {
     let _ = capture_worker.join();
 }
 
-fn query_fund(rt: &tokio::runtime::Runtime, code: String, tx: &mpsc::UnboundedSender<AsyncMsg>) {
+fn query_fund(
+    rt: &tokio::runtime::Runtime,
+    request_id: u64,
+    query: String,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+) {
     let tx = tx.clone();
     rt.spawn(async move {
-        let outcome = published_nav(&code).await;
-        let _ = tx.send(AsyncMsg::FundQuote(code, outcome));
+        let outcome = resolve_and_fetch_nav(&query).await;
+        let _ = tx.send(AsyncMsg::FundQuote(request_id, outcome));
     });
 }
 
@@ -3721,13 +4019,25 @@ fn spawn_stocks(
                     .into_iter()
                     .map(|q| StockRowView {
                         code: q.code,
+                        sym: q.sym,
                         name: q.name,
-                        price: format!("{:.2}", q.price),
+                        market: q.market,
+                        price: if q.price < 10.0 {
+                            format!("{:.3}", q.price)
+                        } else {
+                            format!("{:.2}", q.price)
+                        },
+                        prev_close: q.prev_close as f32,
                         pct_text: format!("{:+.2}%", q.pct),
                         is_up: q.pct >= 0.0,
                     })
                     .collect();
-                let _ = tx.send(AsyncMsg::Stocks(rows, alerts));
+                let statuses = [
+                    format!("A股 · {}", stock_alerts::market_status("a", clock)),
+                    format!("港股 · {}", stock_alerts::market_status("hk", clock)),
+                    format!("美股 · {}", stock_alerts::market_status("us", clock)),
+                ];
+                let _ = tx.send(AsyncMsg::Stocks(rows, alerts, statuses));
             }
             let trading = ["a", "hk", "us"]
                 .into_iter()

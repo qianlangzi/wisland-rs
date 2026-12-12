@@ -103,6 +103,56 @@ impl AlertHistory {
     }
 }
 
+pub fn market_status(market: &str, now: DateTime<Utc>) -> &'static str {
+    let cn = now.with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap());
+    let day = cn.date_naive();
+    let weekday = cn.weekday().num_days_from_monday();
+    let hm = cn.hour() * 100 + cn.minute();
+    if market == "hk" {
+        if weekday >= 5 {
+            return "休市";
+        }
+        if (930..1200).contains(&hm) || (1300..1600).contains(&hm) {
+            return "交易中";
+        }
+        if (1200..1300).contains(&hm) {
+            return "午间休市";
+        }
+        return "已收盘";
+    }
+    if market == "us" {
+        let year = cn.year();
+        let is_dst = NaiveDate::from_weekday_of_month_opt(year, 3, Weekday::Sun, 2)
+            .zip(NaiveDate::from_weekday_of_month_opt(year, 11, Weekday::Sun, 1))
+            .is_some_and(|(spring, fall)| spring < day && day <= fall);
+        let (open, close) = if is_dst { (2130, 400) } else { (2230, 500) };
+        if hm >= open {
+            return if weekday < 5 { "交易中" } else { "休市" };
+        }
+        if hm < close {
+            return if (1..=5).contains(&weekday) {
+                "交易中"
+            } else {
+                "休市"
+            };
+        }
+        return "已收盘";
+    }
+    if weekday >= 5 {
+        return "休市";
+    }
+    if (915..930).contains(&hm) {
+        return "集合竞价";
+    }
+    if (930..1130).contains(&hm) || (1300..1500).contains(&hm) {
+        return "交易中";
+    }
+    if (1130..1300).contains(&hm) {
+        return "午间休市";
+    }
+    "已收盘"
+}
+
 pub fn active_day(market: &str, now: DateTime<Utc>) -> Option<NaiveDate> {
     let cn = now.with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap());
     let day = cn.date_naive();

@@ -21,10 +21,223 @@ use crate::weather_view::{WeatherAction, WeatherCityView, WeatherPageView};
 #[derive(Clone, Debug)]
 pub struct StockRowView {
     pub code: String,
+    pub sym: String,
     pub name: String,
+    pub market: String,
     pub price: String,
+    pub prev_close: f32,
     pub pct_text: String,
     pub is_up: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FundWatchView {
+    pub code: String,
+    pub name: String,
+    pub date: String,
+    pub nav_text: String,
+    pub change_text: String,
+    pub is_up: Option<bool>,
+    pub recent_navs: Vec<f32>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StocksAction {
+    Subtab(usize),
+    ActionBtn,
+    Market(usize),
+    SelectStock(String),
+    DetailResearch(String),
+    DetailRemove(String),
+    DetailClose,
+}
+
+pub fn stock_market_key(idx: usize) -> &'static str {
+    match idx {
+        1 => "hk",
+        2 => "us",
+        _ => "a",
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StocksLayout {
+    pub subtabs: [RectF; 5],
+    pub action_btn: Option<(RectF, &'static str)>,
+    pub market_tabs: Option<[RectF; 3]>,
+    pub detail_card: Option<RectF>,
+    pub detail_code: Option<String>,
+    pub detail_research_btn: Option<RectF>,
+    pub detail_remove_btn: Option<RectF>,
+    pub detail_close_btn: Option<RectF>,
+    pub stock_rows: Vec<(String, RectF)>,
+}
+
+impl StocksLayout {
+    pub fn new(content: RectF, data: &M4PagesData) -> Self {
+        let sub_w = 72.0;
+        let sub_gap = 4.0;
+        let subtabs = std::array::from_fn(|i| RectF {
+            x: content.x + i as f32 * (sub_w + sub_gap),
+            y: content.y,
+            w: sub_w,
+            h: 26.0,
+        });
+        let action_btn = stock_action(content, data.stock_subtab);
+        if data.stock_subtab != 0 {
+            return Self {
+                subtabs,
+                action_btn,
+                market_tabs: None,
+                detail_card: None,
+                detail_code: None,
+                detail_research_btn: None,
+                detail_remove_btn: None,
+                detail_close_btn: None,
+                stock_rows: Vec::new(),
+            };
+        }
+
+        let market_y = content.y + 32.0;
+        let seg_w = 62.0;
+        let market_tabs = Some(std::array::from_fn(|i| RectF {
+            x: content.x + i as f32 * seg_w,
+            y: market_y,
+            w: seg_w,
+            h: 24.0,
+        }));
+
+        let active_market = stock_market_key(data.stock_market);
+        let filtered: Vec<&StockRowView> = data
+            .stocks
+            .iter()
+            .filter(|s| s.market == active_market)
+            .collect();
+
+        let selected = data.stock_selected.as_deref().and_then(|sel| {
+            filtered
+                .iter()
+                .find(|s| s.code.eq_ignore_ascii_case(sel))
+                .map(|s| s.code.clone())
+        });
+
+        let mut list_y = market_y + 30.0;
+        let (detail_card, detail_research_btn, detail_remove_btn, detail_close_btn) =
+            if selected.is_some() {
+                let card = RectF {
+                    x: content.x,
+                    y: list_y,
+                    w: content.w,
+                    h: 82.0,
+                };
+                let close_btn = RectF {
+                    x: card.x + card.w - 30.0,
+                    y: card.y + 7.0,
+                    w: 22.0,
+                    h: 22.0,
+                };
+                let remove_btn = RectF {
+                    x: close_btn.x - 46.0,
+                    y: card.y + 7.0,
+                    w: 42.0,
+                    h: 22.0,
+                };
+                let research_btn = RectF {
+                    x: remove_btn.x - 62.0,
+                    y: card.y + 7.0,
+                    w: 58.0,
+                    h: 22.0,
+                };
+                list_y = card.y + card.h + 6.0;
+                (
+                    Some(card),
+                    Some(research_btn),
+                    Some(remove_btn),
+                    Some(close_btn),
+                )
+            } else {
+                (None, None, None, None)
+            };
+
+        let row_h = 34.0;
+        let mut stock_rows = Vec::new();
+        let mut y = list_y;
+        for row in filtered {
+            if y + row_h > content.y + content.h + 2.0 {
+                break;
+            }
+            stock_rows.push((
+                row.code.clone(),
+                RectF {
+                    x: content.x,
+                    y,
+                    w: content.w,
+                    h: row_h,
+                },
+            ));
+            y += row_h;
+        }
+
+        Self {
+            subtabs,
+            action_btn,
+            market_tabs,
+            detail_card,
+            detail_code: selected,
+            detail_research_btn,
+            detail_remove_btn,
+            detail_close_btn,
+            stock_rows,
+        }
+    }
+
+    pub fn hit(&self, pt: wisland_core::shape::PointF) -> Option<StocksAction> {
+        let hit = |r: RectF| {
+            pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h
+        };
+        for (i, r) in self.subtabs.iter().enumerate() {
+            if hit(*r) {
+                return Some(StocksAction::Subtab(i));
+            }
+        }
+        if let Some((r, _)) = self.action_btn
+            && hit(r)
+        {
+            return Some(StocksAction::ActionBtn);
+        }
+        if let Some(tabs) = self.market_tabs {
+            for (i, r) in tabs.iter().enumerate() {
+                if hit(*r) {
+                    return Some(StocksAction::Market(i));
+                }
+            }
+        }
+        if let Some(code) = &self.detail_code {
+            if self.detail_close_btn.is_some_and(hit) {
+                return Some(StocksAction::DetailClose);
+            }
+            if self.detail_remove_btn.is_some_and(hit) {
+                return Some(StocksAction::DetailRemove(code.clone()));
+            }
+            if self.detail_research_btn.is_some_and(hit) {
+                return Some(StocksAction::DetailResearch(code.clone()));
+            }
+        }
+        for (code, r) in &self.stock_rows {
+            if hit(*r) {
+                return Some(StocksAction::SelectStock(code.clone()));
+            }
+        }
+        None
+    }
+
+    pub fn hit_stock_row(&self, pt: wisland_core::shape::PointF) -> Option<&str> {
+        self.stock_rows
+            .iter()
+            .find(|(_, r)| pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h)
+            .map(|(code, _)| code.as_str())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -40,7 +253,14 @@ pub struct M4PagesData {
     pub msg_counts: Vec<(String, String, usize)>,
     pub msg_history: Vec<MessageHistoryRow>,
     pub stock_subtab: usize,
+    pub stock_market: usize,
+    pub stock_market_status: [String; 3],
+    pub stock_selected: Option<String>,
+    pub stock_minute_points: Vec<f32>,
+    pub stock_minute_loading: bool,
+    pub stock_status: String,
     pub stocks: Vec<StockRowView>,
+    pub fund_watch: FundWatchView,
     pub stock_details: [Vec<String>; 4],
     pub weather: WeatherPageView,
     pub weather_cities: Vec<WeatherCityView>,
@@ -436,7 +656,8 @@ pub fn paint_messages_page(
     }
 }
 
-/// StocksPage matching `wisland/ui/pages/info.py::StocksPage` & `StockList`.
+/// StocksPage matching `wisland/ui/pages/info.py::StocksPage` & `StockList`,
+/// with A/HK/US market tabs, intraday sparkline card, and Nasdaq off-exchange fund watch.
 pub fn paint_stocks_page(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
@@ -449,40 +670,35 @@ pub fn paint_stocks_page(
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
+    let layout = StocksLayout::new(content, &state.m4);
 
-    // Top sub-tabs strip matching segmented pill aesthetic
+    // Row 1: Top sub-tabs strip + right action button
     let tabs = ["自选股", "基金盯盘", "持仓账本", "模拟交易", "个股研究"];
+    let first = layout.subtabs[0];
+    let last = layout.subtabs[4];
     let track_r = RectF {
-        x: content.x,
-        y: content.y,
-        w: 5.0 * 84.0 - 8.0,
+        x: first.x,
+        y: first.y,
+        w: last.x + last.w - first.x,
         h: 26.0,
     };
     fill_rr(ctx, track_r, 13.0, d2d_color(palette.track, alpha));
-    let mut x = content.x;
-    for (i, lbl) in tabs.iter().enumerate() {
+    for (i, (lbl, r)) in tabs.iter().zip(layout.subtabs.iter()).enumerate() {
         let active = state.m4.stock_subtab == i;
-        let r = RectF {
-            x,
-            y: content.y,
-            w: 76.0,
-            h: 26.0,
-        };
         if active {
-            fill_rr(ctx, r, 13.0, d2d_color(palette.pill, alpha));
+            fill_rr(ctx, *r, 13.0, d2d_color(palette.pill, alpha));
         }
         draw_txt(
             ctx,
             &formats.body_sub,
             lbl,
-            r,
+            *r,
             if active { pill_fg } else { text2 },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
-        x += 84.0;
     }
 
-    if let Some((action_r, label)) = stock_action(content, state.m4.stock_subtab) {
+    if let Some((action_r, label)) = layout.action_btn {
         fill_rr(ctx, action_r, 13.0, d2d_color(palette.card, alpha));
         draw_txt(
             ctx,
@@ -494,8 +710,13 @@ pub fn paint_stocks_page(
         );
     }
 
-    let list_y = content.y + 34.0;
-    if state.m4.stock_subtab > 0 {
+    if state.m4.stock_subtab == 1 {
+        paint_fund_watch_tab(ctx, formats, content, palette, state, alpha);
+        return;
+    }
+
+    if state.m4.stock_subtab > 1 {
+        let list_y = content.y + 34.0;
         let detail_idx = state.m4.stock_subtab - 1;
         let lines = state
             .m4
@@ -514,7 +735,7 @@ pub fn paint_stocks_page(
             draw_txt(
                 ctx,
                 &formats.body_medium,
-                "暂无数据，请配置基金或自选股后自动刷新",
+                "暂无数据，请点击右上角按钮操作",
                 empty_r,
                 text3,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -523,11 +744,12 @@ pub fn paint_stocks_page(
         }
         let mut y = list_y;
         for line in lines.iter().take(7) {
+            let h = if line.contains('\n') { 46.0 } else { 36.0 };
             let r = RectF {
                 x: content.x,
                 y,
                 w: content.w,
-                h: 36.0,
+                h,
             };
             if r.y + r.h > content.y + content.h + 2.0 {
                 break;
@@ -546,21 +768,179 @@ pub fn paint_stocks_page(
                 text1,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             );
-            y += 42.0;
+            y += h + 6.0;
         }
         return;
     }
 
-    if state.m4.stocks.is_empty() {
+    // Row 2: A股 / 港股 / 美股 segmented switcher + market status
+    if let Some(mtabs) = layout.market_tabs {
+        let mtrack = RectF {
+            x: mtabs[0].x,
+            y: mtabs[0].y,
+            w: mtabs[2].x + mtabs[2].w - mtabs[0].x,
+            h: mtabs[0].h,
+        };
+        fill_rr(ctx, mtrack, 12.0, d2d_color(palette.track, alpha));
+        let mlabels = ["A股", "港股", "美股"];
+        for (i, (lbl, r)) in mlabels.iter().zip(mtabs.iter()).enumerate() {
+            let active = state.m4.stock_market == i;
+            if active {
+                fill_rr(ctx, *r, 12.0, d2d_color(palette.pill, alpha));
+            }
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                lbl,
+                *r,
+                if active { pill_fg } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+
+        let status_label = state
+            .m4
+            .stock_market_status
+            .get(state.m4.stock_market)
+            .map(String::as_str)
+            .unwrap_or("");
+        let status_text = if !state.m4.stock_status.is_empty() {
+            state.m4.stock_status.as_str()
+        } else {
+            status_label
+        };
+        if !status_text.is_empty() {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                status_text,
+                RectF {
+                    x: mtrack.x + mtrack.w + 10.0,
+                    y: mtrack.y,
+                    w: (content.w - mtrack.w - 14.0).max(80.0),
+                    h: mtrack.h,
+                },
+                text3,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
+        }
+    }
+
+    // Optional selected stock intraday detail card
+    if let (Some(card), Some(sel_code)) = (layout.detail_card, layout.detail_code.as_deref())
+        && let Some(row) = state
+            .m4
+            .stocks
+            .iter()
+            .find(|s| s.code.eq_ignore_ascii_case(sel_code))
+    {
+        fill_rr(ctx, card, 14.0, d2d_color(palette.card, 0.85 * alpha));
+        let pct_rgba = if row.is_up { palette.up } else { palette.down };
+        let title_str = format!("{}  {}", row.name, row.code);
+        draw_txt(
+            ctx,
+            &formats.body_medium,
+            &title_str,
+            RectF {
+                x: card.x + 12.0,
+                y: card.y + 6.0,
+                w: 190.0,
+                h: 22.0,
+            },
+            text1,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        let quote_str = format!("{}  {}", row.price, row.pct_text);
         draw_txt(
             ctx,
             &formats.body_sub,
-            "自选为空，在设置中添加股票代码即可显示实时行情",
+            &quote_str,
+            RectF {
+                x: card.x + 204.0,
+                y: card.y + 6.0,
+                w: (card.w - 356.0).max(80.0),
+                h: 22.0,
+            },
+            d2d_color(pct_rgba, alpha),
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        );
+        if let Some(btn) = layout.detail_research_btn {
+            fill_rr(ctx, btn, 11.0, d2d_color(palette.track, alpha));
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                "AI 研究",
+                btn,
+                text1,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+        if let Some(btn) = layout.detail_remove_btn {
+            fill_rr(ctx, btn, 11.0, d2d_color(palette.track, alpha));
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                "删除",
+                btn,
+                text2,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+        if let Some(btn) = layout.detail_close_btn {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                "×",
+                btn,
+                text3,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+        let spark_r = RectF {
+            x: card.x + 12.0,
+            y: card.y + 33.0,
+            w: card.w - 24.0,
+            h: 42.0,
+        };
+        if state.m4.stock_minute_points.len() >= 2 {
+            let baseline = (row.prev_close > 0.0).then_some(row.prev_close);
+            paint_sparkline(
+                ctx,
+                spark_r,
+                &state.m4.stock_minute_points,
+                baseline,
+                pct_rgba,
+                palette,
+                alpha,
+            );
+        } else {
+            let hint = if state.m4.stock_minute_loading {
+                "正在加载分时走势…"
+            } else {
+                "暂无分时走势数据"
+            };
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                hint,
+                spark_r,
+                text3,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+
+    if layout.stock_rows.is_empty() {
+        let empty_y = content.y + 68.0;
+        draw_txt(
+            ctx,
+            &formats.body_sub,
+            "该市场暂无自选，点击右上角「+ 添加」搜索股票代码或名称",
             RectF {
                 x: content.x,
-                y: list_y,
+                y: empty_y,
                 w: content.w,
-                h: (content.h - 38.0).max(80.0),
+                h: (content.h - 72.0).max(80.0),
             },
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -568,21 +948,37 @@ pub fn paint_stocks_page(
         return;
     }
 
-    // StockList rows (h=36, translucent pct pill alpha=46/255 matching info.py:76-105)
-    let mut y = list_y;
-    for row in state.m4.stocks.iter().take(8) {
-        if y + 36.0 > content.y + content.h + 2.0 {
-            break;
+    // Filtered StockList rows (h=34, translucent pct pill alpha=46/255)
+    for (code, row_r) in &layout.stock_rows {
+        let Some(row) = state.m4.stocks.iter().find(|s| s.code == *code) else {
+            continue;
+        };
+        let is_selected = layout
+            .detail_code
+            .as_deref()
+            .is_some_and(|sel| sel.eq_ignore_ascii_case(&row.code));
+        if is_selected {
+            fill_rr(
+                ctx,
+                RectF {
+                    x: row_r.x,
+                    y: row_r.y + 1.0,
+                    w: row_r.w,
+                    h: row_r.h - 2.0,
+                },
+                10.0,
+                d2d_color(palette.card, 0.72 * alpha),
+            );
         }
         draw_txt(
             ctx,
             &formats.body_medium,
             &row.name,
             RectF {
-                x: content.x + 12.0,
-                y,
-                w: 144.0,
-                h: 36.0,
+                x: row_r.x + 12.0,
+                y: row_r.y,
+                w: 150.0,
+                h: row_r.h,
             },
             text1,
             DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -592,10 +988,10 @@ pub fn paint_stocks_page(
             &formats.label_sm,
             &row.code,
             RectF {
-                x: content.x + 156.0,
-                y,
+                x: row_r.x + 162.0,
+                y: row_r.y,
                 w: 110.0,
-                h: 36.0,
+                h: row_r.h,
             },
             text3,
             DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -605,10 +1001,10 @@ pub fn paint_stocks_page(
             &formats.title_sm,
             &row.price,
             RectF {
-                x: content.x + content.w - 210.0,
-                y,
+                x: row_r.x + row_r.w - 210.0,
+                y: row_r.y,
                 w: 110.0,
-                h: 36.0,
+                h: row_r.h,
             },
             text1,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -616,8 +1012,8 @@ pub fn paint_stocks_page(
 
         let pct_rgba = if row.is_up { palette.up } else { palette.down };
         let pill_r = RectF {
-            x: content.x + content.w - 88.0,
-            y: y + 7.0,
+            x: row_r.x + row_r.w - 88.0,
+            y: row_r.y + 6.0,
             w: 78.0,
             h: 22.0,
         };
@@ -631,23 +1027,321 @@ pub fn paint_stocks_page(
             d2d_color(pct_rgba, alpha),
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
-        y += 36.0;
+    }
+}
+
+fn paint_fund_watch_tab(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    content: RectF,
+    palette: &Palette,
+    state: &ExpandedRenderState,
+    alpha: f32,
+) {
+    let text1 = d2d_color(palette.text, alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * alpha);
+    let fw = &state.m4.fund_watch;
+    let card_y = content.y + 34.0;
+    let card_r = RectF {
+        x: content.x,
+        y: card_y,
+        w: content.w,
+        h: 156.0,
+    };
+    fill_rr(ctx, card_r, 16.0, d2d_color(palette.card, 0.82 * alpha));
+
+    if fw.code.is_empty() {
+        let msg = if !fw.status.is_empty() {
+            fw.status.as_str()
+        } else {
+            "点右上角「查基金」输入名称（如 纳斯达克100ETF联接）或六位代码"
+        };
+        draw_txt(
+            ctx,
+            &formats.body_medium,
+            msg,
+            RectF {
+                x: card_r.x + 16.0,
+                y: card_r.y,
+                w: card_r.w - 32.0,
+                h: card_r.h,
+            },
+            text2,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    } else {
+        let title = format!("{}  {}", fw.name, fw.code);
+        draw_txt(
+            ctx,
+            &formats.title_sm,
+            &title,
+            RectF {
+                x: card_r.x + 14.0,
+                y: card_r.y + 10.0,
+                w: card_r.w - 116.0,
+                h: 24.0,
+            },
+            text1,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        if !fw.change_text.is_empty() {
+            let pct_rgba = match fw.is_up {
+                Some(true) => palette.up,
+                Some(false) => palette.down,
+                None => palette.text,
+            };
+            let pill_r = RectF {
+                x: card_r.x + card_r.w - 92.0,
+                y: card_r.y + 11.0,
+                w: 78.0,
+                h: 22.0,
+            };
+            let bg = Rgba::new(pct_rgba.r, pct_rgba.g, pct_rgba.b, 46);
+            fill_rr(ctx, pill_r, 11.0, d2d_color(bg, alpha));
+            draw_txt(
+                ctx,
+                &formats.nav_bold,
+                &fw.change_text,
+                pill_r,
+                d2d_color(pct_rgba, alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+        let nav_line = format!("已公布单位净值 {}   ·   {}", fw.nav_text, fw.date);
+        draw_txt(
+            ctx,
+            &formats.body_sub,
+            &nav_line,
+            RectF {
+                x: card_r.x + 14.0,
+                y: card_r.y + 38.0,
+                w: card_r.w - 28.0,
+                h: 20.0,
+            },
+            text2,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        if !fw.status.is_empty() {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                &fw.status,
+                RectF {
+                    x: card_r.x + 14.0,
+                    y: card_r.y + 58.0,
+                    w: card_r.w - 28.0,
+                    h: 18.0,
+                },
+                text3,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+        }
+        let spark_r = RectF {
+            x: card_r.x + 14.0,
+            y: card_r.y + 78.0,
+            w: card_r.w - 28.0,
+            h: 64.0,
+        };
+        if fw.recent_navs.len() >= 2 {
+            let line_col = match fw.is_up {
+                Some(false) => palette.down,
+                _ => palette.up,
+            };
+            paint_sparkline(
+                ctx,
+                spark_r,
+                &fw.recent_navs,
+                fw.recent_navs.first().copied(),
+                line_col,
+                palette,
+                alpha,
+            );
+        } else {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                "近 20 日净值走势加载中…",
+                spark_r,
+                text3,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+
+    // US Nasdaq reference strip (helps off-exchange Nasdaq DCA users gauge overnight move)
+    let ref_y = card_r.y + card_r.h + 10.0;
+    if ref_y + 44.0 <= content.y + content.h + 2.0 {
+        let ref_r = RectF {
+            x: content.x,
+            y: ref_y,
+            w: content.w,
+            h: 44.0,
+        };
+        fill_rr(ctx, ref_r, 14.0, d2d_color(palette.card, 0.72 * alpha));
+        let qqq = state
+            .m4
+            .stocks
+            .iter()
+            .find(|s| s.code.eq_ignore_ascii_case("usQQQ"))
+            .or_else(|| state.m4.stocks.iter().find(|s| s.market == "us"));
+        if let Some(q) = qqq {
+            let pct_rgba = if q.is_up { palette.up } else { palette.down };
+            let left = format!("美股参考 · {} ({})", q.name, q.code);
+            draw_txt(
+                ctx,
+                &formats.body_sub,
+                &left,
+                RectF {
+                    x: ref_r.x + 14.0,
+                    y: ref_r.y,
+                    w: ref_r.w - 196.0,
+                    h: ref_r.h,
+                },
+                text2,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            draw_txt(
+                ctx,
+                &formats.title_sm,
+                &q.price,
+                RectF {
+                    x: ref_r.x + ref_r.w - 186.0,
+                    y: ref_r.y,
+                    w: 84.0,
+                    h: ref_r.h,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
+            let pill_r = RectF {
+                x: ref_r.x + ref_r.w - 92.0,
+                y: ref_r.y + 11.0,
+                w: 78.0,
+                h: 22.0,
+            };
+            let bg = Rgba::new(pct_rgba.r, pct_rgba.g, pct_rgba.b, 46);
+            fill_rr(ctx, pill_r, 11.0, d2d_color(bg, alpha));
+            draw_txt(
+                ctx,
+                &formats.nav_bold,
+                &q.pct_text,
+                pill_r,
+                d2d_color(pct_rgba, alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        } else {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                "提示：在美股自选添加 usQQQ 可在此联动查看纳指昨晚涨跌",
+                RectF {
+                    x: ref_r.x + 14.0,
+                    y: ref_r.y,
+                    w: ref_r.w - 28.0,
+                    h: ref_r.h,
+                },
+                text3,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+        }
+    }
+}
+
+fn paint_sparkline(
+    ctx: &ID2D1DeviceContext,
+    rect: RectF,
+    points: &[f32],
+    baseline: Option<f32>,
+    color: Rgba,
+    palette: &Palette,
+    alpha: f32,
+) {
+    if points.len() < 2 || rect.w <= 4.0 || rect.h <= 4.0 {
+        return;
+    }
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for &v in points {
+        if v.is_finite() {
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+    }
+    if let Some(b) = baseline.filter(|b| b.is_finite()) {
+        min_v = min_v.min(b);
+        max_v = max_v.max(b);
+    }
+    if !min_v.is_finite() || !max_v.is_finite() {
+        return;
+    }
+    let span = (max_v - min_v).max(1e-4);
+    let pad_y = 3.0;
+    let usable_h = (rect.h - pad_y * 2.0).max(2.0);
+    let map_y = |v: f32| rect.y + pad_y + (1.0 - ((v - min_v) / span).clamp(0.0, 1.0)) * usable_h;
+
+    if let Some(b) = baseline.filter(|b| b.is_finite())
+        && let Ok(base_brush) =
+            unsafe { ctx.CreateSolidColorBrush(&d2d_color(palette.text, 0.22 * alpha), None) }
+    {
+        let by = map_y(b);
+        unsafe {
+            ctx.DrawLine(
+                D2D_POINT_2F { x: rect.x, y: by },
+                D2D_POINT_2F {
+                    x: rect.x + rect.w,
+                    y: by,
+                },
+                &base_brush,
+                1.0,
+                None,
+            );
+        }
+    }
+
+    if let Ok(line_brush) = unsafe { ctx.CreateSolidColorBrush(&d2d_color(color, alpha), None) } {
+        let step_x = rect.w / (points.len() - 1) as f32;
+        let mut prev = D2D_POINT_2F {
+            x: rect.x,
+            y: map_y(points[0]),
+        };
+        for (i, &val) in points.iter().enumerate().skip(1) {
+            let next = D2D_POINT_2F {
+                x: rect.x + i as f32 * step_x,
+                y: map_y(val),
+            };
+            unsafe {
+                ctx.DrawLine(prev, next, &line_brush, 1.7, None);
+            }
+            prev = next;
+        }
+        unsafe {
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: prev,
+                    radiusX: 2.5,
+                    radiusY: 2.5,
+                },
+                &line_brush,
+            );
+        }
     }
 }
 
 pub(crate) fn stock_action(content: RectF, tab: usize) -> Option<(RectF, &'static str)> {
     let label = match tab {
-        1 => "更新基金",
-        2 => "刷新账本",
+        0 => "+ 添加",
+        1 => "查基金",
+        2 => "记一笔",
         3 => "运行模拟",
         4 => "生成研报",
         _ => return None,
     };
     Some((
         RectF {
-            x: content.x + content.w - 92.0,
+            x: content.x + content.w - 84.0,
             y: content.y,
-            w: 92.0,
+            w: 84.0,
             h: 26.0,
         },
         label,
