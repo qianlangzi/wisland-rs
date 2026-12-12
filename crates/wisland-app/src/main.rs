@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backdrop;
 mod funds;
 mod home_state;
 mod knowledge_capture;
@@ -42,7 +43,7 @@ use wisland_render::{
 use wisland_services::fund_workflows::{PublishedNav, published_nav, simulate, valid_code};
 use wisland_services::translate::TranslateService;
 use wisland_services::{
-    lyrics::{LyricsService, LyricsTrack},
+    lyrics::{LyricsService, LyricsTrack, TrackKey},
     stocks::StockService,
 };
 use wisland_win32::tray::{
@@ -53,12 +54,12 @@ use wisland_win32::{
     AudioEndpoint, ClashClient, ClashSnapshot, ClipboardStore, DirectCompositionHost,
     HotkeyManager, IslandInstance, IslandWindow, MediaController, MouseButton, NotificationItem,
     RadioState, ToastApp, TrayIcon, TrayMenuItem, WinEvent, WpnDbPoller, attach_parent_console,
-    capture_screen_region, clipboard_sequence, cursor_in_system_tray, enable_per_monitor_dpi,
-    exe_name_of_hwnd, expand_env_vars, foreground_exe_name, is_shell_flash_candidate, launch_app,
-    open_or_focus_app, pick_open_file, process_working_set_mb, prompt_text, query_brightness,
-    query_foreground_state, query_radios, read_clipboard_files, read_clipboard_image,
-    read_clipboard_text, scan_notify_popups, set_bluetooth_enabled, set_brightness,
-    set_wifi_enabled, view_text, write_clipboard_text, write_sysproxy,
+    clipboard_sequence, cursor_in_system_tray, enable_per_monitor_dpi, exe_name_of_hwnd,
+    expand_env_vars, foreground_exe_name, is_shell_flash_candidate, launch_app, open_or_focus_app,
+    pick_open_file, process_working_set_mb, prompt_text, query_brightness, query_foreground_state,
+    query_radios, read_clipboard_files, read_clipboard_image, read_clipboard_text,
+    scan_notify_popups, set_bluetooth_enabled, set_brightness, set_wifi_enabled, view_text,
+    write_clipboard_text, write_sysproxy,
 };
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -75,6 +76,7 @@ fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
 const DRAG_SLOP: f32 = 8.0;
 
 enum AsyncMsg {
+    Backdrop(backdrop::Viewport, Option<wisland_win32::CapturedBackdrop>),
     Stocks(Vec<StockRowView>, Vec<wisland_services::stocks::StockAlert>),
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
@@ -87,7 +89,7 @@ enum AsyncMsg {
     KnowledgeChanged,
     KnowledgeHealth(u64, String),
     Media(wisland_win32::MediaState),
-    Lyrics(String, String, Option<Arc<LyricsTrack>>),
+    Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
     FundQuote(String, Result<PublishedNav, String>),
     FundSimulation(u64, String, Vec<String>),
@@ -150,7 +152,8 @@ fn main() {
         IslandWindow::new(win_w, win_h, &window_title).expect("failed to create Win32 window");
     window.set_keep_on_top(isl_cfg.keep_on_top);
     window.set_passthrough(isl_cfg.passthrough);
-    let _ = window.set_exclude_from_capture(isl_cfg.exclude_from_capture);
+    let mut excluded = window.set_exclude_from_capture(isl_cfg.exclude_from_capture)
+        && isl_cfg.exclude_from_capture;
 
     let (work, target_dpi) = IslandWindow::monitor_work_rect(
         isl_cfg.screen as usize,
@@ -206,18 +209,6 @@ fn main() {
     // even when exclude_from_capture == false (zero flicker).
     let mut has_initial_backdrop = false;
     let mut theme = ThemeState::new(isl_cfg.theme);
-    if !benchmark_mode {
-        let (px, py) = window.screen_origin();
-        if let Some(bd) = capture_screen_region(px, py, phys_w as i32, phys_h as i32, 8) {
-            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
-            if isl_cfg.theme == ThemeMode::Auto && bd.luminance > 0.56 {
-                theme = ThemeState::new(ThemeMode::Light);
-                theme.set_mode(ThemeMode::Auto);
-            }
-            theme.feed_luminance(bd.luminance, 0.0);
-            has_initial_backdrop = true;
-        }
-    }
 
     let mut compact = CompactRenderState {
         mode: compact_view(&isl_cfg.compact_view),
@@ -265,6 +256,23 @@ fn main() {
     let mut geom = IslandGeometry::new(work, edge, pos_frac, init_w * scale, init_h * scale);
     geom.motion_mode = isl_cfg.motion;
     geom.set_layout_scale(scale);
+    if !benchmark_mode {
+        let initial = backdrop::Viewport {
+            origin: window.screen_origin(),
+            size: (phys_w, phys_h),
+            excluded: true,
+            edge,
+        };
+        if let Some(bd) = initial.read(body_bounds(&placement.to_client(&geom)), dpi) {
+            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+            if isl_cfg.theme == ThemeMode::Auto && bd.luminance > 0.56 {
+                theme = ThemeState::new(ThemeMode::Light);
+                theme.set_mode(ThemeMode::Auto);
+            }
+            theme.feed_luminance(bd.luminance, 0.);
+            has_initial_backdrop = true;
+        }
+    }
     if isl_cfg.expand_mode == "always" {
         geom.set_expanded(true, page_content_height(&expanded) * scale);
     }
@@ -405,10 +413,14 @@ fn main() {
 
     // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
     let audio = AudioEndpoint::default();
+    let meter = wisland_win32::audio::PeakMonitor::start();
     let mut lyrics_service = configured_lyrics(&config);
     let mut lyrics_job: Option<tokio::task::JoinHandle<()>> = None;
     let mut lyrics_track: Option<Arc<LyricsTrack>> = None;
-    let mut media_position = 0.0;
+    let mut lyric_key: Option<TrackKey> = None;
+    let mut lyric_generation = 0u64;
+    let mut retry_lyrics = Instant::now();
+    let mut line_index = None;
     let (media_tx, media_rx) = std::sync::mpsc::channel();
     let media_worker = {
         let priority = extract_string_list(&config, "media.priority");
@@ -500,6 +512,7 @@ fn main() {
     let mut last_compact_size = (init_w, init_h);
     let mut pointer_press: Option<PointerPress> = None;
     let mut backdrop_needs_refresh = false;
+    let mut capturing = false;
     let mut media_app_id = String::new();
     let mut settings_panel: Option<SettingsPanel> = None;
     let mut settings_request: Option<&'static str> = None;
@@ -539,6 +552,26 @@ fn main() {
         // Drain async background messages (Stocks / Weather / Translate / Clash)
         while let Ok(msg) = rx.try_recv() {
             match msg {
+                AsyncMsg::Backdrop(view, frame) => {
+                    capturing = false;
+                    if let Some(bd) = frame
+                        && view.origin == window.screen_origin()
+                        && view.size == window.physical_size()
+                        && view.excluded == excluded
+                        && view.edge == geom.edge
+                        && geom.mode == IslandMode::Anchored
+                    {
+                        // Hysteresis needs repeated samples even when no pixels have changed.
+                        dirty |=
+                            theme.feed_luminance(bd.luminance, t_start.elapsed().as_secs_f64());
+                        if bd.signature != last_sig || !has_initial_backdrop {
+                            last_sig = bd.signature;
+                            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+                            has_initial_backdrop = true;
+                            dirty = true;
+                        }
+                    }
+                }
                 AsyncMsg::Stocks(rows, alerts) => {
                     expanded.m4.stocks = rows;
                     if let Some(alert) = alerts.last() {
@@ -704,8 +737,10 @@ fn main() {
                         dirty |= geom.expanded && expanded.active_tab == PageKey::Knowledge;
                     }
                 }
-                AsyncMsg::Lyrics(title, artist, track) => {
-                    if title == compact.media_title && artist == compact.media_artist {
+                AsyncMsg::Lyrics(generation, track) => {
+                    if generation == lyric_generation {
+                        lyrics_job = None;
+                        retry_lyrics = now + Duration::from_secs(30);
                         lyrics_track = track;
                         dirty = true;
                     }
@@ -719,28 +754,38 @@ fn main() {
                         suppress_media_auto_show = false;
                     }
                     media_app_id.clone_from(&m.app_id);
-                    media_position = m.position_s;
-                    media_timeline.update(&m, now);
-                    renderer.set_media_cover(m.cover.clone());
-                    if m.title != compact.media_title || m.artist != compact.media_artist {
+                    let key = TrackKey::new(&m.app_id, &m.title, &m.artist, &m.album, m.duration_s);
+                    let changed = lyric_key.as_ref() != Some(&key);
+                    media_timeline.update(&m, now, changed);
+                    dirty |= renderer.set_media_cover(m.cover.clone());
+                    compact.accent = renderer.media_accent();
+                    if changed {
+                        lyric_generation += 1;
+                        lyric_key = Some(key.clone());
+                        retry_lyrics = now;
                         if let Some(job) = lyrics_job.take() {
                             job.abort();
                         }
                         lyrics_track = None;
                         compact.lyric_line = None;
-                        if !m.title.is_empty()
-                            && let Some(service) = &lyrics_service
-                        {
-                            let service = Arc::clone(service);
-                            let (title, artist) = (m.title.clone(), m.artist.clone());
-                            let (album, duration) = (m.album.clone(), m.duration_s);
-                            let tx = tx.clone();
-                            lyrics_job = Some(rt.spawn(async move {
-                                let track =
-                                    service.fetch_track(&title, &artist, &album, duration).await;
-                                let _ = tx.send(AsyncMsg::Lyrics(title, artist, track));
-                            }));
-                        }
+                        line_index = None;
+                        compact.previous_label.clear();
+                        compact.media_label.clear();
+                        dirty = true;
+                    }
+                    if lyrics_track.is_none()
+                        && lyrics_job.is_none()
+                        && now >= retry_lyrics
+                        && !m.title.is_empty()
+                        && let Some(service) = &lyrics_service
+                    {
+                        let service = Arc::clone(service);
+                        let generation = lyric_generation;
+                        let tx = tx.clone();
+                        lyrics_job = Some(rt.spawn(async move {
+                            let track = service.fetch_key(key).await;
+                            let _ = tx.send(AsyncMsg::Lyrics(generation, track));
+                        }));
                     }
                     let new_pos = media_timeline.current_position(now);
                     if expanded.home.duration != media_timeline.duration()
@@ -2180,7 +2225,8 @@ fn main() {
                 theme.set_mode(next.theme);
                 geom.motion_mode = next.motion;
                 window.set_keep_on_top(next.keep_on_top);
-                let _ = window.set_exclude_from_capture(next.exclude_from_capture);
+                excluded = window.set_exclude_from_capture(next.exclude_from_capture)
+                    && next.exclude_from_capture;
                 if next.exclude_from_capture != isl_cfg.exclude_from_capture {
                     backdrop_needs_refresh = true;
                 }
@@ -2253,6 +2299,8 @@ fn main() {
                         job.abort();
                     }
                     lyrics_service = configured_lyrics(&config);
+                    lyric_generation += 1;
+                    lyric_key = None;
                     lyrics_track = None;
                     compact.media_title.clear();
                     compact.lyric_line = None;
@@ -2617,9 +2665,6 @@ fn main() {
             dirty = true;
         }
         let live_pos = media_timeline.current_position(now);
-        if let Some(pos) = live_pos {
-            media_position = pos;
-        }
         if expanded.home.position != live_pos {
             expanded.home.position = live_pos;
             dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
@@ -2630,14 +2675,28 @@ fn main() {
             dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
         }
 
-        let line = lyrics_track
-            .as_ref()
-            .and_then(|track| track.line_at(media_position))
-            .map(|(_, line)| line);
-        let lyric_changed = compact.lyric_line.as_deref() != line;
+        let line = live_pos.and_then(|pos| lyrics_track.as_ref()?.line_at(pos + 0.15));
+        let index = line.map(|(i, _)| i);
+        let lyric_changed = line_index != index
+            || (compact.media_label.is_empty() && !compact.media_title.is_empty());
         if lyric_changed {
-            compact.lyric_line = line.map(str::to_owned);
+            line_index = index;
+            compact.lyric_line = line
+                .map(|(_, s)| s)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            compact.previous_label = std::mem::take(&mut compact.media_label);
+            compact.media_label = compact.lyric_line.clone().unwrap_or_else(|| {
+                if compact.media_artist.is_empty() {
+                    compact.media_title.clone()
+                } else {
+                    format!("{}  ·  {}", compact.media_title, compact.media_artist)
+                }
+            });
+            compact.label_width = renderer.measure_media_text(&compact.media_label);
+            compact.label_since = compact.anim_time_s;
         }
+        compact.quiet = geom.motion_mode == MotionMode::Quiet;
         let mode_changed = resolved_mode != compact.mode;
         compact.mode = resolved_mode;
         let (cw, ch) = compact.size_hint_for_edge(geom.edge);
@@ -2656,14 +2715,21 @@ fn main() {
         dirty |= lyric_changed || mode_changed;
 
         let peak_now = if compact.media_playing {
-            let p = audio.peak();
+            let p = meter.sample();
             compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
             compact.audio_peak
         } else {
             compact.audio_peak *= 0.85;
             0.0
         };
-        if compact.mode == CompactViewMode::Media && compact.media_playing {
+        compact.advance_bars(dt);
+        if compact.mode == CompactViewMode::Media
+            && !geom.expanded
+            && (compact.media_playing
+                || (!compact.quiet
+                    && (compact.anim_time_s - compact.label_since < 0.33
+                        || compact.label_width > cw - 120.)))
+        {
             dirty = true;
         }
         let pet_active = (geom.expanded && expanded.active_tab == PageKey::Home)
@@ -2729,9 +2795,27 @@ fn main() {
         }
         let previous_mode = geom.mode;
         let animating = geom.step(dt);
-        let capture_due =
-            isl_cfg.exclude_from_capture && now.duration_since(last_capture) >= blur_interval;
-        if animating || dirty || previous_mode != geom.mode || capture_due {
+        if !capturing
+            && geom.mode == IslandMode::Anchored
+            && (backdrop_needs_refresh || now.duration_since(last_capture) >= blur_interval)
+        {
+            backdrop_needs_refresh = false;
+            last_capture = now;
+            capturing = true;
+            let view = backdrop::Viewport {
+                origin: window.screen_origin(),
+                size: window.physical_size(),
+                excluded,
+                edge: geom.edge,
+            };
+            let body = body_bounds(&placement.to_client(&geom));
+            let dpi = window.dpi_scale();
+            let tx = tx.clone();
+            rt.spawn_blocking(move || {
+                let _ = tx.send(AsyncMsg::Backdrop(view, view.read(body, dpi)));
+            });
+        }
+        if animating || dirty || previous_mode != geom.mode {
             let moved =
                 placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
             if moved {
@@ -2740,20 +2824,6 @@ fn main() {
                 last_sig = 0;
                 let (pw, ph) = window.physical_size();
                 renderer.resize(pw, ph, window.dpi_scale());
-            }
-            if capture_due || (backdrop_needs_refresh && geom.mode == IslandMode::Anchored) {
-                backdrop_needs_refresh = false;
-                last_capture = now;
-                let (pw, ph) = window.physical_size();
-                let (px, py) = window.screen_origin();
-                if let Some(bd) = capture_screen_region(px, py, pw as i32, ph as i32, 8) {
-                    if bd.signature != last_sig || !has_initial_backdrop {
-                        last_sig = bd.signature;
-                        renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
-                        theme.feed_luminance(bd.luminance, t_start.elapsed().as_secs_f64());
-                    }
-                    has_initial_backdrop = true;
-                }
             }
             let local = placement.to_client(&geom);
             if let Ok(mut guard) = hit_geom.lock() {
@@ -3073,7 +3143,7 @@ fn run_media_worker(
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
     loop {
-        match commands.recv_timeout(Duration::from_millis(250)) {
+        match commands.recv_timeout(Duration::from_millis(180)) {
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
                 let _ = media.seek(&priority, &app, &title, ratio);

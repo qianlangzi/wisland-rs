@@ -139,6 +139,9 @@ impl ThemeState {
     }
 
     pub fn set_mode(&mut self, mode: ThemeMode) -> bool {
+        if self.mode != mode {
+            self.flip_since = None;
+        }
         self.mode = mode;
         let active = match mode {
             ThemeMode::Auto if self.palette().dark => ThemeMode::Dark,

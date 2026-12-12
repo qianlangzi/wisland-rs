@@ -131,8 +131,33 @@ impl LiquidGlassRenderer {
         Ok(())
     }
 
-    pub fn set_media_cover(&mut self, bytes: Option<std::sync::Arc<[u8]>>) {
-        self.home_images.set_cover(&self.d2d_ctx, bytes);
+    pub fn set_media_cover(&mut self, bytes: Option<std::sync::Arc<[u8]>>) -> bool {
+        self.home_images.set_cover(&self.d2d_ctx, bytes)
+    }
+
+    pub fn media_accent(&self) -> Option<Rgba> {
+        self.home_images
+            .cover
+            .as_ref()
+            .map(|(_, color)| *color)
+            .filter(|c| c.a > 0)
+    }
+
+    pub fn measure_media_text(&self, text: &str) -> f32 {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+        let wide: Vec<_> = text.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            if self
+                ._dwrite
+                .CreateTextLayout(&wide, &self.formats.media_line, 65536., 48.)
+                .and_then(|l| l.GetMetrics(&mut metrics))
+                .is_ok()
+            {
+                return metrics.width.ceil();
+            }
+        }
+        text.chars().count() as f32 * 13.
     }
 
     pub fn set_launcher_icons(&mut self, keys: &[(String, String)]) {

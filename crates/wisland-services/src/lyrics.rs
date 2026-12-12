@@ -1,3 +1,4 @@
+mod local;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +19,18 @@ pub struct LyricsTrack {
 
 impl LyricsTrack {
     pub fn parse_lrc(raw: &str) -> Self {
+        let offset = raw
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("[offset:")?
+                    .strip_suffix(']')?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+            })
+            .unwrap_or_default() as f64
+            / 1000.;
         let mut lines = Vec::new();
         for raw_line in raw.lines() {
             let mut rest = raw_line.trim().trim_start_matches('\u{feff}');
@@ -33,11 +46,41 @@ impl LyricsTrack {
                 continue;
             }
             lines.extend(times.into_iter().map(|time_s| LyricLine {
-                time_s,
+                time_s: (time_s - offset).max(0.),
                 text: rest.to_owned(),
             }));
         }
+        Self::prepare(lines)
+    }
+
+    fn fits(&self, duration: f64) -> bool {
+        self.lines
+            .last()
+            .is_some_and(|l| duration <= 0. || l.time_s <= duration + 3.)
+    }
+
+    fn prepare(mut lines: Vec<LyricLine>) -> Self {
+        static CREDIT: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"^[^\s:：]{1,12}[:：]").unwrap());
+        for l in &mut lines {
+            l.text = l
+                .text
+                .replace('\u{feff}', "")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+                .trim()
+                .to_owned();
+        }
         lines.sort_by(|left, right| left.time_s.total_cmp(&right.time_s));
+        let skip = lines
+            .iter()
+            .take_while(|l| l.text.is_empty() || (l.time_s < 40. && CREDIT.is_match(&l.text)))
+            .count();
+        lines.drain(..skip);
         Self { lines }
     }
 
@@ -73,7 +116,25 @@ fn timestamp(tag: &str) -> Option<f64> {
     Some((f64::from(minutes) * 60_000.0 + f64::from(seconds * 1000 + millis)) / 1000.0)
 }
 
-type TrackKey = (String, String);
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct TrackKey {
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: u32,
+}
+impl TrackKey {
+    pub fn new(player: &str, title: &str, artist: &str, album: &str, duration: f64) -> Self {
+        Self {
+            player: player.to_lowercase(),
+            title: title.trim().into(),
+            artist: artist.trim().into(),
+            album: album.trim().into(),
+            duration: duration.round() as u32,
+        }
+    }
+}
 const CACHE_CAPACITY: usize = 128;
 
 #[derive(Default)]
@@ -155,11 +216,21 @@ impl LyricsService {
         album: &str,
         duration: f64,
     ) -> Option<Arc<LyricsTrack>> {
-        let (title, artist) = (title.trim(), artist.trim());
+        self.fetch_key(TrackKey::new("", title, artist, album, duration))
+            .await
+    }
+
+    pub async fn fetch_key(&self, key: TrackKey) -> Option<Arc<LyricsTrack>> {
+        let (title, artist, album, duration) = (
+            key.title.as_str(),
+            key.artist.as_str(),
+            key.album.as_str(),
+            key.duration as f64,
+        );
         if title.is_empty() {
             return None;
         }
-        let key = (title.to_owned(), artist.to_owned());
+
         {
             let mut cache = self.cache.lock().unwrap();
             if let Some(track) = cache.tracks.get(&key).cloned() {
@@ -169,12 +240,23 @@ impl LyricsService {
         }
         for source in &self.sources {
             let track = match source {
-                Source::Lrclib => self.lrclib(title, artist).await,
-                Source::Netease => self.netease(title, artist).await,
-                Source::Kugou => self.kugou(title, artist).await,
+                Source::Lrclib => self.lrclib(title, artist, duration).await,
+                Source::Netease => self.netease(title, artist, duration).await,
+                Source::Kugou => {
+                    let (t, a) = (title.to_owned(), artist.to_owned());
+                    let cached = tokio::task::spawn_blocking(move || local::find(&t, &a, duration))
+                        .await
+                        .ok()
+                        .flatten();
+                    if cached.is_some() {
+                        cached
+                    } else {
+                        self.kugou(title, artist, duration).await
+                    }
+                }
                 Source::Custom => self.custom(title, artist, album, duration).await,
             };
-            if let Some(track) = track {
+            if let Some(track) = track.filter(|track| track.fits(duration)) {
                 let track = Arc::new(track);
                 self.cache.lock().unwrap().insert(key, Arc::clone(&track));
                 return Some(track);
@@ -241,26 +323,30 @@ impl LyricsService {
         }
     }
 
-    async fn lrclib(&self, title: &str, artist: &str) -> Option<LyricsTrack> {
+    async fn lrclib(&self, title: &str, artist: &str, duration: f64) -> Option<LyricsTrack> {
         const API: &str = "https://lrclib.net/api";
         let params = [("track_name", title), ("artist_name", artist)];
-        if let Some(item) = json(self.client.get(format!("{API}/get")).query(&params)).await
-            && let Some(track) = parse_track(&item["syncedLyrics"])
-        {
-            return Some(track);
-        }
         let items = json(self.client.get(format!("{API}/search")).query(&params)).await?;
         items
             .as_array()?
             .iter()
-            .filter(|item| {
-                matches_name(&item["trackName"], title)
-                    && (artist.is_empty() || matches_name(&item["artistName"], artist))
+            .filter_map(|item| {
+                let rank = match_rank(
+                    title,
+                    artist,
+                    duration,
+                    item["trackName"].as_str()?,
+                    item["artistName"].as_str()?,
+                    seconds(&item["duration"], false),
+                )?;
+                Some((rank, parse_track(&item["syncedLyrics"])?))
             })
-            .find_map(|item| parse_track(&item["syncedLyrics"]))
+            .filter(|(_, track)| track.fits(duration))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, track)| track)
     }
 
-    async fn netease(&self, title: &str, artist: &str) -> Option<LyricsTrack> {
+    async fn netease(&self, title: &str, artist: &str, duration: f64) -> Option<LyricsTrack> {
         const API: &str = "https://music.163.com/api";
         let get = |path| {
             self.client
@@ -274,16 +360,34 @@ impl LyricsService {
             ("limit", "8"),
         ]))
         .await?;
-        for song in result.pointer("/result/songs")?.as_array()? {
-            let artists = song["artists"].as_array().or_else(|| song["ar"].as_array());
-            if !matches_name(&song["name"], title)
-                || (!artist.is_empty()
-                    && !artists.is_some_and(|names| {
-                        names.iter().any(|name| matches_name(&name["name"], artist))
-                    }))
-            {
-                continue;
-            }
+        let mut candidates: Vec<_> = result
+            .pointer("/result/songs")?
+            .as_array()?
+            .iter()
+            .filter_map(|song| {
+                let names = song["artists"]
+                    .as_array()
+                    .or_else(|| song["ar"].as_array())?
+                    .iter()
+                    .filter_map(|a| a["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let ms = song.get("duration").unwrap_or(&song["dt"]);
+                Some((
+                    match_rank(
+                        title,
+                        artist,
+                        duration,
+                        song["name"].as_str()?,
+                        &names,
+                        seconds(ms, true),
+                    )?,
+                    song,
+                ))
+            })
+            .collect();
+        candidates.sort_by_key(|(rank, _)| *rank);
+        for (_, song) in candidates.into_iter().take(2) {
             let Some(id) = song["id"].as_u64() else {
                 continue;
             };
@@ -297,7 +401,7 @@ impl LyricsService {
         None
     }
 
-    async fn kugou(&self, title: &str, artist: &str) -> Option<LyricsTrack> {
+    async fn kugou(&self, title: &str, artist: &str, duration: f64) -> Option<LyricsTrack> {
         const API: &str = "https://lyrics.kugou.com";
         let keyword = if artist.is_empty() {
             title.to_owned()
@@ -311,12 +415,25 @@ impl LyricsService {
             ("keyword", keyword.as_str()),
         ]))
         .await?;
-        for item in results["candidates"].as_array()? {
-            if !matches_name(&item["song"], title)
-                || (!artist.is_empty() && !matches_name(&item["singer"], artist))
-            {
-                continue;
-            }
+        let mut candidates: Vec<_> = results["candidates"]
+            .as_array()?
+            .iter()
+            .filter_map(|item| {
+                Some((
+                    match_rank(
+                        title,
+                        artist,
+                        duration,
+                        item["song"].as_str()?,
+                        item["singer"].as_str()?,
+                        seconds(&item["duration"], true),
+                    )?,
+                    item,
+                ))
+            })
+            .collect();
+        candidates.sort_by_key(|(rank, _)| *rank);
+        for (_, item) in candidates.into_iter().take(2) {
             let (Some(id), Some(key)) = (item["id"].as_str(), item["accesskey"].as_str()) else {
                 continue;
             };
@@ -360,10 +477,52 @@ async fn json(request: RequestBuilder) -> Option<Value> {
         .ok()
 }
 
-fn matches_name(value: &Value, expected: &str) -> bool {
+fn normalized(value: &str) -> String {
     value
-        .as_str()
-        .is_some_and(|name| name.trim().to_lowercase() == expected.to_lowercase())
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+fn seconds(v: &Value, milliseconds: bool) -> f64 {
+    let n = v
+        .as_f64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .unwrap_or_default();
+    if milliseconds { n / 1000. } else { n }
+}
+fn match_rank(
+    title: &str,
+    artist: &str,
+    duration: f64,
+    name: &str,
+    singer: &str,
+    seconds: f64,
+) -> Option<(bool, u32)> {
+    let parts = |s: &str| {
+        s.split([',', '&', '/', '、', ';', '，'])
+            .map(normalized)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    };
+    if !artist.is_empty() && normalized(artist) != normalized(singer) {
+        let names = parts(singer);
+        if !parts(artist).iter().any(|a| names.contains(a)) {
+            return None;
+        }
+    }
+    let version = normalized(title) != normalized(name);
+    let diff = (seconds - duration).abs();
+    if duration > 0. && (seconds <= 0. || diff > 8.) {
+        return None;
+    }
+    if version {
+        let base = |s: &str| normalized(s.split(['(', '（', '[', '【']).next().unwrap_or_default());
+        if duration == 0. || diff > 2. || base(title).is_empty() || base(title) != base(name) {
+            return None;
+        }
+    }
+    Some((version, (diff * 1000.) as u32))
 }
 
 fn parse_track(value: &Value) -> Option<LyricsTrack> {
@@ -435,6 +594,37 @@ mod tests {
     }
 
     #[test]
+    fn rejects_wrong_singer_or_duration_and_prefers_exact_version() {
+        let rank =
+            |name, artist, length| match_rank("测试 (Live)", "歌手", 180., name, artist, length);
+        assert!(rank("测试 (Live)", "别人", 180.).is_none());
+        assert!(rank("测试 (Live)", "歌手", 200.).is_none());
+        assert!(rank("测试（Live）", "歌手", 181.).unwrap() < rank("测试", "歌手", 180.).unwrap());
+        assert!(match_rank("测试", "歌手", 0., "测试（Live）", "歌手", 180.).is_none());
+        assert_ne!(
+            TrackKey::new("kugou", "T", "A", "live", 180.),
+            TrackKey::new("kugou", "T", "A", "studio", 180.)
+        );
+        assert_ne!(
+            TrackKey::new("kugou", "T", "A", "", 180.),
+            TrackKey::new("kugou", "T", "A", "", 188.)
+        );
+        assert_ne!(
+            TrackKey::new("kugou", "T", "A", "", 180.),
+            TrackKey::new("other", "T", "A", "", 180.)
+        );
+    }
+
+    #[test]
+    fn trims_opening_credits_and_applies_lrc_offset() {
+        let track = LyricsTrack::parse_lrc(
+            "[offset:150]\n[00:01]作词：作者\n[00:02]我\u{feff}们 &amp; 你们",
+        );
+        assert_eq!(track.line_at(1.849), None);
+        assert_eq!(track.line_at(1.85), Some((0, "我们 & 你们")));
+    }
+
+    #[test]
     fn decodes_kugou_utf8_lyrics() {
         assert_eq!(
             decode_kugou_lrc("WzAwOjAxLjAwXeS9oOWlvQ==").as_deref(),
@@ -446,13 +636,16 @@ mod tests {
     #[tokio::test]
     async fn serves_cached_tracks_by_title_and_artist_and_refreshes_recency() {
         let service = LyricsService::new(["unknown"]);
-        let key = (String::from("Song"), String::from("Artist"));
+        let key = TrackKey::new("", "Song", "Artist", "", 0.);
         let track = Arc::new(LyricsTrack::parse_lrc("[00:01.00]line"));
         {
             let mut cache = service.cache.lock().unwrap();
             cache.insert(key.clone(), Arc::clone(&track));
             for index in 1..CACHE_CAPACITY {
-                cache.insert((index.to_string(), String::new()), Arc::clone(&track));
+                cache.insert(
+                    TrackKey::new("", &index.to_string(), "", "", 0.),
+                    Arc::clone(&track),
+                );
             }
         }
         assert!(Arc::ptr_eq(
@@ -461,12 +654,12 @@ mod tests {
         ));
         assert!(service.fetch("Song", "Other").await.is_none());
         let mut cache = service.cache.lock().unwrap();
-        cache.insert((String::from("new"), String::new()), track);
+        cache.insert(TrackKey::new("", "new", "", "", 0.), track);
         assert!(cache.tracks.contains_key(&key));
         assert!(
             !cache
                 .tracks
-                .contains_key(&(String::from("1"), String::new()))
+                .contains_key(&TrackKey::new("", "1", "", "", 0.))
         );
     }
 }

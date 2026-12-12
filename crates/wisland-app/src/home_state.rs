@@ -235,6 +235,7 @@ pub struct MediaTimeline {
     can_seek: bool,
     playing: bool,
     stamp: Instant,
+    seek_at: Option<Instant>,
 }
 
 impl MediaTimeline {
@@ -246,22 +247,42 @@ impl MediaTimeline {
             can_seek: false,
             playing: false,
             stamp: now,
+            seek_at: None,
         }
     }
 
-    pub fn update(&mut self, media: &MediaState, now: Instant) {
-        self.position_s = media.position_s.max(0.0);
+    pub fn update(&mut self, media: &MediaState, now: Instant, changed: bool) {
+        let sampled = media.sampled_at.unwrap_or(now);
+        let mut pos = media.position_s.max(0.);
+        if !changed && let Some(old) = self.current_position(sampled) {
+            let error = pos - old;
+            if let Some(seek) = self.seek_at
+                && (sampled < seek
+                    || (now.saturating_duration_since(seek) < Duration::from_millis(650)
+                        && error.abs() > 1.))
+            {
+                return;
+            }
+            // Native sliders report quantized positions. Keep the monotonic clock
+            // running between ticks, but immediately follow a seek or a pause.
+            if media.playing && self.playing && error.abs() < 0.45 {
+                pos = old + error * 0.16;
+            }
+        }
+        self.seek_at = None;
+        self.position_s = pos;
         self.duration_s = media.duration_s.max(0.0);
         self.position_known = media.position_known;
         self.can_seek = media.can_seek && self.duration_s > 0.0;
         self.playing = media.playing && media.position_known;
-        self.stamp = now;
+        self.stamp = sampled;
     }
 
     pub fn optimistic_seek(&mut self, ratio: f64, now: Instant) {
         if self.duration_s > 0.0 {
             self.position_s = (ratio.clamp(0.0, 1.0) * self.duration_s).clamp(0.0, self.duration_s);
             self.position_known = true;
+            self.seek_at = Some(now);
             self.stamp = now;
         }
     }
@@ -445,6 +466,36 @@ mod tests {
             assert_ne!(frame.mood, prev);
             prev = frame.mood;
         }
+    }
+
+    #[test]
+    fn timeline_compensates_for_delivery_delay_and_tracks_seek_pause_and_unknown_time() {
+        let t = Instant::now();
+        let later = |ms| t + Duration::from_millis(ms);
+        let mut clock = MediaTimeline::new(t);
+        let mut m = MediaState {
+            sampled_at: Some(t),
+            position_known: true,
+            playing: true,
+            position_s: 10.,
+            duration_s: 90.,
+            ..Default::default()
+        };
+        clock.update(&m, later(350), true);
+        assert_eq!(clock.current_position(later(500)), Some(10.5));
+        m.sampled_at = Some(later(300));
+        clock.update(&m, later(500), false);
+        assert!(clock.current_position(later(500)).unwrap() > 10.4);
+        clock.optimistic_seek(0.5, later(600));
+        clock.update(&m, later(620), false);
+        assert!(clock.current_position(later(620)).unwrap() >= 45.);
+        m.playing = false;
+        m.position_s = 45.2;
+        m.sampled_at = Some(later(800));
+        clock.update(&m, later(810), false);
+        assert_eq!(clock.current_position(later(1600)), Some(45.2));
+        clock.update(&MediaState::default(), later(2000), true);
+        assert_eq!(clock.current_position(later(2100)), None);
     }
 
     #[test]

@@ -29,18 +29,19 @@ pub(crate) struct HomeImages {
 }
 
 impl HomeImages {
-    pub fn set_cover(&mut self, ctx: &ID2D1DeviceContext, bytes: Option<Arc<[u8]>>) {
+    pub fn set_cover(&mut self, ctx: &ID2D1DeviceContext, bytes: Option<Arc<[u8]>>) -> bool {
         if match (&self.cover_source, &bytes) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         } {
-            return;
+            return false;
         }
-        self.cover = bytes.as_ref().and_then(|bytes| {
-            with_wic(|factory| load_image(ctx, factory, bytes))
-        });
+        self.cover = bytes
+            .as_ref()
+            .and_then(|bytes| with_wic(|factory| load_image(ctx, factory, bytes)));
         self.cover_source = bytes;
+        true
     }
 
     pub fn set_launchers(&mut self, ctx: &ID2D1DeviceContext, keys: &[(String, String)]) {

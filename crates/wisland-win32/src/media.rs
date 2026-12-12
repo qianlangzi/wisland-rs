@@ -1,13 +1,13 @@
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::kugou;
 use windows::Foundation::IAsyncOperation;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
     VK_MEDIA_PREV_TRACK, VIRTUAL_KEY, keybd_event,
 };
-use crate::kugou;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -25,6 +25,7 @@ pub struct MediaState {
     pub position_s: f64,
     pub duration_s: f64,
     pub position_known: bool,
+    pub sampled_at: Option<Instant>,
     pub can_seek: bool,
     pub cover: Option<Arc<[u8]>>,
     pub can_play_pause: bool,
@@ -59,12 +60,15 @@ pub fn select_session_index(
 #[derive(Default)]
 pub struct MediaController {
     cover: Mutex<CoverCache>,
+    // Release UIA references before uninitializing this worker's apartment.
+    timeline: std::cell::RefCell<kugou::Timeline>,
+    apartment: std::cell::OnceCell<Option<Apartment>>,
 }
 
 #[derive(Default)]
 struct CoverCache {
     track: [String; 4],
-    attempts: u8,
+    retry_at: Option<Instant>,
     bytes: Option<Arc<[u8]>>,
 }
 
@@ -73,12 +77,24 @@ impl CoverCache {
         let track = [&state.app_id, &state.title, &state.artist, &state.album];
         if self.track.iter().zip(track).any(|(a, b)| a != b) {
             self.track = track.map(String::clone);
-            self.attempts = 0;
+            self.retry_at = None;
             self.bytes = None;
         }
-        if self.bytes.is_none() && self.attempts < 6 && !state.title.is_empty() {
-            self.attempts += 1;
-            self.bytes = properties.and_then(read_cover);
+        if !state.title.is_empty() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
+            if let Some(bytes) = properties.and_then(read_cover)
+                && self.bytes.as_deref() != Some(bytes.as_ref())
+            {
+                self.bytes = Some(bytes);
+            }
+            // Some players publish the previous thumbnail before updating it asynchronously.
+            self.retry_at = Some(
+                Instant::now()
+                    + if self.bytes.is_some() {
+                        Duration::from_secs(3)
+                    } else {
+                        Duration::from_millis(600)
+                    },
+            );
         }
         self.bytes.clone()
     }
@@ -92,7 +108,7 @@ fn read_cover(properties: &Properties) -> Option<Arc<[u8]>> {
     }
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
     let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
-    if loaded == 0 {
+    if loaded != size as usize {
         return None;
     }
     let mut bytes = vec![0; loaded];
@@ -107,72 +123,95 @@ impl MediaController {
 
     /// Waits for SMTC on a background apartment; call from a service worker.
     pub fn poll_state(&self, priority: &[String]) -> Option<MediaState> {
-        crate::on_winrt(|| {
-            let (session, properties) = selected_session(priority)?;
-            let mut state = MediaState {
-                app_id: app_id(&session),
-                ..MediaState::default()
-            };
-            if let Some(properties) = &properties {
-                state.title = properties.Title().unwrap_or_default().to_string_lossy();
-                state.artist = properties.Artist().unwrap_or_default().to_string_lossy();
-                state.album = properties
-                    .AlbumTitle()
-                    .unwrap_or_default()
-                    .to_string_lossy();
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+        crate::ensure_winrt_mta();
+        if self
+            .apartment
+            .get_or_init(|| {
+                unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+                    .ok()
+                    .map(|_| Apartment(Default::default()))
+            })
+            .is_none()
+        {
+            let cache = &self.cover;
+            return crate::on_winrt(|| {
+                Self::sample(priority, cache, &mut kugou::Timeline::default())
+            })?;
+        }
+        Self::sample(priority, &self.cover, &mut self.timeline.borrow_mut())
+    }
+
+    fn sample(
+        priority: &[String],
+        cover_cache: &Mutex<CoverCache>,
+        native: &mut kugou::Timeline,
+    ) -> Option<MediaState> {
+        let (session, properties) = selected_session(priority)?;
+        let mut state = MediaState {
+            app_id: app_id(&session),
+            ..MediaState::default()
+        };
+        if let Some(properties) = &properties {
+            state.title = properties.Title().unwrap_or_default().to_string_lossy();
+            state.artist = properties.Artist().unwrap_or_default().to_string_lossy();
+            state.album = properties
+                .AlbumTitle()
+                .unwrap_or_default()
+                .to_string_lossy();
+        }
+        if let Ok(info) = session.GetPlaybackInfo() {
+            state.playing = info.PlaybackStatus() == Ok(PlaybackStatus::Playing);
+            if let Ok(controls) = info.Controls() {
+                state.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(false);
+                state.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
+                state.can_next = controls.IsNextEnabled().unwrap_or(false);
+                state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
             }
-            if let Ok(info) = session.GetPlaybackInfo() {
-                state.playing = info.PlaybackStatus() == Ok(PlaybackStatus::Playing);
-                if let Ok(controls) = info.Controls() {
-                    state.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(false);
-                    state.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
-                    state.can_next = controls.IsNextEnabled().unwrap_or(false);
-                    state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
-                }
-            }
-            if let Ok(timeline) = session.GetTimelineProperties() {
-                let seconds = |ticks: i64| ticks as f64 / 1e7;
-                let start = seconds(timeline.StartTime().unwrap_or_default().Duration);
-                let end = timeline
-                    .EndTime()
-                    .map(|time| seconds(time.Duration))
-                    .unwrap_or(start);
-                let position = timeline
-                    .Position()
-                    .map(|time| seconds(time.Duration))
-                    .unwrap_or(start);
-                state.duration_s = (end - start).max(0.0);
-                state.position_s = (position - start).max(0.0);
-                state.position_known = state.duration_s > 0.0 || state.position_s > 0.0;
-                if state.playing
-                    && state.position_known
-                    && let Ok(updated) = timeline.LastUpdatedTime()
-                    && updated.UniversalTime > 0
-                    && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
-                {
-                    let age = now.as_secs_f64() + 11_644_473_600.0 - seconds(updated.UniversalTime);
-                    if age > 0.0 && age < 6.0 * 3600.0 {
-                        state.position_s += age;
-                    }
-                }
-                if state.duration_s > 0.0 {
-                    state.position_s = state.position_s.min(state.duration_s);
-                }
-            }
-            if state.duration_s <= 0.0 && kugou::matches(&state.app_id)
-                && let Some((position, duration, seekable)) = kugou::timeline()
+        }
+        if let Ok(timeline) = session.GetTimelineProperties() {
+            let seconds = |ticks: i64| ticks as f64 / 1e7;
+            let start = seconds(timeline.StartTime().unwrap_or_default().Duration);
+            let end = timeline
+                .EndTime()
+                .map(|time| seconds(time.Duration))
+                .unwrap_or(start);
+            let position = timeline
+                .Position()
+                .map(|time| seconds(time.Duration))
+                .unwrap_or(start);
+            state.duration_s = (end - start).max(0.0);
+            state.position_s = (position - start).max(0.0);
+            state.position_known = state.duration_s > 0.0 || state.position_s > 0.0;
+            if state.playing
+                && state.position_known
+                && let Ok(updated) = timeline.LastUpdatedTime()
+                && updated.UniversalTime > 0
+                && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
             {
-                state.position_s = position;
-                state.duration_s = duration;
-                state.position_known = true;
-                state.can_seek = seekable;
+                let age = now.as_secs_f64() + 11_644_473_600.0 - seconds(updated.UniversalTime);
+                if age > 0.0 && age < 6.0 * 3600.0 {
+                    state.position_s += age;
+                }
             }
-            state.can_seek &= state.duration_s > 0.0;
-            if let Ok(mut cover) = self.cover.lock() {
-                state.cover = cover.update(&state, properties.as_ref());
+            if state.duration_s > 0.0 {
+                state.position_s = state.position_s.min(state.duration_s);
             }
-            Some(state)
-        })?
+        }
+        if kugou::matches(&state.app_id)
+            && let Some((position, duration, seekable)) = native.sample()
+        {
+            state.position_s = position;
+            state.duration_s = duration;
+            state.position_known = true;
+            state.can_seek |= seekable;
+        }
+        state.sampled_at = Some(Instant::now());
+        state.can_seek &= state.duration_s > 0.0;
+        if let Ok(mut cover) = cover_cache.lock() {
+            state.cover = cover.update(&state, properties.as_ref());
+        }
+        Some(state)
     }
 
     pub fn play_pause(&self, priority: &[String]) -> bool {
@@ -263,6 +302,12 @@ fn control(
     .unwrap_or(false)
 }
 
+struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::WinRT::RoUninitialize() }
+    }
+}
 fn app_id(session: &Session) -> String {
     session
         .SourceAppUserModelId()

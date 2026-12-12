@@ -1,5 +1,11 @@
 use std::cell::Cell;
 use std::ptr::null;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+    mpsc,
+};
+use std::time::Duration;
 use std::time::Instant;
 
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -79,6 +85,55 @@ fn unit_level(value: f32) -> f32 {
         value.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// Sample on a dedicated COM apartment. The UI never waits for the endpoint,
+/// and a capacity-one channel stops polling when no frame needs audio.
+pub struct PeakMonitor {
+    demand: mpsc::SyncSender<()>,
+    latest: Arc<AtomicU32>,
+}
+
+impl PeakMonitor {
+    pub fn start() -> Self {
+        let (demand, requests) = mpsc::sync_channel(1);
+        let latest = Arc::new(AtomicU32::new(0));
+        let output = latest.clone();
+        std::thread::spawn(move || {
+            while requests.recv().is_ok() {
+                let connected = with_default_endpoint(|device| unsafe {
+                    let meter: IAudioMeterInformation = device.Activate(CLSCTX_ALL, None)?;
+                    let opened = Instant::now();
+                    let mut last_request = opened;
+                    let mut level = 0f32;
+                    // Rebind periodically to follow a change of default output.
+                    while opened.elapsed() < Duration::from_secs(3)
+                        && last_request.elapsed() < Duration::from_millis(350)
+                    {
+                        let raw = unit_level(meter.GetPeakValue()?);
+                        level = raw.max(level * 0.87);
+                        output.store(level.to_bits(), Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(15));
+                        match requests.try_recv() {
+                            Ok(()) => last_request = Instant::now(),
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                            Err(mpsc::TryRecvError::Empty) => {}
+                        }
+                    }
+                    Ok(())
+                });
+                if connected.is_none() {
+                    output.store(0, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        });
+        Self { demand, latest }
+    }
+    pub fn sample(&self) -> f32 {
+        let _ = self.demand.try_send(());
+        f32::from_bits(self.latest.load(Ordering::Relaxed))
     }
 }
 

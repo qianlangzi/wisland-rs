@@ -54,6 +54,13 @@ pub struct CompactRenderState {
     pub media_artist: String,
     pub media_playing: bool,
     pub lyric_line: Option<String>,
+    pub media_label: String,
+    pub previous_label: String,
+    pub label_since: f32,
+    pub label_width: f32,
+    pub quiet: bool,
+    pub bars: [f32; 4],
+    pub accent: Option<Rgba>,
     pub audio_peak: f32,
     pub volume: f32,
     pub muted: bool,
@@ -79,6 +86,13 @@ impl Default for CompactRenderState {
             media_artist: String::new(),
             media_playing: false,
             lyric_line: None,
+            media_label: String::new(),
+            previous_label: String::new(),
+            label_since: 0.,
+            label_width: 0.,
+            quiet: false,
+            bars: [0.; 4],
+            accent: None,
             audio_peak: 0.0,
             volume: 0.5,
             muted: false,
@@ -102,10 +116,10 @@ impl CompactRenderState {
                 0.0
             };
             RectF {
-                x: body.x + body.w - 40.0 - badges,
-                y: body.y,
-                w: 24.0,
-                h: body.h,
+                x: body.x + body.w - 36.0 - badges,
+                y: body.center().y - 14.0,
+                w: 28.0,
+                h: 28.0,
             }
         } else {
             RectF {
@@ -181,7 +195,12 @@ impl CompactRenderState {
                 if !self.media_playing && self.media_title.is_empty() {
                     (190.0, 36.0)
                 } else if let Some(line) = &self.lyric_line {
-                    let est = (146.0 + line.chars().count() as f32 * 13.0).clamp(300.0, 440.0);
+                    let width = if self.label_width > 0. {
+                        self.label_width
+                    } else {
+                        line.chars().count() as f32 * 13.
+                    };
+                    let est = (136.0 + width).clamp(300.0, 440.0);
                     (est + badge_extra, 36.0)
                 } else {
                     (334.0 + badge_extra, 36.0)
@@ -209,6 +228,7 @@ pub struct TextFormats {
     pub title_sm: IDWriteTextFormat,
     pub clip_body: IDWriteTextFormat,
     pub body_medium: IDWriteTextFormat,
+    pub media_line: IDWriteTextFormat,
     pub body_sub: IDWriteTextFormat,
     pub label_sm: IDWriteTextFormat,
     pub num_big: IDWriteTextFormat,
@@ -284,6 +304,7 @@ impl TextFormats {
             nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
             title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
             body_medium: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            media_line: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
             body_sub: make(ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             label_sm: make(ui_family, 10.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
@@ -578,12 +599,12 @@ fn paint_compact_body(
             // Left: rounded album cover (or soft rounded music note chip) matching compact.py
             let cover_rect = RectF {
                 x: body.x + 10.0,
-                y: body.y + (body.h - 22.0) * 0.5,
-                w: 22.0,
-                h: 22.0,
+                y: body.y + (body.h - 26.0) * 0.5,
+                w: 26.0,
+                h: 26.0,
             };
             if let Some(bmp) = cover {
-                draw_cover_rounded(ctx, bmp, cover_rect, 6.0, alpha);
+                draw_cover_rounded(ctx, bmp, cover_rect, 7.0, alpha);
             } else {
                 let chip_r = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -618,32 +639,13 @@ fn paint_compact_body(
                 0.0
             };
 
-            // Center: lyric line or title · artist
-            let label = state
-                .lyric_line
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if state.media_artist.is_empty() {
-                        state.media_title.clone()
-                    } else {
-                        format!("{} · {}", state.media_title, state.media_artist)
-                    }
-                });
-            draw_text(
-                ctx,
-                &formats.body_medium,
-                &label,
-                D2D_RECT_F {
-                    left: body.x + 40.0,
-                    top: body.y,
-                    right: body.x + body.w - 76.0 - badge_w,
-                    bottom: body.y + body.h,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
+            let label_bounds = D2D_RECT_F {
+                left: cover_rect.x + cover_rect.w + 10.,
+                top: body.y,
+                right: body.x + body.w - 78. - badge_w,
+                bottom: body.y + body.h,
+            };
+            paint_media_label(ctx, formats, state, label_bounds, text1);
 
             // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional badges
             let eq_x = body.x + body.w - 68.0 - badge_w;
@@ -651,10 +653,8 @@ fn paint_compact_body(
                 ctx,
                 eq_x,
                 body.y + body.h * 0.5,
-                state.audio_peak,
-                state.media_playing,
-                state.anim_time_s,
-                d2d_color(palette.text, 0.82 * alpha),
+                &state.bars,
+                bar_color(state, palette, alpha),
             );
             let play_glyph = if state.media_playing {
                 Glyphs::PAUSE
@@ -933,7 +933,9 @@ fn paint_compact_vertical(
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 );
             }
-            let title = if state.media_title.is_empty() {
+            let title = if let Some(line) = &state.lyric_line {
+                line.as_str()
+            } else if state.media_title.is_empty() {
                 "未在播放"
             } else {
                 state.media_title.as_str()
@@ -953,12 +955,10 @@ fn paint_compact_vertical(
             );
             paint_equalizer(
                 ctx,
-                cx - 10.0,
+                cx - 12.3,
                 body.y + 84.0,
-                state.audio_peak,
-                state.media_playing,
-                state.anim_time_s,
-                d2d_color(palette.text, 0.82 * alpha),
+                &state.bars,
+                bar_color(state, palette, alpha),
             );
             let play_glyph = if state.media_playing {
                 Glyphs::PAUSE
@@ -1230,35 +1230,168 @@ pub(crate) fn paint_pet_eyes(
     }
 }
 
+fn marquee(elapsed: f32, full: f32) -> f32 {
+    let phase = elapsed.rem_euclid(2. + (full + 40.) / 34.);
+    (phase - 2.).max(0.) * 34.
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+    #[test]
+    fn long_line_waits_scrolls_and_resets() {
+        assert_eq!(marquee(1.9, 300.), 0.);
+        assert_eq!(marquee(3., 300.), 34.);
+        assert_eq!(marquee(12., 300.), 0.);
+        let mut state = CompactRenderState {
+            mode: CompactViewMode::Media,
+            media_playing: true,
+            lyric_line: Some("text".into()),
+            label_width: 244.,
+            ..Default::default()
+        };
+        assert_eq!(state.size_hint().0, 380.);
+        state.label_width = 800.;
+        assert_eq!(state.size_hint().0, 440.);
+    }
+    #[test]
+    fn bars_respond_to_output_and_settle_on_pause() {
+        let mut state = CompactRenderState {
+            media_playing: true,
+            audio_peak: 0.8,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            state.advance_bars(0.016);
+        }
+        assert!(state.bars.iter().all(|h| *h > 0.6));
+        assert_ne!(state.bars[0], state.bars[1]);
+        state.media_playing = false;
+        for _ in 0..30 {
+            state.advance_bars(0.016);
+        }
+        assert!(state.bars.iter().all(|h| (*h - 0.18).abs() < 0.001));
+    }
+}
+
+fn paint_media_label(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    state: &CompactRenderState,
+    rect: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+) {
+    use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
+    let width = rect.right - rect.left;
+    if width <= 0. {
+        return;
+    }
+    let elapsed = (state.anim_time_s - state.label_since).max(0.);
+    let k = if state.quiet || state.previous_label.is_empty() {
+        1.
+    } else {
+        1. - (1. - (elapsed / 0.32).min(1.)).powi(3)
+    };
+    let draw = |text: &str, x: f32, y: f32, w: f32, a: f32, center: bool| {
+        draw_text(
+            ctx,
+            &formats.media_line,
+            text,
+            D2D_RECT_F {
+                left: rect.left + x,
+                right: rect.left + x + w,
+                top: rect.top + y,
+                bottom: rect.bottom + y,
+            },
+            D2D1_COLOR_F {
+                a: color.a * a,
+                ..color
+            },
+            if center {
+                DWRITE_TEXT_ALIGNMENT_CENTER
+            } else {
+                DWRITE_TEXT_ALIGNMENT_LEADING
+            },
+        );
+    };
+    let center = state.lyric_line.is_some();
+    unsafe {
+        ctx.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+    if k < 1. {
+        draw(&state.previous_label, 0., -9. * k, width, 1. - k, center);
+    }
+    let y = 9. * (1. - k);
+    let label = if state.media_label.is_empty() {
+        state.lyric_line.as_deref().unwrap_or(&state.media_title)
+    } else {
+        &state.media_label
+    };
+    if state.label_width <= width || state.quiet {
+        draw(label, 0., y, width, k, center);
+    } else {
+        let offset = marquee(elapsed, state.label_width);
+        draw(label, -offset, y, state.label_width + 4., k, false);
+        let next = state.label_width + 40. - offset;
+        if next < width {
+            draw(label, next, y, state.label_width + 4., k, false);
+        }
+    }
+    unsafe {
+        ctx.PopAxisAlignedClip();
+    }
+}
+
+impl CompactRenderState {
+    pub fn advance_bars(&mut self, dt: f32) {
+        let level = if self.media_playing {
+            (self.audio_peak * 1.6).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let blend = 1. - (-26. * dt).exp();
+        for (i, bar) in self.bars.iter_mut().enumerate() {
+            let i = i as f32;
+            let pulse = (self.anim_time_s * (7.3 + i * 2.1) + i * 1.7).sin().powi(2);
+            let target = 0.18 + level * (0.55 + 0.45 * pulse);
+            *bar += (target - *bar) * blend;
+        }
+    }
+}
+
+fn bar_color(state: &CompactRenderState, palette: &Palette, alpha: f32) -> D2D1_COLOR_F {
+    let mut c = d2d_color(palette.text, alpha * 0.88);
+    if let Some(accent) = state.accent {
+        let tint = d2d_color(accent, 1.);
+        let weight = if palette.dark { 0.56 } else { 0.36 };
+        c.r += (tint.r - c.r) * weight;
+        c.g += (tint.g - c.g) * weight;
+        c.b += (tint.b - c.b) * weight;
+    }
+    c
+}
+
 fn paint_equalizer(
     ctx: &ID2D1DeviceContext,
     x: f32,
     cy: f32,
-    peak: f32,
-    playing: bool,
-    t: f32,
+    bars: &[f32; 4],
     color: D2D1_COLOR_F,
 ) {
-    let amp = if playing {
-        (0.25 + peak * 0.75).clamp(0.2, 1.0)
-    } else {
-        0.18
-    };
     unsafe {
         if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
-            for i in 0..4 {
-                let phase = (t * 6.5 + i as f32 * 1.15).sin() * 0.5 + 0.5;
-                let h = 3.0 + 11.0 * amp * (0.35 + 0.65 * phase);
-                let bx = x + i as f32 * 5.6;
+            for (i, bar) in bars.iter().enumerate() {
+                let h = 4. + 14. * bar;
+                let bx = x + i as f32 * 7.;
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: bx,
                         top: cy - h * 0.5,
-                        right: bx + 2.6,
+                        right: bx + 3.6,
                         bottom: cy + h * 0.5,
                     },
-                    radiusX: 1.3,
-                    radiusY: 1.3,
+                    radiusX: 1.8,
+                    radiusY: 1.8,
                 };
                 ctx.FillRoundedRectangle(&rr, &brush);
             }
