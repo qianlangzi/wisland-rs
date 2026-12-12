@@ -666,9 +666,9 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             if state.home.can_seek {
                 zones.media_timeline = Some(home.seek);
             }
-            zones.media_prev = Some(home.previous);
-            zones.media_play = Some(home.play);
-            zones.media_next = Some(home.next);
+            zones.media_prev = state.home.can_prev.then_some(home.previous);
+            zones.media_play = state.home.can_play_pause.then_some(home.play);
+            zones.media_next = state.home.can_next.then_some(home.next);
             zones.home = Some(home);
         }
         PageKey::Stocks => {

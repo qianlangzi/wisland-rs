@@ -4,10 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::kugou;
 use windows::Foundation::IAsyncOperation;
 use windows::Storage::Streams::DataReader;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
-    VK_MEDIA_PREV_TRACK, VIRTUAL_KEY, keybd_event,
-};
+use std::cell::RefCell;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -31,9 +28,50 @@ pub struct MediaState {
     pub can_play_pause: bool,
     pub can_next: bool,
     pub can_prev: bool,
+    pub video: bool,
 }
 
-/// Selects a playing or titled session that matches a configured app substring.
+impl MediaState{
+    pub fn supports_lyrics(&self)->bool{
+        !self.title.is_empty() && !self.video && !self.app_id.starts_with("audio:")
+            && !["douyin","bilibili","抖音","哔哩哔哩"].iter().any(|s| self.app_id.to_lowercase().contains(s)||self.title.to_lowercase().contains(s))
+    }
+}
+
+fn source_label(app:&str)->String{
+    let id=app.to_lowercase();
+    for (key,label) in [("douyin","抖音"),("bilibili","哔哩哔哩"),("chrome","Google Chrome"),("msedge","Microsoft Edge"),("firefox","Firefox"),("kugou","酷狗音乐"),("cloudmusic","网易云音乐")]{
+        if id.contains(key){return label.into()}
+    }
+    app.strip_suffix(".exe").unwrap_or(app).to_owned()
+}
+
+#[derive(Default)]
+struct OutputActivity {
+    last:Option<(String,Instant)>,
+    candidate:Option<(String,Instant)>,
+}
+impl OutputActivity {
+    fn update(&mut self,name:Option<String>,now:Instant)->Option<MediaState>{
+        if let Some(name)=name {
+            if self.last.as_ref().is_some_and(|(old,_)|old==&name) ||
+                self.candidate.as_ref().is_some_and(|(old,at)|old==&name && now.duration_since(*at)<=Duration::from_millis(900)){
+                self.last=Some((name,now));
+                self.candidate=None;
+            }else{
+                self.candidate=Some((name,now));
+            }
+        }
+        let (app,stamp)=self.last.as_ref()?;
+        if now.duration_since(*stamp)>Duration::from_millis(1350){
+            self.last=None;
+            return None
+        }
+        Some(MediaState{app_id:format!("audio:{app}"),title:source_label(app),playing:true,..Default::default()})
+    }
+}
+
+/// Priority ranks sessions, it never excludes players outside the preference list.
 /// Playing sessions win first, then priority order, then enumeration order.
 pub fn select_session_index(
     sessions: &[(String, bool, bool)],
@@ -50,7 +88,7 @@ pub fn select_session_index(
             let app = app.to_lowercase();
             let rank = priority
                 .iter()
-                .position(|part| !part.is_empty() && app.contains(part))?;
+                .position(|part| !part.is_empty() && app.contains(part)).unwrap_or(priority.len());
             Some((!playing, rank, index))
         })
         .min()
@@ -60,6 +98,8 @@ pub fn select_session_index(
 #[derive(Default)]
 pub struct MediaController {
     cover: Mutex<CoverCache>,
+    published:RefCell<Option<Session>>,
+    output:RefCell<OutputActivity>,
     // Release UIA references before uninitializing this worker's apartment.
     timeline: std::cell::RefCell<kugou::Timeline>,
     apartment: std::cell::OnceCell<Option<Apartment>>,
@@ -125,7 +165,7 @@ impl MediaController {
     pub fn poll_state(&self, priority: &[String]) -> Option<MediaState> {
         use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
         crate::ensure_winrt_mta();
-        if self
+        let selected=if self
             .apartment
             .get_or_init(|| {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
@@ -135,19 +175,28 @@ impl MediaController {
             .is_none()
         {
             let cache = &self.cover;
-            return crate::on_winrt(|| {
-                Self::sample(priority, cache, &mut kugou::Timeline::default())
-            })?;
+            crate::on_winrt(||Self::sample(priority,cache,&mut kugou::Timeline::default(),None)).flatten()
+        } else {
+            Self::sample(priority,&self.cover,&mut self.timeline.borrow_mut(),self.published.borrow().as_ref())
+        };
+        if selected.as_ref().is_some_and(|(_,state)|state.playing){
+            *self.output.borrow_mut()=OutputActivity::default();
+        }else if let Some(active)=self.output.borrow_mut().update(crate::audio::audible_process(),Instant::now()){
+            self.published.replace(None);
+            return Some(active)
         }
-        Self::sample(priority, &self.cover, &mut self.timeline.borrow_mut())
+        let (session,state)=selected.unzip();
+        self.published.replace(session);
+        state
     }
 
     fn sample(
         priority: &[String],
         cover_cache: &Mutex<CoverCache>,
         native: &mut kugou::Timeline,
-    ) -> Option<MediaState> {
-        let (session, properties) = selected_session(priority)?;
+        previous:Option<&Session>,
+    ) -> Option<(Session,MediaState)> {
+        let (session, properties) = selected_session(priority,previous)?;
         let mut state = MediaState {
             app_id: app_id(&session),
             ..MediaState::default()
@@ -161,13 +210,19 @@ impl MediaController {
                 .to_string_lossy();
         }
         if let Ok(info) = session.GetPlaybackInfo() {
+            state.video=info.PlaybackType().and_then(|t|t.Value()).is_ok_and(|t|t==windows::Media::MediaPlaybackType::Video);
             state.playing = info.PlaybackStatus() == Ok(PlaybackStatus::Playing);
             if let Ok(controls) = info.Controls() {
-                state.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(false);
+                state.can_play_pause = controls.IsPlayPauseToggleEnabled().unwrap_or(false) ||
+                    if state.playing {controls.IsPauseEnabled()}else{controls.IsPlayEnabled()}.unwrap_or(false);
                 state.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
                 state.can_next = controls.IsNextEnabled().unwrap_or(false);
                 state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
             }
+        }
+        if state.title.trim().is_empty() && state.playing{
+            state.title=source_label(&state.app_id);
+            state.video=true;
         }
         if let Ok(timeline) = session.GetTimelineProperties() {
             let seconds = |ticks: i64| ticks as f64 / 1e7;
@@ -211,31 +266,44 @@ impl MediaController {
         if let Ok(mut cover) = cover_cache.lock() {
             state.cover = cover.update(&state, properties.as_ref());
         }
-        Some(state)
+        Some((session,state))
     }
 
     pub fn play_pause(&self, priority: &[String]) -> bool {
         control(priority, Session::TryTogglePlayPauseAsync)
     }
 
-    pub fn play_pause_for(&self, priority: &[String], app: &str, title: &str) -> bool {
-        control_for(priority, app, title, Session::TryTogglePlayPauseAsync, VK_MEDIA_PLAY_PAUSE)
+    fn target(&self,app:&str,title:&str)->Option<Session>{
+        let session=self.published.borrow().clone()?;
+        if app.is_empty() || app_id(&session)!=app {return None}
+        let raw=properties(&session)?.Title().ok()?.to_string_lossy();
+        let actual=if raw.trim().is_empty(){source_label(app)}else{raw};
+        (actual==title).then_some(session)
     }
 
-    pub fn skip_for(&self, priority: &[String], app: &str, title: &str, next: bool) -> bool {
-        if next {
-            control_for(priority, app, title, Session::TrySkipNextAsync, VK_MEDIA_NEXT_TRACK)
-        } else {
-            control_for(priority, app, title, Session::TrySkipPreviousAsync, VK_MEDIA_PREV_TRACK)
+    pub fn play_pause_for(&self, _priority: &[String], app: &str, title: &str) -> bool {
+        let Some(session)=self.target(app,title) else {return false};
+        let Ok(info)=session.GetPlaybackInfo() else{return false};
+        let playing=info.PlaybackStatus()==Ok(PlaybackStatus::Playing);
+        let Ok(controls)=info.Controls() else{return false};
+        let direct=if playing{controls.IsPauseEnabled()}else{controls.IsPlayEnabled()}.unwrap_or(false);
+        if direct {
+            let op=if playing{session.TryPauseAsync()}else{session.TryPlayAsync()};
+            if op.and_then(|o|o.get()).unwrap_or(false){return true;}
         }
+        controls.IsPlayPauseToggleEnabled().unwrap_or(false) &&
+            session.TryTogglePlayPauseAsync().and_then(|o|o.get()).unwrap_or(false)
     }
 
-    pub fn seek(&self, priority: &[String], app: &str, title: &str, ratio: f64) -> bool {
+    pub fn skip_for(&self, _priority: &[String], app: &str, title: &str, next: bool) -> bool {
+        let Some(session)=self.target(app,title) else {return false};
+        let op=if next {session.TrySkipNextAsync()}else{session.TrySkipPreviousAsync()};
+        op.and_then(|o|o.get()).unwrap_or(false)
+    }
+
+    pub fn seek(&self, _priority: &[String], app: &str, title: &str, ratio: f64) -> bool {
+        let Some(session)=self.target(app,title) else {return false};
         crate::on_winrt(|| {
-            let (session, props) = selected_session(priority)?;
-            if !matches_track(&session, props.as_ref(), app, title) {
-                return Some(false);
-            }
             let ratio = ratio.clamp(0.0, 1.0);
             if session.GetPlaybackInfo().and_then(|info| info.Controls())
                 .and_then(|controls| controls.IsPlaybackPositionEnabled()).unwrap_or(false)
@@ -262,40 +330,12 @@ impl MediaController {
     }
 }
 
-fn matches_track(session: &Session, props: Option<&Properties>, app: &str, title: &str) -> bool {
-    !app.is_empty() && app_id(session) == app
-        && props.and_then(|p| p.Title().ok()).unwrap_or_default().to_string_lossy() == title
-}
-
-fn control_for(
-    priority: &[String],
-    app: &str,
-    title: &str,
-    action: fn(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
-    key: VIRTUAL_KEY,
-) -> bool {
-    crate::on_winrt(|| {
-        if let Some((session, props)) = selected_session(priority) {
-            return matches_track(&session, props.as_ref(), app, title)
-                && action(&session).and_then(|operation| operation.get()).unwrap_or(false);
-        }
-        if !app.is_empty() {
-            return false;
-        }
-        unsafe {
-            keybd_event(key.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-            keybd_event(key.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        }
-        true
-    }).unwrap_or(false)
-}
-
 fn control(
     priority: &[String],
     action: fn(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
 ) -> bool {
     crate::on_winrt(|| {
-        let (session, _) = selected_session(priority)?;
+        let (session, _) = selected_session(priority,None)?;
         action(&session).ok()?.get().ok()
     })
     .flatten()
@@ -319,52 +359,67 @@ fn properties(session: &Session) -> Option<Properties> {
     session.TryGetMediaPropertiesAsync().ok()?.get().ok()
 }
 
-fn selected_session(priority: &[String]) -> Option<(Session, Option<Properties>)> {
-    let manager = Manager::RequestAsync().ok()?.get().ok()?;
-    if !priority.is_empty()
-        && let Ok(sessions) = manager.GetSessions()
-    {
-        let priority_lower: Vec<_> = priority.iter().map(|part| part.to_lowercase()).collect();
-        let mut candidates = Vec::new();
-        let mut metadata = Vec::new();
-        for index in 0..sessions.Size().unwrap_or(0) {
-            let Ok(session) = sessions.GetAt(index) else {
-                continue;
-            };
-            let app = app_id(&session);
-            let app_lower = app.to_lowercase();
-            if !priority_lower
-                .iter()
-                .any(|part| !part.is_empty() && app_lower.contains(part))
-            {
-                continue;
-            }
-            let playing = session
-                .GetPlaybackInfo()
-                .and_then(|info| info.PlaybackStatus())
-                == Ok(PlaybackStatus::Playing);
-            let props = if playing { None } else { properties(&session) };
-            let has_title = props
-                .as_ref()
-                .and_then(|props| props.Title().ok())
-                .is_some_and(|title| !title.is_empty());
-            metadata.push((app, playing, has_title));
-            candidates.push((session, props));
-        }
-        if let Some(index) = select_session_index(&metadata, priority) {
-            let (session, props) = candidates.swap_remove(index);
-            let props = props.or_else(|| properties(&session));
-            return Some((session, props));
+fn selected_session(priority:&[String],previous:Option<&Session>)->Option<(Session,Option<Properties>)>{
+    let manager=Manager::RequestAsync().ok()?.get().ok()?;
+    let current=manager.GetCurrentSession().ok();
+    let mut candidates=Vec::new();
+    if let Ok(sessions)=manager.GetSessions(){
+        for i in 0..sessions.Size().unwrap_or(0){
+            let Ok(session)=sessions.GetAt(i) else{continue};
+            let Ok(status)=session.GetPlaybackInfo().and_then(|p|p.PlaybackStatus()) else{continue};
+            if status==PlaybackStatus::Closed || status==PlaybackStatus::Stopped {continue}
+            let playing=status==PlaybackStatus::Playing;
+            let props=if playing{None}else{properties(&session)};
+            let titled=props.as_ref().and_then(|p|p.Title().ok()).is_some_and(|s|!s.is_empty());
+            let app=app_id(&session);
+            // Keep the just-paused session available for resume. Prefer the
+            // system's current tab for otherwise tied browser sessions.
+            let order=(!playing && previous!=Some(&session),current.as_ref()!=Some(&session));
+            candidates.push((order,(app,playing,titled),session,props));
         }
     }
-    let current = manager.GetCurrentSession().ok()?;
-    let props = properties(&current);
-    Some((current, props))
+    candidates.sort_by_key(|c|c.0);
+    let metadata:Vec<_>=candidates.iter().map(|c|c.1.clone()).collect();
+    if !metadata.iter().any(|c|c.1) && let Some(((_, _),(_,_,true),s,p))=candidates.first() && Some(s)==previous{
+        return Some((s.clone(),p.clone()))
+    }
+    if let Some(i)=select_session_index(&metadata,priority){
+        let (_,_,s,p)=candidates.swap_remove(i);
+        let props=p.or_else(||properties(&s));
+        return Some((s,props));
+    }
+    let s=current?;
+    let props=properties(&s);
+    Some((s,props))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_video_apps_and_browser_sessions_without_sending_titles_to_lyrics(){
+        for app in ["Douyin.exe","Bilibili.Desktop","Chrome","MSEdge","Firefox","Other.Player"]{
+            let sessions=[("kugou".into(),false,true),(app.into(),true,true)];
+            assert_eq!(select_session_index(&sessions,&["kugou".into(),"chrome".into()]),Some(1));
+            let video=MediaState{app_id:app.into(),title:"video".into(),video:true,..Default::default()};
+            assert!(!video.supports_lyrics());
+        }
+        let web=MediaState{app_id:"chrome".into(),title:"测试 - 哔哩哔哩".into(),..Default::default()};
+        assert!(!web.supports_lyrics());
+    }
+
+    #[test]
+    fn output_only_sessions_have_no_transport_and_survive_brief_silence(){
+        let mut tracker=OutputActivity::default();
+        let t=Instant::now();
+        assert!(tracker.update(Some("douyin".into()),t).is_none());
+        let active=tracker.update(Some("douyin".into()),t+Duration::from_millis(210)).unwrap();
+        assert_eq!(active.title,"抖音");
+        assert!(active.playing && !active.can_play_pause && !active.supports_lyrics());
+        assert!(tracker.update(None,t+Duration::from_secs(1)).is_some());
+        assert!(tracker.update(None,t+Duration::from_secs(2)).is_none());
+    }
 
     #[test]
     fn playing_first_then_case_insensitive_substring_priority() {
@@ -380,16 +435,16 @@ mod tests {
     }
 
     #[test]
-    fn ignores_idle_and_unmatched_sessions_and_keeps_stable_ties() {
+    fn unlisted_playing_app_beats_paused_favorites_even_with_empty_priority() {
         let sessions = [
             ("player.idle".into(), false, false),
             ("unmatched".into(), true, true),
             ("player.first".into(), false, true),
             ("player.second".into(), false, true),
         ];
-        assert_eq!(select_session_index(&sessions, &["player".into()]), Some(2));
-        assert_eq!(select_session_index(&sessions, &["idle".into()]), None);
-        assert_eq!(select_session_index(&sessions, &[]), None);
+        assert_eq!(select_session_index(&sessions, &["player".into()]), Some(1));
+        assert_eq!(select_session_index(&sessions, &["idle".into()]), Some(1));
+        assert_eq!(select_session_index(&sessions, &[]), Some(1));
         assert_eq!(select_session_index(&[], &["player".into()]), None);
     }
 }

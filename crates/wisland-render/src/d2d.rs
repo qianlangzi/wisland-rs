@@ -736,7 +736,7 @@ impl LiquidGlassRenderer {
                 }
 
                 // 3b. Idle ambient rim shimmer gliding along far edge (island.py:1633-1644)
-                if frame.expanded_alpha < 0.05 {
+                if frame.expanded_alpha < 0.05 && frame.compact.is_some_and(|c|!c.quiet) {
                     let t = frame.compact.map(|c| c.anim_time_s).unwrap_or(0.0);
                     let ph = (t * 0.55).sin() * 0.5 + 0.5;
                     let pt = match frame.edge {
@@ -758,6 +758,17 @@ impl LiquidGlassRenderer {
                         },
                     };
                     let radius = (bb.w.max(bb.h) * 0.35).max(60.0);
+                    if let Some(c)=frame.compact && c.media_playing && c.mode==crate::compact::CompactViewMode::Media {
+                        let accent=c.accent.unwrap_or(frame.palette.on);
+                        let strength=if frame.palette.dark {140./255.} else {120./255.};
+                        let stops=[
+                            D2D1_GRADIENT_STOP{position:0.,color:d2d_color(accent,strength*frame.compact_alpha)},
+                            D2D1_GRADIENT_STOP{position:1.,color:d2d_color(accent,0.)},
+                        ];
+                        if let Some(brush)=make_radial_gradient(&self.d2d_ctx,&stops,pt,(bb.w.max(bb.h)*0.42).max(70.)){
+                            self.d2d_ctx.DrawGeometry(geom,&brush,1.4,None);
+                        }
+                    }
                     let shimmer_a = if frame.palette.dark { 55 } else { 80 };
                     let shimmer_stops = [
                         D2D1_GRADIENT_STOP {

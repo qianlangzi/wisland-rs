@@ -53,6 +53,9 @@ pub struct CompactRenderState {
     pub media_title: String,
     pub media_artist: String,
     pub media_playing: bool,
+    pub can_play_pause: bool,
+    pub play_hover: bool,
+    pub play_pressed: bool,
     pub lyric_line: Option<String>,
     pub media_label: String,
     pub previous_label: String,
@@ -85,6 +88,9 @@ impl Default for CompactRenderState {
             media_title: String::new(),
             media_artist: String::new(),
             media_playing: false,
+            can_play_pause: false,
+            play_hover: false,
+            play_pressed: false,
             lyric_line: None,
             media_label: String::new(),
             previous_label: String::new(),
@@ -107,6 +113,16 @@ impl Default for CompactRenderState {
 }
 
 impl CompactRenderState {
+    pub fn hit_play(&self,body:RectF,edge:Edge,point:wisland_core::shape::PointF)->bool{
+        if self.mode!=CompactViewMode::Media || !self.can_play_pause || self.media_title.is_empty() || self.switch_from.is_some(){
+            return false;
+        }
+        let rect=self.media_play_rect(body,edge);
+        let (dx,dy)=if edge.is_horizontal(){(6.,8.)}else{(8.,6.)};
+        (rect.x-dx..=rect.x+rect.w+dx).contains(&point.x) &&
+            (rect.y-dy..=rect.y+rect.h+dy).contains(&point.y)
+    }
+
     pub fn media_play_rect(&self, body: RectF, edge: Edge) -> RectF {
         if edge.is_horizontal() {
             let count = self.badges.len().min(6) as f32;
@@ -123,10 +139,10 @@ impl CompactRenderState {
             }
         } else {
             RectF {
-                x: body.center().x - 11.0,
-                y: body.y + 98.0,
-                w: 22.0,
-                h: 22.0,
+                x: body.center().x - 14.0,
+                y: body.y + 95.0,
+                w: 28.0,
+                h: 28.0,
             }
         }
     }
@@ -229,6 +245,7 @@ pub struct TextFormats {
     pub clip_body: IDWriteTextFormat,
     pub body_medium: IDWriteTextFormat,
     pub media_line: IDWriteTextFormat,
+    pub media_control: IDWriteTextFormat,
     pub body_sub: IDWriteTextFormat,
     pub label_sm: IDWriteTextFormat,
     pub num_big: IDWriteTextFormat,
@@ -305,6 +322,7 @@ impl TextFormats {
             title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
             body_medium: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
             media_line: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            media_control: make("Segoe Fluent Icons", 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             body_sub: make(ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             label_sm: make(ui_family, 10.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
@@ -656,25 +674,7 @@ fn paint_compact_body(
                 &state.bars,
                 bar_color(state, palette, alpha),
             );
-            let play_glyph = if state.media_playing {
-                Glyphs::PAUSE
-            } else {
-                Glyphs::PLAY
-            };
-            let play = state.media_play_rect(body, Edge::Top);
-            draw_text(
-                ctx,
-                &formats.icon_xs,
-                &play_glyph.to_string(),
-                D2D_RECT_F {
-                    left: play.x,
-                    top: play.y,
-                    right: play.x + play.w,
-                    bottom: play.y + play.h,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
+            paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Top),palette,alpha);
             if badge_w > 0.0 {
                 paint_badges(
                     ctx,
@@ -960,25 +960,7 @@ fn paint_compact_vertical(
                 &state.bars,
                 bar_color(state, palette, alpha),
             );
-            let play_glyph = if state.media_playing {
-                Glyphs::PAUSE
-            } else {
-                Glyphs::PLAY
-            };
-            let play = state.media_play_rect(body, Edge::Left);
-            draw_text(
-                ctx,
-                &formats.icon_xs,
-                &play_glyph.to_string(),
-                D2D_RECT_F {
-                    left: play.x,
-                    top: play.y,
-                    right: play.x + play.w,
-                    bottom: play.y + play.h,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
+            paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Left),palette,alpha);
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Volume => {
@@ -1228,6 +1210,23 @@ pub(crate) fn paint_pet_eyes(
             }
         }
     }
+}
+
+fn paint_play_control(
+    ctx:&ID2D1DeviceContext, formats:&TextFormats, state:&CompactRenderState,
+    play:RectF,palette:&Palette,alpha:f32
+){
+    let rect=D2D_RECT_F{left:play.x,top:play.y,right:play.x+play.w,bottom:play.y+play.h};
+    if state.can_play_pause && (state.play_hover || state.play_pressed){
+        let bg=d2d_color(palette.text,if state.play_pressed {0.22*alpha}else{0.12*alpha});
+        unsafe{
+            if let Ok(brush)=ctx.CreateSolidColorBrush(&bg,None){
+                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT{rect,radiusX:14.,radiusY:14.},&brush);
+            }
+        }
+    }
+    let glyph=if !state.can_play_pause {Glyphs::VOLUME}else if state.media_playing {Glyphs::PAUSE}else{Glyphs::PLAY};
+    draw_text(ctx,&formats.media_control,&glyph.to_string(),rect,d2d_color(palette.text,alpha),DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 fn marquee(elapsed: f32, full: f32) -> f32 {

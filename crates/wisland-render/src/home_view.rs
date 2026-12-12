@@ -43,6 +43,9 @@ pub struct HomeView {
     pub media_title: String,
     pub media_artist: String,
     pub media_playing: bool,
+    pub can_play_pause: bool,
+    pub can_next: bool,
+    pub can_prev: bool,
     pub position: Option<f64>,
     pub duration: f64,
     pub can_seek: bool,
@@ -259,6 +262,17 @@ fn paint_player(
         (HomeTarget::Play, glyph, layout.play, true),
         (HomeTarget::Next, Glyphs::NEXT, layout.next, false),
     ] {
+        let available = match target {
+            HomeTarget::Play => view.can_play_pause,
+            HomeTarget::Next => view.can_next,
+            HomeTarget::Previous => view.can_prev,
+            _ => true,
+        };
+        if !available {
+            draw_txt(ctx, if primary { &formats.icon_lg } else { &formats.icon_md },
+                &glyph.to_string(), rect, d2d_color(palette.text,0.26*alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+            continue;
+        }
         let rect = if primary {
             let scale = if view.pressed == Some(target) { 0.94 } else { 1.0 };
             let r = RectF {

@@ -1,5 +1,5 @@
 use crate::shape::{
-    Edge, PathCmd, PointF, RectF, anchored_path, body_path, body_points, deform, drip_path,
+    Edge, PathCmd, PointF, RectF, anchored_contour, body_path, body_points, deform, drip_path,
     flatten_path, neck_path, point_in_polygon, poly_path,
 };
 use crate::spring::{Spring, clamp, lerp, smooth};
@@ -89,6 +89,7 @@ pub struct IslandGeometry {
     pub expanded: bool,
     pub mode: IslandMode,
     pub motion_mode: MotionMode,
+    pub music_wave: Option<(f32,f32)>,
     bounds: RectF,
     compact_size: (f32, f32),
     layout_scale: f32,
@@ -144,6 +145,7 @@ impl IslandGeometry {
             expanded: false,
             mode: IslandMode::Anchored,
             motion_mode: MotionMode::Full,
+            music_wave: None,
             bounds,
             compact_size: (width, height),
             layout_scale: 1.0,
@@ -388,7 +390,8 @@ impl IslandGeometry {
         let mut radii = [radius; 4];
         let mut neck = None;
         let body_path = if self.mode == IslandMode::Anchored {
-            anchored_path(body, self.edge, fillet, radius)
+            let wave=self.music_wave.filter(|_|!self.expanded && self.motion_mode!=MotionMode::Quiet && depth>MINI_DEPTH+4.);
+            anchored_contour(body, self.edge, fillet, radius,wave)
         } else {
             if let Some(edge) = self.neck_edge {
                 let gap = self.gap(edge, body).max(0.0);

@@ -161,6 +161,10 @@ pub fn body_path(rect: RectF, radii: [f32; 4]) -> Vec<PathCmd> {
 }
 
 pub fn anchored_path(rect: RectF, edge: Edge, fillet: f32, radius: f32) -> Vec<PathCmd> {
+    anchored_contour(rect,edge,fillet,radius,None)
+}
+
+pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:Option<(f32,f32)>)->Vec<PathCmd>{
     let (length, depth) = if edge.is_horizontal() {
         (rect.w, rect.h)
     } else {
@@ -169,7 +173,7 @@ pub fn anchored_path(rect: RectF, edge: Edge, fillet: f32, radius: f32) -> Vec<P
     let center = edge.along(rect.center());
     let (left, right) = (center - length / 2.0, center + length / 2.0);
     let map = |along, depth| edge.map(edge.line(rect), along, depth);
-    vec![
+    let mut path=vec![
         MoveTo(map(left - fillet, -1.5)),
         LineTo(map(right + fillet, -1.5)),
         LineTo(map(right + fillet, 0.0)),
@@ -184,7 +188,30 @@ pub fn anchored_path(rect: RectF, edge: Edge, fillet: f32, radius: f32) -> Vec<P
             map(right - radius + radius * K, depth),
             map(right - radius, depth),
         ),
-        LineTo(map(left + radius, depth)),
+    ];
+    let (start,end)=(right-radius,left+radius);
+    let span=start-end;
+    if let Some((peak,time))=wave && peak>0.001 && span>4. {
+        // Match the integrated player's travelling wave on the free edge only.
+        // Ease the displacement to zero at both fillets so the tangents meet.
+        let amplitude=(peak*1.5).clamp(0.,1.)*2.4;
+        let sample=|u:f32|{
+            let fade=((start-u).min(u-end)/16.).clamp(0.,1.);
+            depth+amplitude*fade*fade*(3.-2.*fade)*(u*0.09-time*7.).sin()
+        };
+        let segments=(span/8.).ceil() as usize;
+        let step=span/segments as f32;
+        let slope=|u:f32|(sample(u+0.1)-sample(u-0.1))/0.2;
+        for i in 0..segments{
+            let a=start-step*i as f32;
+            let b=if i+1==segments{end}else{a-step};
+            let d=(a-b)/3.;
+            path.push(CubicTo(map(a-d,sample(a)-d*slope(a)),map(b+d,sample(b)+d*slope(b)),map(b,sample(b))));
+        }
+    }else{
+        path.push(LineTo(map(end,depth)));
+    }
+    path.extend([
         CubicTo(
             map(left + radius - radius * K, depth),
             map(left, depth - radius + radius * K),
@@ -197,7 +224,31 @@ pub fn anchored_path(rect: RectF, edge: Edge, fillet: f32, radius: f32) -> Vec<P
             map(left - fillet, 0.0),
         ),
         Close,
-    ]
+    ]);
+    path
+}
+
+#[cfg(test)]
+mod music_wave_tests {
+    use super::*;
+    #[test]
+    fn only_free_edge_moves_with_audio_and_silence_preserves_the_original_contour(){
+        for edge in [Edge::Top,Edge::Bottom,Edge::Left,Edge::Right]{
+            let (w,h)=if edge.is_horizontal(){(334.,36.)}else{(58.,150.)};
+            let rect=RectF{x:13.,y:23.,w,h};
+            let original=anchored_path(rect,edge,13.,16.);
+            let wave=|level,t|anchored_contour(rect,edge,13.,16.,Some((level,t)));
+            assert_eq!(original,wave(0.,0.));
+            let moving=wave(0.9,1.);
+            assert_ne!(moving,wave(0.9,1.2));
+            assert_eq!(original[..6],moving[..6]);
+            assert_eq!(original[7..],moving[moving.len()-4..]);
+            let flat=flatten_path(&moving,0.05);
+            let depth=if edge.is_horizontal(){h}else{w};
+            let far=flat.iter().map(|p|if edge.is_horizontal(){p.y}else{p.x}).map(|v|(v-edge.line(rect)).abs()).fold(0f32,f32::max);
+            assert!(far>depth+1. && far<=depth+2.5);
+        }
+    }
 }
 
 pub fn body_points(rect: RectF, radii: [f32; 4], step: f32) -> Vec<PointF> {

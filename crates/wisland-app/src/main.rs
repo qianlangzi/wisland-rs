@@ -529,6 +529,7 @@ fn main() {
     let mut wheel_remainder = 0.0_f32;
     let mut compact_switch_at = None;
     let mut suppress_media_auto_show = false;
+    let mut resume_until: Option<Instant> = None;
     let mut flash_processes = extract_flash_processes(&config);
     let mut last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
     let mut pet = home_state::PetController::new(Instant::now());
@@ -753,7 +754,17 @@ fn main() {
                     {
                         suppress_media_auto_show = false;
                     }
+                    if media_app_id != m.app_id || compact.media_title != m.title {
+                        resume_until=None;
+                    }
                     media_app_id.clone_from(&m.app_id);
+                    if compact.can_play_pause!=m.can_play_pause || expanded.home.can_next!=m.can_next || expanded.home.can_prev!=m.can_prev {
+                        compact.can_play_pause=m.can_play_pause;
+                        expanded.home.can_play_pause=m.can_play_pause;
+                        expanded.home.can_next=m.can_next;
+                        expanded.home.can_prev=m.can_prev;
+                        dirty=true;
+                    }
                     let key = TrackKey::new(&m.app_id, &m.title, &m.artist, &m.album, m.duration_s);
                     let changed = lyric_key.as_ref() != Some(&key);
                     media_timeline.update(&m, now, changed);
@@ -776,7 +787,7 @@ fn main() {
                     if lyrics_track.is_none()
                         && lyrics_job.is_none()
                         && now >= retry_lyrics
-                        && !m.title.is_empty()
+                        && m.supports_lyrics()
                         && let Some(service) = &lyrics_service
                     {
                         let service = Arc::clone(service);
@@ -1340,6 +1351,7 @@ fn main() {
                     let local = placement.to_client(&geom);
                     if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
                         pointer_press = Some(PointerPress {
+                            at:now,
                             screen,
                             offset: PointF::new(
                                 geom.cx.x - screen.x / placement.dpi,
@@ -1351,6 +1363,11 @@ fn main() {
                                 (target, media_app_id.clone(), compact.media_title.clone())
                             }),
                         });
+                        if pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
+                            window.set_mouse_capture();
+                            compact.play_pressed=true;
+                            dirty=true;
+                        }
                         hover_enter_at = None;
                         hover_leave_at = None;
                         if geom.expanded && expanded.active_tab == PageKey::Home {
@@ -1369,7 +1386,7 @@ fn main() {
                     logical, left_down, ..
                 } => {
                     hover_leave_at = None;
-                    if !left_down && geom.mode != IslandMode::Dragging {
+                    if !left_down && geom.mode != IslandMode::Dragging && !compact.play_pressed {
                         pointer_press = None;
                         if expanded.home.pressed.take().is_some() {
                             dirty = true;
@@ -1412,9 +1429,8 @@ fn main() {
                         && geom.mode == IslandMode::Anchored
                         && geom.hit_test(placement.client_to_display(logical))
                     {
-                        if hover_enter_at.is_none() {
-                            hover_enter_at = Some(now);
-                        }
+                        let local=placement.to_client(&geom);
+                        update_compact_hover(&mut compact,&local,logical,&mut hover_enter_at,now);
                     }
                 }
                 WinEvent::MouseUp {
@@ -1425,6 +1441,11 @@ fn main() {
                     let Some(press) = pointer_press.take() else {
                         continue;
                     };
+                    if compact.play_pressed {
+                        compact.play_pressed=false;
+                        window.release_mouse_capture();
+                        dirty=true;
+                    }
                     if expanded.home.pressed.take().is_some() {
                         dirty = true;
                     }
@@ -1435,16 +1456,20 @@ fn main() {
                         continue;
                     }
                     let local = placement.to_client(&geom);
-                    if !press.is_click(screen, IslandWindow::foreground_window())
+                    let foreground=IslandWindow::foreground_window();
+                    if (!press.compact_play() && !press.is_click(screen, foreground))
+                        || press.foreground != foreground
                         || !local.hit_test(logical)
                     {
                         continue;
                     }
                     let release = play_target(&local, &expanded, &compact, logical);
                     if press.play.is_some() {
+                        let capsule=press.compact_play();
                         if let Some(command) =
                             press.play_command(release, &media_app_id, &compact.media_title)
                         {
+                            if capsule {resume_until=Some(now+Duration::from_secs(4));}
                             let _ = media_tx.send(command);
                         }
                         continue;
@@ -1575,6 +1600,9 @@ fn main() {
                                 .and_then(|home| home.hit(logical, &expanded.home))
                             {
                                 match target {
+                                    HomeTarget::Previous if !expanded.home.can_prev => continue,
+                                    HomeTarget::Play if !expanded.home.can_play_pause => continue,
+                                    HomeTarget::Next if !expanded.home.can_next => continue,
                                     HomeTarget::Seek => {
                                         if let Some(ratio) = zones.hit_media_timeline(logical) {
                                             media_timeline.optimistic_seek(ratio, now);
@@ -2056,6 +2084,7 @@ fn main() {
                     }
                 }
                 WinEvent::CancelPointer => {
+                    dirty|=std::mem::take(&mut compact.play_pressed);
                     pointer_press = None;
                     hover_enter_at = None;
                     if expanded.home.pressed.take().is_some() {
@@ -2067,6 +2096,7 @@ fn main() {
                     }
                 }
                 WinEvent::MouseLeave => {
+                    dirty|=std::mem::take(&mut compact.play_hover);
                     dirty |= expanded.m4.weather_hover.take().is_some();
                     dirty |= expanded.clipboard_hover.take().is_some();
                     dirty |= expanded.home.hover.take().is_some();
@@ -2472,10 +2502,14 @@ fn main() {
 
         // A non-activating island can miss button-up after the pointer leaves its window.
         if let Some(press) = &pointer_press {
-            if !press.is_held(
+            if (!press.compact_play() || now.duration_since(press.at)>Duration::from_millis(120)) && !press.is_held(
                 IslandWindow::left_button_down(),
                 IslandWindow::foreground_window(),
             ) {
+                if std::mem::take(&mut compact.play_pressed){
+                    window.release_mouse_capture();
+                    dirty=true;
+                }
                 if geom.mode == IslandMode::Dragging {
                     placement.finish_drag(&mut geom, &mut config, &config_path);
                     dirty = true;
@@ -2483,7 +2517,7 @@ fn main() {
                 pointer_press = None;
                 hover_enter_at = None;
             } else if let Some(screen) = IslandWindow::cursor_position() {
-                if geom.mode != IslandMode::Dragging && press.moved(screen) {
+                if !press.compact_play() && geom.mode != IslandMode::Dragging && press.moved(screen) {
                     geom.begin_drag();
                     hover_enter_at = None;
                     hover_leave_at = None;
@@ -2495,6 +2529,16 @@ fn main() {
             }
         }
 
+        // The button can move under a stationary pointer when a lyric changes width.
+        if !geom.expanded && compact.mode==CompactViewMode::Media && !passthrough
+            && geom.mode==IslandMode::Anchored && let Some(p)=IslandWindow::cursor_position(){
+            let (x,y)=window.screen_origin();
+            let point=PointF::new((p.x-x as f32)/placement.dpi,(p.y-y as f32)/placement.dpi);
+            let over=compact.hit_play(body_bounds(&placement.to_client(&geom)),geom.edge,point);
+            dirty|=over!=compact.play_hover;
+            compact.play_hover=over;
+            if over || compact.play_pressed {hover_enter_at=None;}
+        } else {compact.play_hover=false;}
         // Apply debounced hover expand & collapse delays (eliminates border flicker).
         if let Some(t) = hover_enter_at {
             if !geom.expanded && now.duration_since(t) >= Duration::from_millis(hover_expand_ms) {
@@ -2648,7 +2692,8 @@ fn main() {
             CompactViewMode::Activity
         } else if media_auto_show
             && !suppress_media_auto_show
-            && compact.media_playing
+            && (compact.media_playing || (compact.mode==CompactViewMode::Media &&
+                (compact.play_hover || compact.play_pressed || resume_until.is_some_and(|until|now<until))))
             && !compact.media_title.is_empty()
         {
             CompactViewMode::Media
@@ -2700,7 +2745,7 @@ fn main() {
         let mode_changed = resolved_mode != compact.mode;
         compact.mode = resolved_mode;
         let (cw, ch) = compact.size_hint_for_edge(geom.edge);
-        if last_compact_size != (cw, ch) {
+        if last_compact_size != (cw, ch) && !compact.play_pressed && !compact.play_hover {
             last_compact_size = (cw, ch);
             geom.set_compact_size(cw * scale, ch * scale);
         }
@@ -2723,6 +2768,8 @@ fn main() {
             0.0
         };
         compact.advance_bars(dt);
+        geom.music_wave=(compact.mode==CompactViewMode::Media && compact.media_playing)
+            .then_some((peak_now,compact.anim_time_s));
         if compact.mode == CompactViewMode::Media
             && !geom.expanded
             && (compact.media_playing
@@ -2838,7 +2885,10 @@ fn main() {
 
             let bb = body_bounds(&local);
             let region = paths.bounds(bb);
-            if region != last_input_rgn {
+            // SetWindowRgn already includes a 20 DIP margin. A travelling wave
+            // only needs a new hit contour, not a native window resize per frame.
+            if [region.x-last_input_rgn.x,region.y-last_input_rgn.y,region.w-last_input_rgn.w,region.h-last_input_rgn.h]
+                .iter().any(|change|change.abs()>3.) {
                 window.set_input_region(region);
                 last_input_rgn = region;
             }
@@ -3004,6 +3054,7 @@ enum PlayTarget {
 }
 
 struct PointerPress {
+    at:Instant,
     screen: PointF,
     offset: PointF,
     dpi: f32,
@@ -3012,6 +3063,9 @@ struct PointerPress {
 }
 
 impl PointerPress {
+    fn compact_play(&self)->bool{
+        matches!(&self.play,Some((PlayTarget::Compact,_,_)))
+    }
     fn moved(&self, screen: PointF) -> bool {
         (screen.x - self.screen.x).hypot(screen.y - self.screen.y) >= DRAG_SLOP * self.dpi
     }
@@ -3048,6 +3102,7 @@ mod pointer_tests {
 
     fn press(play: Option<PlayTarget>) -> PointerPress {
         PointerPress {
+            at:Instant::now(),
             screen: PointF::new(100.0, 200.0),
             offset: PointF::default(),
             dpi: 2.0,
@@ -3065,6 +3120,29 @@ mod pointer_tests {
         assert!(press.is_click(PointF::new(108.0, 200.0), 1));
         assert!(!press.is_click(PointF::new(116.0, 200.0), 1));
         assert!(!press.is_click(PointF::new(100.0, 200.0), 2));
+    }
+
+    #[test]
+    fn hovering_padded_control_cancels_pending_expansion_on_each_edge(){
+        let now=Instant::now();
+        let mut compact=CompactRenderState{mode:CompactViewMode::Media,media_playing:true,can_play_pause:true,media_title:"video".into(),badges:vec!["chat".into()],..Default::default()};
+        for edge in [Edge::Top,Edge::Bottom,Edge::Left,Edge::Right]{
+            let (w,h)=compact.size_hint_for_edge(edge);
+            let geom=IslandGeometry::new(RectF{x:0.,y:0.,w:900.,h:680.},edge,0.5,w,h);
+            let body=body_bounds(&geom);
+            let mut since=None;
+            update_compact_hover(&mut compact,&geom,body.center(),&mut since,now);
+            assert_eq!(since,Some(now));
+            let mut padded=compact.media_play_rect(body,edge).center();
+            if edge.is_horizontal(){padded.x-=19.;}else{padded.y-=19.;}
+            assert!(geom.hit_test(padded));
+            update_compact_hover(&mut compact,&geom,padded,&mut since,now+Duration::from_millis(150));
+            assert_eq!(since,None);
+            assert_eq!(play_target(&geom,&ExpandedRenderState::default(),&compact,padded),Some(PlayTarget::Compact));
+            compact.can_play_pause=false;
+            assert!(!compact.hit_play(body,edge,padded));
+            compact.can_play_pause=true;
+        }
     }
 
     #[test]
@@ -3101,6 +3179,14 @@ mod pointer_tests {
     }
 }
 
+fn update_compact_hover(compact:&mut CompactRenderState,local:&IslandGeometry,point:PointF,enter:&mut Option<Instant>,now:Instant){
+    if compact.hit_play(body_bounds(local),local.edge,point) {
+        *enter=None;
+    } else {
+        enter.get_or_insert(now);
+    }
+}
+
 fn play_target(
     local: &IslandGeometry,
     expanded: &ExpandedRenderState,
@@ -3113,18 +3199,7 @@ fn play_target(
             .hit_media_play(point)
             .then_some(PlayTarget::Expanded);
     }
-    if compact.mode != CompactViewMode::Media
-        || compact.media_title.is_empty()
-        || compact.switch_from.is_some()
-    {
-        return None;
-    }
-    let button = compact.media_play_rect(body, local.edge);
-    (point.x >= button.x
-        && point.x <= button.x + button.w
-        && point.y >= button.y
-        && point.y <= button.y + button.h)
-        .then_some(PlayTarget::Compact)
+    compact.hit_play(body,local.edge,point).then_some(PlayTarget::Compact)
 }
 
 enum MediaCommand {
