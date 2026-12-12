@@ -70,6 +70,45 @@ const HOTKEY_TOGGLE_ID: i32 = 1;
 const HOTKEY_CLIPBOARD_ID: i32 = 2;
 const HOTKEY_TRANSLATE_ID: i32 = 3;
 const HOTKEY_KNOWLEDGE_ID: i32 = 4;
+
+fn start_research(
+    rt: &tokio::runtime::Runtime,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+    config: &Config,
+    data: &mut wisland_render::M4PagesData,
+    code: String,
+) {
+    let offset = if code.trim().to_ascii_lowercase().starts_with("us") {
+        0
+    } else {
+        8
+    };
+    let date = (chrono::Utc::now() + chrono::TimeDelta::hours(offset)).date_naive();
+    data.research_running = true;
+    data.research_stage = "提交研究任务".into();
+    data.research_progress = 0;
+    data.research_symbol = code.clone();
+    data.research_date = date.to_string();
+    data.research_rating.clear();
+    data.research_rating_cn.clear();
+    data.research_summary.clear();
+    data.research_risk.clear();
+    data.research_cached = false;
+    data.research_error.clear();
+    data.research_sections.clear();
+    data.research_active_section = 0;
+    data.stock_details[3] = vec![format!("正在研究 {code}…")];
+    let tx = tx.clone();
+    let settings = config.clone();
+    rt.spawn(async move {
+        let report = research::run_with_progress(settings, &code, date, |stage, progress| {
+            let _ = tx.send(AsyncMsg::ResearchProgress(stage, progress));
+        })
+        .await;
+        let _ = tx.send(AsyncMsg::ResearchDone(report));
+    });
+}
+
 fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
     if expanded.active_tab == PageKey::Clipboard && expanded.clipboard_cards.is_empty() {
         150.0
@@ -103,7 +142,8 @@ enum AsyncMsg {
     Notifications(Vec<wisland_win32::NotificationItem>),
     FundQuote(u64, Result<PublishedNav, String>),
     FundSimulation(u64, String, Vec<String>),
-    ResearchDone(Vec<String>),
+    ResearchProgress(String, u8),
+    ResearchDone(Result<research::ResearchReportView, String>),
 }
 
 fn main() {
@@ -412,7 +452,6 @@ fn main() {
     let mut minute_request_id: u64 = 0;
     let mut fund_quote: Option<PublishedNav> = None;
     let mut simulation_request_id = 0;
-    let mut research_running = false;
     let mut research_report: Option<String> = None;
     let init_utc = chrono::Utc::now();
     expanded.m4.stock_market_status = [
@@ -719,14 +758,52 @@ fn main() {
                     dirty = true;
                 }
                 AsyncMsg::FundQuote(..) | AsyncMsg::FundSimulation(..) => {}
-                AsyncMsg::ResearchDone(lines) => {
-                    research_running = false;
-                    if lines.len() > 1 {
-                        research_report = Some(lines.join("\n\n"));
-                        expanded.m4.stock_details[3] =
-                            vec![lines[0].clone(), "点击报告区域查看全文".into()];
-                    } else {
-                        expanded.m4.stock_details[3] = lines;
+                AsyncMsg::ResearchProgress(stage, progress) => {
+                    let data = &mut expanded.m4;
+                    data.stock_details[3] =
+                        vec![format!("{} · {stage} {progress}%", data.research_symbol)];
+                    data.research_stage = stage;
+                    data.research_progress = progress;
+                    dirty = true;
+                }
+                AsyncMsg::ResearchDone(result) => {
+                    let data = &mut expanded.m4;
+                    data.research_running = false;
+                    match result {
+                        Ok(report) => {
+                            compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::CHECK,
+                                title: format!("{} 研报完成 · {}", report.symbol, report.rating_cn),
+                                sub: String::new(),
+                                accent: Some(theme.palette().on),
+                            });
+                            activity_until = Some(now + Duration::from_secs(6));
+                            data.stock_details[3] = vec![
+                                format!("{} · {}", report.symbol, report.date),
+                                "点击报告区域查看全文".into(),
+                            ];
+                            data.research_stage = if report.cached {
+                                "已完成（缓存）"
+                            } else {
+                                "已完成"
+                            }
+                            .into();
+                            data.research_progress = 100;
+                            data.research_symbol = report.symbol;
+                            data.research_date = report.date;
+                            data.research_rating = report.rating;
+                            data.research_rating_cn = report.rating_cn;
+                            data.research_summary = report.summary_points;
+                            data.research_risk = report.risk_note;
+                            data.research_cached = report.cached;
+                            data.research_sections = report.sections;
+                            research_report = Some(report.full_text);
+                        }
+                        Err(error) => {
+                            data.research_stage = "研究失败".into();
+                            data.stock_details[3] = vec![error.clone()];
+                            data.research_error = error;
+                        }
                     }
                     dirty = true;
                 }
@@ -1955,6 +2032,18 @@ fn main() {
                                         expanded.m4.stock_minute_points.clear();
                                         expanded.m4.stock_minute_loading = false;
                                     }
+                                    StocksAction::ResearchSection(idx) => {
+                                        expanded.m4.research_active_section = idx;
+                                    }
+                                    StocksAction::ResearchOpenFull => {
+                                        if let Some(report) = &research_report {
+                                            view_text(
+                                                window.hwnd(),
+                                                "TradingAgents 研究报告",
+                                                report,
+                                            );
+                                        }
+                                    }
                                     StocksAction::DetailRemove(code) => {
                                         let mut list =
                                             extract_string_list(&config, "stocks.watchlist");
@@ -1981,32 +2070,15 @@ fn main() {
                                     }
                                     StocksAction::DetailResearch(code) => {
                                         expanded.m4.stock_subtab = 4;
-                                        if !research_running {
-                                            research_running = true;
+                                        if !expanded.m4.research_running {
                                             research_report = None;
-                                            expanded.m4.stock_details[3] =
-                                                vec![format!("正在研究 {code}…")];
-                                            let tx = tx.clone();
-                                            let settings = config.clone();
-                                            let date = (chrono::Utc::now()
-                                                + chrono::TimeDelta::hours(
-                                                    if code
-                                                        .trim()
-                                                        .to_ascii_lowercase()
-                                                        .starts_with("us")
-                                                    {
-                                                        0
-                                                    } else {
-                                                        8
-                                                    },
-                                                ))
-                                            .date_naive();
-                                            rt.spawn(async move {
-                                                let report = research::run(settings, &code, date)
-                                                    .await
-                                                    .unwrap_or_else(|error| vec![error]);
-                                                let _ = tx.send(AsyncMsg::ResearchDone(report));
-                                            });
+                                            start_research(
+                                                &rt,
+                                                &tx,
+                                                &config,
+                                                &mut expanded.m4,
+                                                code,
+                                            );
                                         }
                                     }
                                     StocksAction::ActionBtn => match expanded.m4.stock_subtab {
@@ -2174,7 +2246,7 @@ fn main() {
                                                 [expanded.m4.stock_subtab - 1] =
                                                 vec!["请先在「基金盯盘」查询基金".into()];
                                         }
-                                        4 if !research_running => {
+                                        4 if !expanded.m4.research_running => {
                                             let active_m =
                                                 stock_market_key(expanded.m4.stock_market);
                                             let default = expanded
@@ -2203,32 +2275,14 @@ fn main() {
                                                 default,
                                                 false,
                                             ) {
-                                                research_running = true;
                                                 research_report = None;
-                                                expanded.m4.stock_details[3] =
-                                                    vec![format!("正在研究 {code}…")];
-                                                let tx = tx.clone();
-                                                let settings = config.clone();
-                                                let date = (chrono::Utc::now()
-                                                    + chrono::TimeDelta::hours(
-                                                        if code
-                                                            .trim()
-                                                            .to_ascii_lowercase()
-                                                            .starts_with("us")
-                                                        {
-                                                            0
-                                                        } else {
-                                                            8
-                                                        },
-                                                    ))
-                                                .date_naive();
-                                                rt.spawn(async move {
-                                                    let report =
-                                                        research::run(settings, &code, date)
-                                                            .await
-                                                            .unwrap_or_else(|error| vec![error]);
-                                                    let _ = tx.send(AsyncMsg::ResearchDone(report));
-                                                });
+                                                start_research(
+                                                    &rt,
+                                                    &tx,
+                                                    &config,
+                                                    &mut expanded.m4,
+                                                    code,
+                                                );
                                             }
                                         }
                                         _ => {}

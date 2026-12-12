@@ -147,13 +147,7 @@ pub async fn run(config: Config, code: &str, date: NaiveDate) -> Result<Vec<Stri
         return Err("研究报告返回了不同的标的或无效内容".into());
     }
     let mut lines = vec![format!("{ticker} · {actual}")];
-    for (key, heading) in [
-        ("summary", "综合研判"),
-        ("market", "行情依据"),
-        ("news", "新闻依据"),
-        ("fundamentals", "基本面依据"),
-        ("risk", "风险观点"),
-    ] {
+    for (key, heading) in SECTIONS {
         if let Some(text) = report["sections"][key]
             .as_str()
             .filter(|text| !text.trim().is_empty())
@@ -168,9 +162,266 @@ pub async fn run(config: Config, code: &str, date: NaiveDate) -> Result<Vec<Stri
     }
 }
 
+const SECTIONS: [(&str, &str); 5] = [
+    ("summary", "综合研判"),
+    ("market", "行情依据"),
+    ("news", "新闻依据"),
+    ("fundamentals", "基本面依据"),
+    ("risk", "风险观点"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResearchReportView {
+    pub symbol: String,
+    pub date: String,
+    pub rating: String,
+    pub rating_cn: String,
+    pub summary_points: Vec<String>,
+    pub risk_note: String,
+    pub sections: Vec<(String, String)>,
+    pub full_text: String,
+    pub cached: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Job {
+    job_id: String,
+    symbol: String,
+    date: String,
+    status: String,
+    stage: String,
+    progress: u8,
+    cached: bool,
+    error: Option<String>,
+    report: Option<Report>,
+}
+
+#[derive(serde::Deserialize)]
+struct Report {
+    rating: String,
+    summary_points: Vec<String>,
+    risk_note: String,
+    sections: std::collections::HashMap<String, String>,
+    plain_text: String,
+}
+
+fn rating(value: &str) -> (&'static str, &'static str) {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "buy" | "买入" => ("Buy", "买入"),
+        "overweight" | "增持" => ("Overweight", "增持"),
+        "hold" | "持有" => ("Hold", "持有"),
+        "underweight" | "减持" => ("Underweight", "减持"),
+        "sell" | "卖出" => ("Sell", "卖出"),
+        _ => ("REVIEW", "待复核"),
+    }
+}
+
+fn parse_report(job: Job) -> Result<ResearchReportView, String> {
+    let mut report = job.report.ok_or("研究报告缺失")?;
+    let (rating, rating_cn) = rating(&report.rating);
+    let sections: Vec<_> = SECTIONS
+        .into_iter()
+        .filter_map(|(key, title)| {
+            let text = report.sections.remove(key)?;
+            (!text.trim().is_empty()).then(|| (title.to_owned(), text))
+        })
+        .collect();
+    if report.plain_text.trim().is_empty() || sections.is_empty() {
+        return Err("研究报告没有正文".into());
+    }
+    Ok(ResearchReportView {
+        symbol: job.symbol,
+        date: job.date,
+        rating: rating.into(),
+        rating_cn: rating_cn.into(),
+        summary_points: report
+            .summary_points
+            .into_iter()
+            .filter(|point| !point.trim().is_empty())
+            .take(3)
+            .collect(),
+        risk_note: report.risk_note,
+        sections,
+        full_text: report.plain_text,
+        cached: job.cached,
+    })
+}
+
+fn jobs_url(base: &str) -> Result<String, String> {
+    let invalid = "研究 API 地址无效";
+    let url = reqwest::Url::parse(base.trim()).map_err(|_| invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid.into());
+    }
+    Ok(format!(
+        "{}/api/research/jobs",
+        url.as_str().trim_end_matches('/')
+    ))
+}
+
+fn authorize(request: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
+    if token.trim().is_empty() {
+        request
+    } else {
+        request.bearer_auth(token.trim())
+    }
+}
+
+pub async fn run_with_progress(
+    config: Config,
+    code: &str,
+    date: NaiveDate,
+    on_progress: impl Fn(String, u8) + Send + Sync,
+) -> Result<ResearchReportView, String> {
+    let base = config
+        .get_str("stocks.research.api_url")
+        .unwrap_or_default()
+        .trim();
+    if base.is_empty() {
+        on_progress("正在运行 TradingAgents".into(), 10);
+        let lines = run(config, code, date).await?;
+        let (symbol, day) = lines[0].split_once(" · ").ok_or("研究报告格式无效")?;
+        let sections: Vec<_> = lines
+            .iter()
+            .skip(1)
+            .filter_map(|line| line.split_once('\n'))
+            .map(|(title, body)| (title.to_owned(), body.to_owned()))
+            .collect();
+        let summary = sections
+            .iter()
+            .find(|(title, _)| title == "综合研判")
+            .map(|(_, body)| body.as_str())
+            .unwrap_or_default();
+        let (rating, rating_cn) = summary
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once([':', '：'])?;
+                matches!(
+                    key.trim_matches([' ', '*', '#']),
+                    "评级" | "最终评级" | "Rating" | "Final Rating"
+                )
+                .then(|| rating(value.trim_matches([' ', '*'])))
+            })
+            .unwrap_or_else(|| rating("REVIEW"));
+        return Ok(ResearchReportView {
+            symbol: symbol.into(),
+            date: day.into(),
+            rating: rating.into(),
+            rating_cn: rating_cn.into(),
+            summary_points: summary
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .take(3)
+                .map(|line| line.chars().take(90).collect())
+                .collect(),
+            risk_note: sections
+                .iter()
+                .find(|(title, _)| title == "风险观点")
+                .map(|(_, text)| text.chars().take(90).collect())
+                .unwrap_or_default(),
+            sections,
+            full_text: lines.join("\n\n"),
+            cached: false,
+        });
+    }
+    let ticker = symbol(code).ok_or("股票代码无效")?;
+    let jobs = jobs_url(base)?;
+    let token = config
+        .get_str("stocks.research.api_token")
+        .unwrap_or_default();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法初始化研究客户端")?;
+    tokio::time::timeout(Duration::from_secs(900), async {
+        let mut request = client
+            .post(&jobs)
+            .json(&serde_json::json!({"symbol":ticker,"date":date.to_string(),"force":false}));
+        let mut id = None;
+        loop {
+            let response = authorize(request, token)
+                .send()
+                .await
+                .map_err(|_| "无法连接研究服务器")?;
+            match response.status().as_u16() {
+                200 | 202 => (),
+                401 => return Err("研究 API 令牌无效".into()),
+                status => return Err(format!("研究服务器错误 HTTP {status}")),
+            }
+            let job: Job = response.json().await.map_err(|_| "研究任务格式无效")?;
+            if job.symbol != ticker
+                || !job
+                    .date
+                    .parse::<NaiveDate>()
+                    .is_ok_and(|day| (0..=1).contains(&(date - day).num_days()))
+                || job.job_id.is_empty()
+                || !job
+                    .job_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || id.as_ref().is_some_and(|expected| expected != &job.job_id)
+            {
+                return Err("研究任务信息不匹配".into());
+            }
+            on_progress(job.stage.clone(), job.progress.min(100));
+            match job.status.as_str() {
+                "done" => return parse_report(job),
+                "queued" | "running" => (),
+                _ => return Err(job.error.unwrap_or_else(|| "研究失败".into())),
+            }
+            request = client.get(format!("{jobs}/{}", job.job_id));
+            id = Some(job.job_id);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    })
+    .await
+    .map_err(|_| "研究超过 15 分钟")?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_cached_report_in_display_order() {
+        let job: Job = serde_json::from_value(serde_json::json!({
+            "job_id":"abc", "symbol":"QQQ", "date":"2026-12-12", "status":"done", "progress":100, "cached":true,"stage":"已完成",
+            "report":{"rating":"Overweight","rating_cn":"增持","summary_points":["","观察"],"risk_note":"波动","sections":{"risk":"波动","summary":"观察","market":""},"plain_text":"全文"}
+        })).unwrap();
+        let view = parse_report(job).unwrap();
+        assert!(view.cached);
+        assert_eq!(view.summary_points, ["观察"]);
+        assert_eq!(view.sections[0].0, "综合研判");
+        assert_eq!(view.sections.len(), 2);
+        assert_eq!(view.rating_cn, "增持");
+        assert_eq!(view.full_text, "全文");
+    }
+
+    #[test]
+    fn ratings_are_explicit() {
+        assert_eq!(rating("SELL"), ("Sell", "卖出"));
+        assert_eq!(rating("减持"), ("Underweight", "减持"));
+        assert_eq!(rating("not Buy"), ("REVIEW", "待复核"));
+    }
+
+    #[test]
+    fn normalizes_base_and_applies_optional_auth() {
+        let jobs = jobs_url(" https://example.org/prefix/// ").unwrap();
+        assert_eq!(jobs, "https://example.org/prefix/api/research/jobs");
+        assert!(jobs_url("file:///tmp").is_err());
+        assert!(jobs_url("https://host/?token=x").is_err());
+        let client = reqwest::Client::new();
+        let post = authorize(client.post(&jobs), " secret ").build().unwrap();
+        assert_eq!(post.headers()["authorization"], "Bearer secret");
+        let get = authorize(client.get(&jobs), " ").build().unwrap();
+        assert!(!get.headers().contains_key("authorization"));
+    }
 
     #[test]
     fn maps_provider_tickers_and_quotes_remote_arguments() {

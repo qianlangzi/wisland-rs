@@ -183,6 +183,13 @@
     }
   },
   "stocks": {
+    "research": {
+      "api_url": "",
+      "api_token": "",
+      "project": "",
+      "host": "",
+      "python": ""
+    },
     "watchlist": [
       "sh000001",
       "sz399001",
