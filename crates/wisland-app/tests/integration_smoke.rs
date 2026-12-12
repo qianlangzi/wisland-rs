@@ -181,7 +181,7 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
     let mut theme = ThemeState::new(ThemeMode::Auto);
     assert!(!theme.feed_luminance(0.9, 0.0));
 
-    // 6. Workspace invariants: CUSTOM_BUILD & migrated server/app.py
+    // 6. Workspace invariants: CUSTOM_BUILD and the native knowledge service
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -189,7 +189,7 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
         .unwrap()
         .to_path_buf();
     assert!(root.join("CUSTOM_BUILD").exists());
-    assert!(root.join("server").join("app.py").exists());
+    assert!(root.join("crates/wisland-knowledge-server/src/main.rs").is_file());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

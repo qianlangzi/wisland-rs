@@ -463,7 +463,7 @@ fn main() {
         vec!["输入基金名称或六位代码，查询已公布净值".into()],
         funds::ledger_lines(funds::read_ledger(&ledger_path), &fund_code, None),
         vec!["用同一笔预算对比每周和每月定投".into()],
-        vec!["通过已配置的 TradingAgents 分析指定股票".into()],
+        vec!["本机行情分析或 TradingAgents API 研报".into()],
     ];
     if valid_code(&fund_code) {
         fund_request_id += 1;
@@ -2042,7 +2042,7 @@ fn main() {
                                         if let Some(report) = &research_report {
                                             view_text(
                                                 window.hwnd(),
-                                                "TradingAgents 研究报告",
+                                                "个股研究报告",
                                                 report,
                                             );
                                         }
@@ -2295,7 +2295,7 @@ fn main() {
                             } else if zones.hit_stock_research_report(logical)
                                 && let Some(report) = &research_report
                             {
-                                view_text(window.hwnd(), "TradingAgents 研究报告", report);
+                                view_text(window.hwnd(), "个股研究报告", report);
                             } else if let Some(action) = zones.hit_control(logical, &expanded.m4) {
                                 match action {
                                     ControlAction::VolumeMute => {

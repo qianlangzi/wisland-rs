@@ -133,6 +133,15 @@ async fn real_client_through_rust_api_to_temporary_vault() {
     client.cancel(&d.id).await.unwrap();
     assert!(client.upload(&d).await.is_err());
     assert_eq!(client.poll(&d.id).await.unwrap().state, "cancelled");
+    let long = store
+        .enqueue_text(&"甲".repeat(18000), None, &[], "")
+        .unwrap();
+    assert!(store.set_deep_read(&long.id, true).unwrap());
+    let long = publish(&mut store, &client, &vault, &long).await;
+    let result: Value = serde_json::from_str(&long.result).unwrap();
+    assert_eq!(result["index_only"], false);
+    assert_eq!(result["original"].as_str().unwrap().chars().count(), 18000);
+    assert!(!store.set_deep_read(&long.id, false).unwrap());
     let link = store
         .enqueue_text("http://127.0.0.1/private", None, &[], "")
         .unwrap();
@@ -147,12 +156,64 @@ async fn real_client_through_rust_api_to_temporary_vault() {
 
 fn job(kind: &str, name: &str, source: Vec<u8>) -> Job {
     Job {
+        deep: false,
         id: Uuid::new_v4().to_string(),
         kind: kind.into(),
         name: name.into(),
         source,
         meta: json!({}),
     }
+}
+
+#[test]
+fn upgrades_old_queue_and_bounds_retries_without_reviving_cancellations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("jobs.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE jobs(id TEXT PRIMARY KEY, digest TEXT, kind TEXT, name TEXT, meta TEXT,
+        source BLOB, state TEXT NOT NULL, result TEXT, error TEXT NOT NULL DEFAULT '');
+        INSERT INTO jobs(id,kind,name,meta,source,state) VALUES('old','text','example','{}',X'41','processing');").unwrap();
+    queue::initialize(&mut db).unwrap();
+    queue::initialize(&mut db).unwrap();
+    for i in 1..=4 {
+        let job = queue::claim(Connection::open(&path).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.source, b"A");
+        assert!(!job.deep);
+        queue::finish(&db, &job.id, Err(model::Failure::Transient("timeout"))).unwrap();
+        assert_eq!(
+            status(&db, "old").unwrap()["state"],
+            if i == 4 { "failed" } else { "queued" }
+        );
+        assert!(
+            queue::claim(Connection::open(&path).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        db.execute("UPDATE jobs SET retry_at=0", []).unwrap();
+    }
+    db.execute("UPDATE jobs SET state='processing',created=1", [])
+        .unwrap();
+    assert_eq!(queue::cleanup(&db).unwrap(), 0);
+    queue::finish(&db, "old", Err(model::Failure::Permanent("unauthorized"))).unwrap();
+    assert_eq!(queue::cleanup(&db).unwrap(), 1);
+    assert_eq!(status(&db, "old").unwrap()["state"], "expired");
+    db.execute("UPDATE jobs SET state='cancelled'", []).unwrap();
+    assert_eq!(queue::finish(&db, "old", Ok("{}".to_owned())).unwrap(), 0);
+    assert_eq!(status(&db, "old").unwrap()["state"], "cancelled");
+}
+
+#[test]
+fn topic_cannot_be_a_path() {
+    assert_eq!(
+        taxonomy::classify(&json!({"category":"技术开发","topic":"../private"})),
+        ("技术开发", "技术开发")
+    );
+    assert_eq!(
+        taxonomy::classify(&json!({"category":"invalid","topic":"并发与性能"})),
+        ("其他资料", "并发与性能")
+    );
 }
 
 #[tokio::test]

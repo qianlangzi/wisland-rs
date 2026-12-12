@@ -185,10 +185,7 @@
   "stocks": {
     "research": {
       "api_url": "",
-      "api_token": "",
-      "project": "",
-      "host": "",
-      "python": ""
+      "api_token": ""
     },
     "watchlist": [
       "sh000001",

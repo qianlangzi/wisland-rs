@@ -1,5 +1,7 @@
 mod model;
 mod preview;
+mod queue;
+mod taxonomy;
 #[cfg(test)]
 mod tests;
 
@@ -65,11 +67,7 @@ fn app(s: Shared) -> Result<Router, Box<dyn std::error::Error>> {
     if let Some(parent) = s.database.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(&s.database)?;
-    db.execute_batch("PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, digest TEXT, kind TEXT, name TEXT, meta TEXT,
-    source BLOB, state TEXT NOT NULL, result TEXT, error TEXT NOT NULL DEFAULT '');
-    UPDATE jobs SET state='queued' WHERE state='processing';")?;
+    queue::initialize(&mut Connection::open(&s.database)?)?;
     tokio::spawn(worker(s.clone()));
     Ok(Router::new()
         .route("/health", get(health))
@@ -89,7 +87,7 @@ async fn health(State(s): State<Shared>) -> Reply {
     .await?;
     Ok(Json(json!({
         "status":"ok", "api_version":4, "source_with_notes":true,
-        "default_mode":"index","processing_modes":["index"],"engine":"rust"
+        "default_mode":"index","processing_modes":["index","deep"],"engine":"rust"
     })))
 }
 
@@ -169,7 +167,9 @@ async fn upload(
         "text" | "url" | "document" | "image" | "video" | "audio"
     ) || bytes.is_empty()
         || q.name.len() > 1024
-        || q.mode.as_deref().is_some_and(|m| m != "index")
+        || q.mode
+            .as_deref()
+            .is_some_and(|m| !matches!(m, "index" | "deep"))
     {
         return Err(BAD);
     }
@@ -185,6 +185,7 @@ async fn upload(
         return Err(BAD);
     }
     let key = id.clone();
+    let mode = q.mode.unwrap_or_else(|| "index".to_owned());
     let accepted = s
         .query(move |db| {
             let hash = Sha256::new()
@@ -197,13 +198,16 @@ async fn upload(
             }
             let meta = meta.to_string();
             db.execute(
-                "INSERT OR IGNORE INTO jobs(id,digest,kind,name,meta,source,state)
-             VALUES(?,?,?,?,?,?,'queued')",
-                params![key, q.digest, q.kind, q.name, meta, bytes.as_ref()],
+                "INSERT INTO jobs(id,digest,kind,name,meta,source,state,created,mode)
+                 VALUES(?,?,?,?,?,?,'queued',unixepoch(),?)
+                 ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, name=excluded.name,
+                   source=excluded.source, state='queued', created=excluded.created, mode=excluded.mode,
+                   error='',attempts=0,retry_at=0 WHERE jobs.state='expired' AND jobs.digest=excluded.digest",
+                params![key, q.digest, q.kind, q.name, meta, bytes.as_ref(), mode],
             )?;
             db.query_row(
-                "SELECT digest=? AND meta=? AND state!='cancelled' FROM jobs WHERE id=?",
-                params![q.digest, meta, key],
+                "SELECT digest=? AND meta=? AND mode=? AND state!='cancelled' FROM jobs WHERE id=?",
+                params![q.digest, meta, mode, key],
                 |r| r.get(0),
             )
         })
@@ -216,15 +220,33 @@ async fn upload(
 }
 
 fn status(db: &Connection, id: &str) -> rusqlite::Result<Value> {
-    db.query_row("SELECT state,result,error FROM jobs WHERE id=?", [id], |row| {
-        let result = row.get::<_,Option<String>>(1)?
-            .and_then(|v| serde_json::from_str::<Value>(&v).ok());
-        Ok(json!({
-            "id":id,"state":row.get::<_,String>(0)?,"result":result,"error":row.get::<_,String>(2)?
-        }))
-    }).optional().map(|v| v.unwrap_or_else(|| json!({
-        "id":id,"state":"failed","error":"此服务没有该任务，请核对服务地址，原件已保留"
-    })))
+    db.query_row(
+        "SELECT state,result,error,attempts FROM jobs WHERE id=?",
+        [id],
+        |row| {
+            let result = row
+                .get::<_, Option<String>>(1)?
+                .and_then(|v| serde_json::from_str::<Value>(&v).ok());
+            let state = row.get::<_, String>(0)?;
+            let stage = match state.as_str() {
+                "queued" if row.get::<_, u32>(3)? > 0 => "等待模型重试",
+                "processing" => "解析材料与生成索引",
+                "ready" => "整理完成",
+                _ => "",
+            };
+            Ok(json!({
+                "id":id,"state":state,"stage":stage,"result":result,"error":row.get::<_,String>(2)?
+            }))
+        },
+    )
+    .optional()
+    .map(|v| {
+        v.unwrap_or_else(|| {
+            json!({
+                "id":id,"state":"failed","error":"此服务没有该任务，请核对服务地址，原件已保留"
+            })
+        })
+    })
 }
 
 async fn poll(State(s): State<Shared>, Path(id): Path<String>) -> Reply {
@@ -236,13 +258,17 @@ async fn command(State(s): State<Shared>, Path((id, action)): Path<(String, Stri
     valid(&id)?;
     let sql = match action.as_str() {
         "cancel" => {
-            "INSERT INTO jobs(id,state) VALUES(?,'cancelled') ON CONFLICT(id) DO UPDATE SET state='cancelled',source=NULL,meta=NULL,name=NULL,result=NULL,error=''"
+            "INSERT INTO jobs(id,state,created) VALUES(?,'cancelled',unixepoch()) ON CONFLICT(id) DO UPDATE SET state='cancelled',source=NULL,meta=NULL,name=NULL,result=NULL,error=''"
         }
         "ack" => {
             "UPDATE jobs SET state='acknowledged',source=NULL,meta=NULL,name=NULL,result=NULL,error='' WHERE id=? AND state IN ('ready','acknowledged')"
         }
         "retry" => {
-            "UPDATE jobs SET state='queued',error='' WHERE id=? AND source IS NOT NULL AND state IN ('failed','queued','processing','ready')"
+            "UPDATE jobs SET state=CASE WHEN state='failed' THEN 'queued' ELSE state END,
+             error=CASE WHEN state='failed' THEN '' ELSE error END,
+             attempts=CASE WHEN state='failed' THEN 0 ELSE attempts END,
+             retry_at=CASE WHEN state='failed' THEN 0 ELSE retry_at END
+             WHERE id=? AND state IN ('failed','queued','processing','ready','expired')"
         }
         _ => return Err(StatusCode::NOT_FOUND),
     };
@@ -265,50 +291,35 @@ struct Job {
     name: String,
     meta: Value,
     source: Vec<u8>,
+    deep: bool,
 }
 
 async fn worker(s: Shared) {
+    let mut maintenance = tokio::time::Instant::now();
     loop {
-        let job = s.query(|mut db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let task = tx.query_row(
-                "SELECT id,kind,name,meta,source FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1",
-                [], |r| Ok(Job {
-                    id: r.get(0)?, kind: r.get(1)?, name: r.get(2)?,
-                    meta: serde_json::from_str(&r.get::<_,String>(3)?).unwrap_or_default(),
-                    source: r.get(4)?
-                })
-            ).optional()?;
-            if let Some(job) = &task {
-                tx.execute("UPDATE jobs SET state='processing' WHERE id=?", [&job.id])?;
+        if tokio::time::Instant::now() >= maintenance {
+            if s.query(|db| queue::cleanup(&db)).await.is_err() {
+                eprintln!("Knowledge queue maintenance failed");
             }
-            tx.commit()?;
-            Ok(task)
-        }).await;
+            maintenance = tokio::time::Instant::now() + Duration::from_secs(3600);
+        }
+        let job = s.query(queue::claim).await;
         let Ok(Some(job)) = job else {
-            tokio::select! {_=s.wake.notified()=>{},_=tokio::time::sleep(Duration::from_secs(10))=>{}}
+            tokio::select! { _=s.wake.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(5))=>{} }
             continue;
         };
         let key = job.id.clone();
         let controller = s.clone();
-        let outcome = tokio::spawn(async move { controller.model.process(job).await })
+        let outcome = tokio::spawn(async move { controller.model.process(job, &controller).await })
             .await
-            .unwrap_or(Err("解析异常，请核对原件"));
-        let (state, result, error) = match outcome {
-            Ok(v) => ("ready", Some(v.to_string()), ""),
-            Err(e) => ("failed", None, e),
-        };
+            .unwrap_or(Err(model::Failure::Permanent("解析异常，请核对原件")));
+        let outcome = outcome.map(|v| v.to_string());
         loop {
             let id = key.clone();
-            let value = result.clone();
-            if s.query(move |db| {
-                db.execute(
-                    "UPDATE jobs SET state=?,result=?,error=? WHERE id=? AND state='processing'",
-                    params![state, value, error, id],
-                )
-            })
-            .await
-            .is_ok()
+            let result = outcome.clone();
+            if s.query(move |db| queue::finish(&db, &id, result))
+                .await
+                .is_ok()
             {
                 break;
             }

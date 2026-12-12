@@ -1008,7 +1008,7 @@ pub fn paint_stocks_page(
             draw_txt(
                 ctx,
                 &formats.label_sm,
-                "AI 研究",
+                "个股研究",
                 btn,
                 text1,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -1269,7 +1269,7 @@ fn paint_research_tab(
         };
         fill_rr(ctx, fill_r, 4.0, d2d_color(palette.up, 0.9 * alpha));
         let stage = if m4.research_stage.is_empty() {
-            "正在连接 TradingAgents 服务…".to_owned()
+            "正在获取研究数据…".to_owned()
         } else {
             format!("当前阶段 · {}", m4.research_stage)
         };
@@ -1289,7 +1289,7 @@ fn paint_research_tab(
         draw_txt(
             ctx,
             &formats.label_sm,
-            "多智能体分析约需 1～5 分钟，可先收起灵动岛继续工作，完成后顶部会弹窗提醒",
+            "可先收起灵动岛继续工作，完成后顶部会弹窗提醒",
             RectF {
                 x: card.x + 18.0,
                 y: card.y + full_h - 42.0,
@@ -1370,7 +1370,7 @@ fn paint_research_tab(
         draw_txt(
             ctx,
             &formats.title_sm,
-            "TradingAgents 多智能体个股研报",
+            "个股行情与研究",
             RectF {
                 x: card.x + 20.0,
                 y: card.y + 48.0,
@@ -1383,7 +1383,7 @@ fn paint_research_tab(
         draw_txt(
             ctx,
             &formats.body_sub,
-            "点击右上角「生成研报」输入代码（如 usQQQ / usNVDA），或在自选详情卡点「AI 研究」",
+            "点击右上角「生成研报」输入代码（如 usQQQ / usNVDA），或在自选详情卡点「个股研究」",
             RectF {
                 x: card.x + 24.0,
                 y: card.y + 84.0,
@@ -1396,7 +1396,7 @@ fn paint_research_tab(
         draw_txt(
             ctx,
             &formats.label_sm,
-            "支持云端 HTTP 接口异步研判与缓存，可在「设置」中配置地址与 Token",
+            "默认分析行情和分时走势，可在设置中接入 TradingAgents 获取多智能体研报",
             RectF {
                 x: card.x + 24.0,
                 y: card.y + 132.0,

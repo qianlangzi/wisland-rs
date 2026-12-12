@@ -54,7 +54,7 @@ fn local(job: &Job) -> Option<Preview> {
     match job.kind.as_str() {
         "text" => {
             p.text =
-                String::from_utf8_lossy(&job.source[..job.source.len().min(100_000)]).into_owned();
+                String::from_utf8_lossy(&job.source[..job.source.len().min(256_000)]).into_owned();
             p.label = "文字预览".into()
         }
         "image" => {
@@ -136,7 +136,7 @@ fn office(bytes: &[u8], ext: &str) -> Option<String> {
                 Event::Eof => break,
                 _ => {}
             }
-            if text.len() > 100_000 {
+            if text.len() > 256_000 {
                 return Some(text);
             }
         }

@@ -195,9 +195,6 @@ const STOCKS: &[Field] = &[
     ("stocks.alerts", "到价提醒", Json(false)),
     ("stocks.research.api_url", "研究 API 地址", Text),
     ("stocks.research.api_token", "研究 API 令牌", Secret),
-    ("stocks.research.project", "TradingAgents 项目目录", Text),
-    ("stocks.research.host", "研究服务器 SSH 主机", Text),
-    ("stocks.research.python", "研究环境 Python", Text),
 ];
 const WEATHER: &[Field] = &[
     ("weather.api_key", "OpenWeather API Key", Secret),
@@ -576,6 +573,7 @@ fn description(key: &str) -> &'static str {
         "notify.body_preview" => "选择可以在提醒中显示正文的来源。",
         "notify.popup.position" => "桌面弹窗从指定位置向内堆叠。",
         "stocks.watchlist" => "支持沪深京 A 股、港股及美股代码，每行一项。",
+        "stocks.research.api_url" => "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。",
         "stocks.pct_alert" => "当天涨跌幅达到设定值时提醒，0 表示关闭。",
         "weather.api_key" => "留空使用无需密钥的 Open-Meteo。",
         "weather.city" => "自动定位失败时使用的默认城市。",

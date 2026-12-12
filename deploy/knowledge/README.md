@@ -38,6 +38,10 @@ sudo systemctl is-active wisland-knowledge-rs
 
 配置文件里填写模型与令牌。沿用旧 DeepSeek 配置时仅需 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 和 `KNOWLEDGE_TOKEN` 三项，去掉所有 `KNOWLEDGE_LLM_*` 行。单元使用动态用户和独立目录 `/var/lib/wisland-knowledge-rs`。每个库只运行一个实例。反代需允许 256 MiB 请求体和足够的上传时间，不要记录请求查询参数中的文件名。请勿直接暴露 HTTP 端口。
 
+## Docker 或 1Panel
+
+解压 Linux x86_64 部署包，在解压目录准备好 `service.env`，使用 `docker compose up -d --build`。构建时会安装 FFmpeg。Compose 和 systemd 使用相同的主机端口，请二选一。配置和数据卷独立于原 Python 服务。
+
 ## 验证、切换与回退
 
 先检查设置页的 Obsidian 根目录包含 `.obsidian`。等待旧服务的进行中任务结束，再切换服务。不同后台不共享任务 ID 和队列。首次连接或更换地址时，尚未发送的旧材料会留在本机。修改 SSH 端口后请先保存，等待新转发生效再检查连接。健康检查只检查 API、令牌和本地仓库目录，不会调用模型。正式投递前可使用临时仓库和测试材料验证摘要及链接。
@@ -46,7 +50,8 @@ sudo systemctl is-active wisland-knowledge-rs
 
 ## 轻量索引的范围
 
-- 客户端默认发送上限 256 MiB。服务支持 API v4 的 index 模式，单次提取最多 16000 字作为模型输入，文档与录屏只处理预览。桌面端保留原件。
+- 客户端默认发送上限 256 MiB。API v4 默认使用 `index`，每次最多读取 16000 字。文字、文档和链接可在上传前右键切换到 `deep`，正文上限提高到 64000 字。受预览和格式限制，不能保证覆盖全文。桌面端始终保留原件。
+- 模型连接失败、限流及临时服务错误会在约 20、40、80 秒后重试，最多四次尝试。已取消的任务不能被迟到的结果恢复。服务每小时清理一次超过 30 天未确认的原件和结果，处理中的任务除外。活跃队列重新同步时可从本机副本再次提交过期任务。
 - DOCX、PPTX、XLSX 读取 Office XML 文本，最多 60 个条目、8 MiB 解压文本。PDF 读取 32 MiB 以内的文字层。旧版 PPT、DOC、扫描 PDF 等无法提取正文时只存来源，不生成推测摘要。
 - 链接读取不需登录的公开静态文本，限制为默认端口、公开 IPv4 和 2 MiB，不执行脚本或跟随跳转。无法读取时保留原链接。
 - 截图转为缩略图。录屏通过 FFmpeg 读取开头 60 秒内最多 5 帧，不转写视频音轨。音频预览最长 90 秒，需配置相同模型基址下的 `KNOWLEDGE_SPEECH_MODEL`。可使用 `KNOWLEDGE_FFMPEG` 指定可执行文件的绝对路径。

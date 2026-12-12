@@ -4,5 +4,7 @@ data/
 models/
 server/.env
 deploy/knowledge/service.env
+__pycache__/
+*.pyc
 *.log
 *.pdb

@@ -221,6 +221,16 @@ pub fn card_menu(
         menu.push(item(1, "在 Obsidian 打开笔记"));
     }
     if !task.sent && task.note_path.is_empty() {
+        if matches!(task.kind.as_str(), "text" | "document" | "url") {
+            menu.push(item(
+                10,
+                if task.processing_mode == "deep" {
+                    "切换为轻量索引（最多 1.6 万字）"
+                } else {
+                    "扩大正文读取范围（最多 6.4 万字）"
+                },
+            ));
+        }
         menu.push(item(2, "编辑标签和处理说明"));
         menu.push(item(
             3,
@@ -262,6 +272,14 @@ pub fn card_menu(
             url.query_pairs_mut().append_pair("path", path);
             if !launch_app(url.as_str()) {
                 return Err("无法打开 Obsidian".into());
+            }
+        }
+        Some(10) => {
+            if !store
+                .set_deep_read(&task.id, task.processing_mode != "deep")
+                .map_err(|error| error.to_string())?
+            {
+                return Err("材料已经开始处理，无法更改读取范围".into());
             }
         }
         Some(action @ (2 | 3)) => {

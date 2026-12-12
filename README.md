@@ -10,7 +10,7 @@
 - `crates/wisland-knowledge`：读取整合版 `data/knowledge/queue.sqlite3`，支持早期 Rust 队列、附件去重、SSH 环回隧道、云端状态轮询和 Obsidian 写入冲突检测。
 - `crates/wisland-render`：Direct3D 11 + Direct2D 1.3 + DirectWrite 液态玻璃管线、收起态视图、8 板块展开页、桌面消息弹窗与设置视图。
 - `crates/wisland-app`：主程序入口、事件循环与 `--benchmark` 基准模式。
-- `crates/wisland-knowledge-server` 提供 Rust 知识 API，可在本机或服务器独立运行。原 Python 后台保留在 `server/`，两个服务可并行验证。
+- `crates/wisland-knowledge-server` 提供 Rust 知识 API，可在本机或服务器独立运行。旧后台和旧研究脚本可从 Git 提交 `4a038e9` 找回。
 - `assets/`：从原仓库迁入的图标与品牌素材。
 
 ## 构建、测试与运行
@@ -49,3 +49,7 @@ Rust 优先读取 `data/knowledge/queue.sqlite3`。只有目录里不存在该�
 ## 功能验证范围
 
 仓库测试覆盖临时知识队列、环回 HTTP 上传与回执、临时 Obsidian 仓库、基金定投计算、原生中文输入框和共享 GPU 的弹窗画面。行情、基金、天气、翻译和 TradingAgents 的线上结果取决于对应服务和用户配置。
+
+## 个股研究
+
+未设置研究 API 时，桌面端复用腾讯行情服务，计算报价变动、分时样本区间和最大回撤，不生成投资评级。若需多智能体研报，请在「设置 → 股票与研究」填写 TradingAgents HTTP 基址和可选令牌。接口沿用 `POST /api/research/jobs` 和 `GET /api/research/jobs/{id}`，支持进度、缓存报告、新闻、基本面和风险等章节。外部 TradingAgents 服务由用户独立提供。旧版的项目目录、解释器和远程运行设置不再执行，不会自动发送给新接口。

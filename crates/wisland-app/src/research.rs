@@ -1,11 +1,7 @@
-use std::{path::Path, process::Stdio, time::Duration};
-
 use chrono::NaiveDate;
-use serde_json::Value;
-use tokio::{io::AsyncWriteExt, process::Command};
+use std::time::Duration;
 use wisland_core::config::Config;
-
-const SCRIPT: &[u8] = include_bytes!("tradingagents_worker.py");
+use wisland_services::stocks::{StockQuote, StockService};
 
 fn symbol(code: &str) -> Option<String> {
     let code = code.trim().to_ascii_uppercase();
@@ -30,136 +26,69 @@ fn symbol(code: &str) -> Option<String> {
     }
 }
 
-fn shell_word(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\"'\"'"))
-}
-
-fn command(config: &Config, ticker: &str, date: NaiveDate) -> Result<Command, String> {
-    let get = |key| config.get_str(key).unwrap_or_default().trim();
-    let project = get("stocks.research.project");
-    let host = get("stocks.research.host");
-    let python = get("stocks.research.python");
-    if project.is_empty() {
-        return Err("请在 stocks.research.project 填写 TradingAgents 项目目录".into());
+// The built-in view uses only observed quotes. Multi-agent ratings require the research API.
+fn market_report(
+    ticker: &str,
+    date: NaiveDate,
+    quote: &StockQuote,
+    minutes: &[f32],
+) -> Result<ResearchReportView, String> {
+    if symbol(&quote.code).as_deref() != Some(ticker)
+        || !(quote.price.is_finite() && quote.price > 0.0)
+    {
+        return Err("未取得匹配标的的有效报价".into());
     }
-    let mut command = if host.is_empty() {
-        let directory = Path::new(project);
-        if !directory.join("tradingagents").is_dir() {
-            return Err("该目录里找不到 tradingagents 项目".into());
+    let mut points = vec![format!("{} · 最新价 {:.3}", quote.name, quote.price)];
+    if quote.prev_close > 0.0 && quote.prev_close.is_finite() {
+        let change = quote.price - quote.prev_close;
+        points.push(format!(
+            "昨收 {:.3} · 涨跌 {:+.3}（{:+.2}%）",
+            quote.prev_close,
+            change,
+            change / quote.prev_close * 100.0
+        ));
+    }
+    let mut sections = vec![("行情依据".into(), points.join("\n"))];
+    let samples: Vec<_> = minutes
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(f64::from)
+        .collect();
+    if samples.len() >= 2 {
+        let (mut peak, mut low, mut drawdown) = (samples[0], samples[0], 0.0_f64);
+        for price in &samples {
+            peak = peak.max(*price);
+            low = low.min(*price);
+            drawdown = drawdown.max((peak - price) / peak);
         }
-        let venv = directory.join(".venv/Scripts/python.exe");
-        let mut command = if !python.is_empty() {
-            Command::new(python)
-        } else if venv.is_file() {
-            Command::new(
-                venv.canonicalize()
-                    .map_err(|_| "无法打开 TradingAgents 的 Python")?,
-            )
-        } else {
-            Command::new("python")
-        };
-        command
-            .current_dir(directory)
-            .args(["-", ticker, &date.to_string()]);
-        command
-    } else {
-        let valid_component = |part: &str| {
-            part.as_bytes()
-                .first()
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-        };
-        let valid_host = host.split_once('@').map_or_else(
-            || valid_component(host),
-            |(user, machine)| valid_component(user) && valid_component(machine),
-        );
-        if !valid_host || !project.starts_with('/') {
-            return Err("请检查 SSH 主机名和服务器上的项目绝对路径".into());
-        }
-        let args = format!("- {} {}", shell_word(ticker), shell_word(&date.to_string()));
-        let invoke = if python.is_empty() {
+        sections.push((
+            "分时走势".into(),
             format!(
-                "if [ -x .venv/bin/python ]; then exec .venv/bin/python {args}; fi; exec python3 {args}"
-            )
-        } else {
-            format!("exec {} {args}", shell_word(python))
-        };
-        let remote = format!("cd {} && {invoke}", shell_word(project));
-        let mut command = Command::new("ssh");
-        command.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ServerAliveInterval=30",
-            host,
-            &remote,
-        ]);
-        command
-    };
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    command.creation_flags(0x0800_0000).kill_on_drop(true);
-    Ok(command)
-}
-
-pub async fn run(config: Config, code: &str, date: NaiveDate) -> Result<Vec<String>, String> {
-    let ticker =
-        symbol(code).ok_or("请输入沪深、港股或美股代码，例如 sh600519、hk00700、usAAPL")?;
-    let mut child = command(&config, &ticker, date)?
-        .spawn()
-        .map_err(|_| "无法启动 TradingAgents")?;
-    let mut stdin = child.stdin.take().ok_or("无法传入研究脚本")?;
-    let output = tokio::time::timeout(Duration::from_secs(900), async move {
-        stdin.write_all(SCRIPT).await?;
-        drop(stdin);
-        child.wait_with_output().await
+                "有效样本 {} 个\n样本区间 {low:.3} 至 {peak:.3}\n样本内最大回撤 {:.2}%",
+                samples.len(),
+                drawdown * 100.0
+            ),
+        ));
+    }
+    let risk = "数据来自腾讯行情，可能延迟。日期为查询日期。未分析新闻和财报，不生成投资评级。";
+    sections.push(("数据范围".into(), risk.into()));
+    let body = sections
+        .iter()
+        .map(|(name, body)| format!("{name}\n{body}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(ResearchReportView {
+        symbol: ticker.into(),
+        date: date.to_string(),
+        rating: "MARKET".into(),
+        rating_cn: "行情".into(),
+        summary_points: points,
+        risk_note: risk.into(),
+        sections,
+        full_text: format!("{ticker} · {date}\n\n{body}"),
+        cached: false,
     })
-    .await
-    .map_err(|_| "研究超过 15 分钟")?
-    .map_err(|_| "研究进程提前结束")?;
-    if !output.status.success() {
-        return Err("TradingAgents 启动失败，请检查连接设置".into());
-    }
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let report: Value = serde_json::from_str(raw.trim_end().lines().last().unwrap_or_default())
-        .map_err(|_| "研究报告格式无效")?;
-    match report["error"].as_str() {
-        Some("dependencies") => return Err("TradingAgents 依赖未装齐".into()),
-        Some("analysis") => return Err("研究失败，请检查模型设置和数据源".into()),
-        _ => {}
-    }
-    let actual = report["date"]
-        .as_str()
-        .and_then(|value| value.parse::<NaiveDate>().ok());
-    let actual = actual
-        .filter(|actual| (0..=1).contains(&(date - *actual).num_days()))
-        .ok_or("研究报告日期无效")?;
-    if report["symbol"] != ticker || !report["sections"].is_object() {
-        return Err("研究报告返回了不同的标的或无效内容".into());
-    }
-    let mut lines = vec![format!("{ticker} · {actual}")];
-    for (key, heading) in SECTIONS {
-        if let Some(text) = report["sections"][key]
-            .as_str()
-            .filter(|text| !text.trim().is_empty())
-        {
-            lines.push(format!("{heading}\n{text}"));
-        }
-    }
-    if lines.len() == 1 {
-        Err("研究报告没有正文".into())
-    } else {
-        Ok(lines)
-    }
 }
 
 const SECTIONS: [(&str, &str); 5] = [
@@ -283,54 +212,24 @@ pub async fn run_with_progress(
         .get_str("stocks.research.api_url")
         .unwrap_or_default()
         .trim();
+    let ticker = symbol(code).ok_or("请输入股票代码，例如 sh600519、hk00700、usAAPL")?;
     if base.is_empty() {
-        on_progress("正在运行 TradingAgents".into(), 10);
-        let lines = run(config, code, date).await?;
-        let (symbol, day) = lines[0].split_once(" · ").ok_or("研究报告格式无效")?;
-        let sections: Vec<_> = lines
-            .iter()
-            .skip(1)
-            .filter_map(|line| line.split_once('\n'))
-            .map(|(title, body)| (title.to_owned(), body.to_owned()))
-            .collect();
-        let summary = sections
-            .iter()
-            .find(|(title, _)| title == "综合研判")
-            .map(|(_, body)| body.as_str())
+        on_progress("读取最新行情".into(), 10);
+        let service = StockService::new().map_err(|_| "行情客户端初始化失败")?;
+        let quote = service
+            .fetch_quotes(&[code])
+            .await
+            .map_err(|_| "无法连接行情服务")?
+            .into_iter()
+            .next()
+            .ok_or("未获得该标的的行情数据")?;
+        on_progress("计算分时走势".into(), 65);
+        let minutes = service
+            .fetch_minute(code, Some(&quote.sym))
+            .await
             .unwrap_or_default();
-        let (rating, rating_cn) = summary
-            .lines()
-            .find_map(|line| {
-                let (key, value) = line.split_once([':', '：'])?;
-                matches!(
-                    key.trim_matches([' ', '*', '#']),
-                    "评级" | "最终评级" | "Rating" | "Final Rating"
-                )
-                .then(|| rating(value.trim_matches([' ', '*'])))
-            })
-            .unwrap_or_else(|| rating("REVIEW"));
-        return Ok(ResearchReportView {
-            symbol: symbol.into(),
-            date: day.into(),
-            rating: rating.into(),
-            rating_cn: rating_cn.into(),
-            summary_points: summary
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .take(3)
-                .map(|line| line.chars().take(90).collect())
-                .collect(),
-            risk_note: sections
-                .iter()
-                .find(|(title, _)| title == "风险观点")
-                .map(|(_, text)| text.chars().take(90).collect())
-                .unwrap_or_default(),
-            sections,
-            full_text: lines.join("\n\n"),
-            cached: false,
-        });
+        return market_report(&ticker, date, &quote, &minutes);
     }
-    let ticker = symbol(code).ok_or("股票代码无效")?;
     let jobs = jobs_url(base)?;
     let token = config
         .get_str("stocks.research.api_token")
@@ -424,11 +323,43 @@ mod tests {
     }
 
     #[test]
-    fn maps_provider_tickers_and_quotes_remote_arguments() {
+    fn maps_provider_tickers() {
         assert_eq!(symbol("hk00700").as_deref(), Some("0700.HK"));
         assert_eq!(symbol("SZ000001").as_deref(), Some("000001.SZ"));
         assert_eq!(symbol("usbrk-b").as_deref(), Some("BRK-B"));
         assert!(symbol("us;bad").is_none());
-        assert_eq!(shell_word("/opt/a'b"), "'/opt/a'\"'\"'b'");
+    }
+
+    #[test]
+    fn native_report_uses_matching_quotes_and_real_samples() {
+        let quote = StockQuote {
+            code: "usAAPL".into(),
+            market: "us".into(),
+            name: "Apple".into(),
+            sym: "AAPL".into(),
+            price: 105.0,
+            prev_close: 100.0,
+            change: 5.0,
+            pct: 5.0,
+        };
+        let date = "2026-12-12".parse().unwrap();
+        let view = market_report(
+            "AAPL",
+            date,
+            &quote,
+            &[100.0, 120.0, f32::NAN, 0.0, 90.0, 105.0],
+        )
+        .unwrap();
+        assert!(view.full_text.contains("25.00%"));
+        assert!(view.full_text.contains("+5.00%"));
+        assert_eq!(view.rating, "MARKET");
+        assert_eq!(
+            market_report("AAPL", date, &quote, &[])
+                .unwrap()
+                .sections
+                .len(),
+            2
+        );
+        assert!(market_report("QQQ", date, &quote, &[]).is_err());
     }
 }

@@ -1,0 +1,20 @@
+name: wisland-knowledge-rs
+services:
+  knowledge-rs:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8767:8767"
+    env_file: service.env
+    environment:
+      KNOWLEDGE_LISTEN: 0.0.0.0:8767
+      KNOWLEDGE_DB: /data/jobs.sqlite3
+    volumes:
+      - knowledge-rs-data:/data
+    mem_limit: 1536m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  knowledge-rs-data:

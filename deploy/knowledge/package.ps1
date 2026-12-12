@@ -16,6 +16,9 @@ foreach ($platform in 'windows-x64','linux-x64') {
         $archive = Join-Path $dist 'wisland-knowledge-windows-x64.zip'
         Compress-Archive -Path "$folder/*" -DestinationPath $archive -Force
     } else {
+        foreach ($name in 'Dockerfile','compose.yaml','.dockerignore') {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $folder
+        }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wisland-knowledge-rs.service') -Destination $folder
         Copy-Item -LiteralPath (Join-Path $root 'target/kg-linux/build/x86_64-unknown-linux-musl/release/wisland-knowledge-server') -Destination $folder
         $archive = Join-Path $dist 'wisland-knowledge-linux-x64.tar.gz'

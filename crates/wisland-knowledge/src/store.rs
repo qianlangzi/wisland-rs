@@ -612,6 +612,15 @@ impl KnowledgeStore {
         Ok(true)
     }
 
+    pub fn set_deep_read(&mut self, id: &str, deep: bool) -> Result<bool, KnowledgeError> {
+        let mode = if deep { "deep" } else { "index" };
+        Ok(self.db.execute(
+            "UPDATE tasks SET processing_mode=? WHERE id=? AND editing=0 AND sent=0 AND remote=''
+             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path=''",
+            params![mode, id],
+        )? != 0)
+    }
+
     pub fn start_capture_edit(&mut self, id: &str) -> Result<bool, KnowledgeError> {
         Ok(self.db.execute(
             "UPDATE tasks SET editing=1 WHERE id=? AND editing=0 AND sent=0 AND remote=''
