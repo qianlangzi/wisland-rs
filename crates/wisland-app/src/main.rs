@@ -1397,9 +1397,16 @@ fn main() {
                             ),
                             dpi: placement.dpi,
                             foreground: IslandWindow::foreground_window(),
-                            play: play_target(&local, &expanded, &compact, logical).map(|target| {
-                                (target, media_app_id.clone(), compact.media_title.clone())
-                            }),
+                            play: if minimized_for_maximize
+                                && !show_normal_compact
+                                && !geom.expanded
+                            {
+                                None
+                            } else {
+                                play_target(&local, &expanded, &compact, logical).map(|target| {
+                                    (target, media_app_id.clone(), compact.media_title.clone())
+                                })
+                            },
                             no_drag: nav_hit,
                         });
                         if pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
@@ -1564,7 +1571,14 @@ fn main() {
                     {
                         continue;
                     }
-                    let release = play_target(&local, &expanded, &compact, logical);
+                    let release = if minimized_for_maximize
+                        && !show_normal_compact
+                        && !geom.expanded
+                    {
+                        None
+                    } else {
+                        play_target(&local, &expanded, &compact, logical)
+                    };
                     if press.play.is_some() {
                         let capsule=press.compact_play();
                         if let Some(command) =
@@ -2178,16 +2192,14 @@ fn main() {
                                     dirty = true;
                                 }
                             }
+                        } else if minimized_for_maximize && !show_normal_compact {
+                            show_normal_compact = true;
+                            dirty = true;
                         } else if isl_cfg.expand_mode != "never"
                             && !compact.in_play_zone(body_bounds(&local), local.edge, logical)
                         {
-                            if minimized_for_maximize && !show_normal_compact {
-                                show_normal_compact = true;
-                                dirty = true;
-                            } else {
-                                geom.set_expanded(true, page_content_height(&expanded) * scale);
-                                dirty = true;
-                            }
+                            geom.set_expanded(true, page_content_height(&expanded) * scale);
+                            dirty = true;
                         }
                     }
                 }
@@ -2662,6 +2674,7 @@ fn main() {
 
         // The button can move under a stationary pointer when a lyric changes width.
         let play_zone_hover = if !geom.expanded
+            && !(minimized_for_maximize && !show_normal_compact)
             && compact.mode == CompactViewMode::Media
             && !passthrough
             && geom.mode == IslandMode::Anchored
@@ -3368,6 +3381,20 @@ mod pointer_tests {
             compact.media_playing = true;
             compact.can_play_pause = true;
         }
+        // Mini 44x10 collapsed pill must never intercept clicks as playback toggle.
+        let mini_geom = IslandGeometry::new(
+            RectF { x: 0., y: 0., w: 900., h: 680. },
+            Edge::Top,
+            0.5,
+            MINI_LENGTH,
+            MINI_DEPTH,
+        );
+        let mini_body = body_bounds(&mini_geom);
+        assert!(!compact.in_play_zone(mini_body, Edge::Top, mini_body.center()));
+        assert_eq!(
+            play_target(&mini_geom, &ExpandedRenderState::default(), &compact, mini_body.center()),
+            None
+        );
     }
 
     #[test]

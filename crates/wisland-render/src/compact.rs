@@ -117,7 +117,8 @@ impl CompactRenderState {
     /// Active for the entire media capsule (playing, paused, or output-only)
     /// so hovering or clicking the control area never triggers island expansion.
     pub fn in_play_zone(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
-        if self.mode != CompactViewMode::Media || self.media_title.is_empty() {
+        let depth = if edge.is_horizontal() { body.h } else { body.w };
+        if self.mode != CompactViewMode::Media || self.media_title.is_empty() || depth <= 18.0 {
             return false;
         }
         let rect = self.media_play_rect(body, edge);
