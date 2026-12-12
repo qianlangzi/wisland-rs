@@ -7,7 +7,7 @@
     "theme": "auto",
     "motion": "full",
     "font_family": "",
-    "hide_fullscreen": false,
+    "hide_fullscreen": true,
     "compact_on_maximize": true,
     "keep_on_top": true,
     "hug_fullscreen": true,

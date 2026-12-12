@@ -488,7 +488,7 @@ fn main() {
     let mut auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
     let mut media_auto_show = config.get_bool("media.auto_show").unwrap_or(true);
     let mut hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
-    let mut hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+    let mut hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(true);
     let mut hover_expand_ms = config.get_u64("island.hover_expand_ms").unwrap_or(120);
     let mut collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
     let mut blur_interval = Duration::from_secs_f64(1.0 / isl_cfg.blur_fps.max(1) as f64);
@@ -2234,7 +2234,7 @@ fn main() {
                     dirty |= expanded.home.pressed.take().is_some();
                     cover_hover.to(0.0, None, None);
                     hover_enter_at = None;
-                    if geom.expanded
+                    if (geom.expanded || (minimized_for_maximize && show_normal_compact))
                         && geom.mode != IslandMode::Dragging
                         && isl_cfg.expand_mode == "hover"
                     {
@@ -2438,13 +2438,18 @@ fn main() {
                 collapse_delay_ms = config.get_u64("island.collapse_delay_ms").unwrap_or(320);
                 auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
                 hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
-                hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(false);
+                hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(true);
                 if !hide_fullscreen {
+                    fs_hidden = false;
                     window.show();
                 }
                 compact_on_maximize = config
                     .get_bool("island.compact_on_maximize")
                     .unwrap_or(true);
+                if !compact_on_maximize {
+                    minimized_for_maximize = false;
+                    show_normal_compact = false;
+                }
                 blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
                 sync_tabs(&config, &mut expanded);
                 isl_cfg = next;
@@ -2707,14 +2712,19 @@ fn main() {
             }
         }
         if let Some(t) = hover_leave_at {
-            if geom.expanded
-                && geom.mode != IslandMode::Dragging
+            if geom.mode != IslandMode::Dragging
                 && now.duration_since(t) >= Duration::from_millis(collapse_delay_ms)
             {
                 hover_leave_at = None;
-                expanded.hover_tab = None;
-                geom.set_expanded(false, page_content_height(&expanded) * scale);
-                dirty = true;
+                if geom.expanded {
+                    expanded.hover_tab = None;
+                    show_normal_compact = false;
+                    geom.set_expanded(false, page_content_height(&expanded) * scale);
+                    dirty = true;
+                } else if minimized_for_maximize && show_normal_compact {
+                    show_normal_compact = false;
+                    dirty = true;
+                }
             }
         }
 
