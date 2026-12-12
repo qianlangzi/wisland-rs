@@ -8,10 +8,11 @@ use std::{
 use chrono::{Local, SecondsFormat, TimeZone};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::{
-    KnowledgeError, KnowledgeTask,
-    files::{StagedFile, hash_reader, safe_name},
+    INTERVIEW_FOLDER, KnowledgeError, KnowledgeTask,
+    files::{StagedFile, fold, hash_reader, safe_name},
     wire_json,
 };
 
@@ -55,18 +56,7 @@ pub fn write_note(
         } else {
             safe_name(title, 32)
         };
-        let id_line = format!("capture_id: {}", json!(task.id));
-        choose_path(&root, folder, &filename, ".md", |path| {
-            let mut prefix = String::new();
-            let mut bytes = Vec::new();
-            File::open(path)?.take(8192).read_to_end(&mut bytes)?;
-            prefix.push_str(&String::from_utf8_lossy(&bytes));
-            let mut lines = prefix.trim_start_matches('\u{feff}').lines();
-            Ok(lines.next() == Some("---")
-                && lines
-                    .take_while(|line| *line != "---")
-                    .any(|line| line == id_line))
-        })?
+        capture_path(&root, folder, &filename, &task.id, &HashSet::new())?
     } else {
         task.note_path.replace('\\', "/")
     };
@@ -105,11 +95,46 @@ pub fn write_note(
                 "05 Resources/Attachments",
                 &safe_name(&format!("{title}-原始材料"), 32),
                 &suffix,
+                &HashSet::new(),
                 |candidate| Ok(hash_reader(File::open(candidate)?)? == source_hash),
             )?
         }
     };
-    let content = render_note(task, title, summary, points, &attachment, &result)?;
+    let mut siblings = Vec::new();
+    let content = if task.interview_mode && result["status"] == "processed" {
+        let mut reserved = HashSet::from([fold(&note_path)]);
+        let mut related = Vec::new();
+        for question in result["interview_questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .skip(1)
+        {
+            // Same deterministic ID as the integrated client's uuid5(NAMESPACE_URL, ...).
+            let key = format!("{}:{question}", task.id);
+            let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes()).to_string();
+            let name = safe_name(&question.replace('?', "？"), 100);
+            let path = capture_path(&root, INTERVIEW_FOLDER, &name, &id, &reserved)?;
+            reserved.insert(fold(&path));
+            if optional_file(&vault_path(&root, &path)?)?.is_none() {
+                let body =
+                    render_question(task, &result, &id, question, &attachment, [&note_path[..]])?;
+                siblings.push((path.clone(), body));
+            }
+            related.push(path);
+        }
+        let links = related.iter().map(String::as_str).chain(
+            result["related_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["path"].as_str()),
+        );
+        render_question(task, &result, &task.id, title, &attachment, links)?
+    } else {
+        render_note(task, title, summary, points, &attachment, &result)?
+    };
     let checksum = format!("{:x}", Sha256::digest(content.as_bytes()));
     if let Some(existing) = &existing_hash
         && existing != &checksum
@@ -128,6 +153,15 @@ pub fn write_note(
         staged.publish_new(&target)?;
     }
 
+    // Publish the main note last. Retrying a partial write reuses siblings by capture ID.
+    for (relative, body) in siblings {
+        let directory = make_parent(&root, &relative)?;
+        let (staged, mut file) = StagedFile::new(&directory)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        staged.publish_new(&vault_path(&root, &relative)?)?;
+    }
     if existing_hash.as_ref() != Some(&checksum) {
         let directory = make_parent(&root, &note_path)?;
         let (staged, mut file) = StagedFile::new(&directory)?;
@@ -216,11 +250,32 @@ fn optional_file(path: &Path) -> Result<Option<File>, KnowledgeError> {
     }
 }
 
+fn capture_path(
+    root: &Path,
+    folder: &str,
+    name: &str,
+    id: &str,
+    reserved: &HashSet<String>,
+) -> Result<String, KnowledgeError> {
+    let id_line = format!("capture_id: {}", json!(id));
+    choose_path(root, folder, name, ".md", reserved, |path| {
+        let mut bytes = Vec::new();
+        File::open(path)?.take(8192).read_to_end(&mut bytes)?;
+        let prefix = String::from_utf8_lossy(&bytes);
+        let mut lines = prefix.trim_start_matches('\u{feff}').lines();
+        Ok(lines.next() == Some("---")
+            && lines
+                .take_while(|line| *line != "---")
+                .any(|line| line == id_line))
+    })
+}
+
 fn choose_path(
     root: &Path,
     folder: &str,
     base: &str,
     suffix: &str,
+    reserved: &HashSet<String>,
     same: impl Fn(&Path) -> Result<bool, KnowledgeError>,
 ) -> Result<String, KnowledgeError> {
     for number in 1..=10_000 {
@@ -235,6 +290,9 @@ fn choose_path(
         } else {
             format!("{}/{name}", folder.replace('\\', "/"))
         };
+        if reserved.contains(&fold(&relative)) {
+            continue;
+        }
         let path = vault_path(root, &relative)?;
         match fs::symlink_metadata(&path) {
             Ok(info) if info.is_file() && same(&path)? => return Ok(relative),
@@ -250,6 +308,54 @@ fn choose_path(
 
 fn field<'a>(result: &'a Value, key: &str) -> &'a str {
     result[key].as_str().unwrap_or_default()
+}
+
+fn render_question<'a>(
+    task: &KnowledgeTask,
+    result: &Value,
+    id: &str,
+    title: &str,
+    attachment: &str,
+    links: impl IntoIterator<Item = &'a str>,
+) -> Result<String, KnowledgeError> {
+    let mut tags = vec!["面试"];
+    for tag in &task.user_tags {
+        if !tags.contains(&tag.as_str()) {
+            tags.push(tag);
+        }
+    }
+    let mut content = format!(
+        "---\nsource: \"wisland\"\ncapture_id: {}\ntags: {}\n---\n\n# {title}\n\n",
+        json!(id),
+        wire_json::to_string(&tags)?
+    );
+    if id == task.id {
+        for text in [
+            task.instructions.as_str(),
+            task.edited_body.as_deref().unwrap_or_default(),
+        ] {
+            if !text.is_empty() {
+                content.push_str(text);
+                content.push_str("\n\n");
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let related = links
+        .into_iter()
+        .filter_map(wiki_path)
+        .filter(|link| seen.insert(*link))
+        .map(|link| format!("- [[{link}]]"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    section(&mut content, "相关题目与资料", &related);
+    let prefix = if task.kind == "image" { "!" } else { "" };
+    content.push_str(&format!("## 原始材料\n\n{prefix}[[{attachment}]]\n"));
+    let source = field(result, "source_url");
+    if !source.is_empty() {
+        content.push_str(&format!("\n来源：<{source}>\n"));
+    }
+    Ok(content)
 }
 
 fn render_note(
@@ -419,11 +525,12 @@ fn section(content: &mut String, title: &str, text: &str) {
     }
 }
 
+fn wiki_path(path: &str) -> Option<&str> {
+    (!path.is_empty() && !path.contains(['[', ']', '|', '\n', '\r']))
+        .then(|| path.strip_suffix(".md").unwrap_or(path))
+}
+
 fn append_references(content: &mut String, result: &Value) {
-    fn wiki_path(path: &str) -> Option<&str> {
-        (!path.is_empty() && !path.contains(['[', ']', '|', '\n', '\r']))
-            .then(|| path.strip_suffix(".md").unwrap_or(path))
-    }
     let sources = result["source_notes"]
         .as_array()
         .into_iter()

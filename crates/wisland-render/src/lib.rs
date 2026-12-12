@@ -157,6 +157,11 @@ mod tests {
         let settings = zones.settings_btn.expect("settings button");
         assert!(search.x + search.w < settings.x);
         assert_eq!(zones.tabs.len(), 8);
+        let (label, rect) = zones.knowledge_filters.last().unwrap();
+        assert_eq!(*label, "回收站");
+        assert!(rect.x + rect.w <= body.x + body.w);
+        let center = wisland_core::shape::PointF::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        assert_eq!(zones.hit_knowledge_filter(center), Some("回收站"));
     }
 
     #[test]

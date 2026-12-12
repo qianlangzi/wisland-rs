@@ -1,8 +1,50 @@
 use std::{collections::HashSet, sync::LazyLock};
 
 use regex::Regex;
+use serde_json::{Value, json};
 
 use crate::files::fold;
+
+/// Also handles pending results from clients that extracted questions but kept the general title.
+pub(crate) fn finalize_interview(result: &mut Value, name: &str) -> bool {
+    let mut changed = false;
+    if result["read_state"] == "unavailable" && result["interview_questions"] != json!([]) {
+        result["interview_questions"] = json!([]);
+        changed = true;
+    }
+    let question = result["interview_questions"][0]
+        .as_str()
+        .filter(|s| !s.trim().is_empty());
+    let sufficient = question.is_some();
+    let status = if sufficient {
+        "processed"
+    } else {
+        "source_only"
+    };
+    let title = match question {
+        Some(question) => question.to_owned(),
+        None => {
+            let title = collapse_whitespace(result["title"].as_str().unwrap_or_default());
+            if title.is_empty() {
+                std::path::Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(name)
+                    .to_owned()
+            } else {
+                title
+            }
+        }
+    };
+    if result["title"] != title || result["status"] != status || result["sufficient"] != sufficient
+    {
+        result["title"] = json!(title);
+        result["status"] = json!(status);
+        result["sufficient"] = json!(sufficient);
+        changed = true;
+    }
+    changed
+}
 
 pub fn clean_question(value: &str) -> String {
     static PREFIX: LazyLock<Regex> =

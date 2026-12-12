@@ -138,7 +138,7 @@ fn store_searches_edits_and_soft_removes() {
         store
             .list_active(Some("STRASSE 进度 %"), Some("text"))
             .unwrap(),
-        [task.clone()]
+        std::slice::from_ref(&task)
     );
     assert!(
         store
@@ -192,6 +192,148 @@ fn store_searches_edits_and_soft_removes() {
     let removed = store.get(&task.id).unwrap().unwrap();
     assert_eq!(removed.disposition, "removed");
     assert!(removed.removed_at > 0.0 && removed.cancel_pending && removed.path.is_file());
+}
+
+#[test]
+fn conflict_needs_an_explicit_copy_and_keeps_manual_edits() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let vault = temp.0.join("vault");
+    fs::create_dir_all(vault.join(".obsidian")).unwrap();
+    let task = store.enqueue_text("原始材料", None, &[], "").unwrap();
+    let db = Connection::open(temp.0.join("queue.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE tasks SET state='received',sent=1,result=? WHERE id=?",
+        [
+            r#"{"title":"测试","summary":"摘要","status":"processed"}"#,
+            &task.id,
+        ],
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let publish = |store: &mut KnowledgeStore| {
+        assert!(
+            runtime
+                .block_on(store.sync_step(None, Some(&vault)))
+                .unwrap()
+        )
+    };
+    publish(&mut store);
+    let original = store.get(&task.id).unwrap().unwrap();
+    let path = vault.join(&original.note_path);
+    fs::write(&path, "用户改写的内容").unwrap();
+    store
+        .transition_state(&task.id, TaskState::Received, "")
+        .unwrap();
+    publish(&mut store);
+    assert_eq!(
+        store.get(&task.id).unwrap().unwrap().state,
+        TaskState::Conflict
+    );
+    assert!(!store.request_retry(&task.id, false).unwrap());
+    assert!(store.request_save_copy(&task.id).unwrap());
+    assert!(!store.request_save_copy(&task.id).unwrap());
+    // A missing vault during a queued copy must not break the link to the existing note.
+    assert!(
+        runtime
+            .block_on(store.sync_step(None, Some(&temp.0)))
+            .unwrap()
+    );
+    let failed = store.get(&task.id).unwrap().unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.note_path, original.note_path);
+    assert_eq!(failed.note_hash, original.note_hash);
+    assert!(store.request_retry(&task.id, false).unwrap());
+    publish(&mut store);
+    let copy = store.get(&task.id).unwrap().unwrap();
+    assert_eq!(copy.state, TaskState::Done);
+    assert_ne!(copy.note_path, original.note_path);
+    assert!(
+        fs::read_to_string(vault.join(copy.note_path))
+            .unwrap()
+            .contains("摘要")
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "用户改写的内容");
+    assert_eq!(
+        fs::read_dir(vault.join("05 Resources/Attachments"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn trash_restores_locally_and_only_explicit_resubmission_replaces_cancelled_id() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let db = Connection::open(temp.0.join("queue.sqlite3")).unwrap();
+    let old = store
+        .enqueue_text("此前已发送 Rust", None, &[], "")
+        .unwrap();
+    let new = store.enqueue_text("仅本机 Rust", None, &[], "").unwrap();
+    db.execute(
+        "UPDATE tasks SET remote=id,sent=1,ack=1,state='done' WHERE id=?",
+        [&old.id],
+    )
+    .unwrap();
+    store.soft_remove(&old.id).unwrap();
+    db.execute("UPDATE tasks SET disposition='trash' WHERE id=?", [&new.id])
+        .unwrap();
+    assert!(store.list_active(None, None).unwrap().is_empty());
+    assert_eq!(store.list_removed(Some("rust")).unwrap().len(), 2);
+    assert_eq!(store.list_removed(Some("此前 rust")).unwrap()[0].id, old.id);
+    for task in [&old, &new] {
+        assert!(store.restore_local(&task.id).unwrap());
+        assert!(!store.restore_local(&task.id).unwrap());
+        let restored = store.get(&task.id).unwrap().unwrap();
+        assert_eq!(restored.disposition, "local");
+        assert_eq!(restored.removed_at, 0.);
+        assert_eq!(fs::read_to_string(restored.path).unwrap(), task.body);
+    }
+    assert!(store.list_removed(None).unwrap().is_empty());
+    assert!(!store.resubmit_local(&old.id).unwrap());
+    assert!(!store.resubmit_local(&new.id).unwrap());
+    db.execute("UPDATE tasks SET cancel_pending=0 WHERE id=?", [&old.id])
+        .unwrap();
+    let client = crate::client::KnowledgeHttpClient::new("http://127.0.0.1:1", "test").unwrap();
+    assert!(!store.sync_step(Some(&client), None).await.unwrap());
+    assert!(store.resubmit_local(&old.id).unwrap());
+    assert!(store.get(&old.id).unwrap().is_none());
+    let queued = store
+        .list_active(Some("此前"), None)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_ne!(queued.id, old.id);
+    assert_eq!(queued.path, old.path);
+    assert_eq!(queued.state, TaskState::Queued);
+    assert!(!queued.ack && !queued.sent && queued.remote.is_empty());
+}
+
+#[test]
+fn local_submission_never_bypasses_a_saved_draft() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let (task, _) = store
+        .capture_text(
+            "仅本机",
+            None,
+            &[],
+            "",
+            CaptureOptions {
+                local_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    Connection::open(temp.0.join("queue.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET draft='尚未保存的内容' WHERE id=?",
+            [&task.id],
+        )
+        .unwrap();
+    assert!(!store.request_retry(&task.id, false).unwrap());
 }
 
 #[test]

@@ -44,6 +44,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("edited_body", "TEXT DEFAULT NULL"),
     ("edited_path", "TEXT DEFAULT ''"),
     ("manual_note", "INTEGER DEFAULT 0"),
+    ("pending_copy_path", "TEXT NOT NULL DEFAULT ''"),
     ("draft", "TEXT DEFAULT ''"),
     ("processing_mode", "TEXT DEFAULT 'index'"),
     ("search_text", "TEXT DEFAULT NULL"),
@@ -492,15 +493,28 @@ impl KnowledgeStore {
         query: Option<&str>,
         kind_filter: Option<&str>,
     ) -> Result<Vec<KnowledgeTask>, KnowledgeError> {
+        self.list_materials(query, kind_filter, false)
+    }
+
+    pub fn list_removed(&self, query: Option<&str>) -> Result<Vec<KnowledgeTask>, KnowledgeError> {
+        self.list_materials(query, None, true)
+    }
+
+    fn list_materials(
+        &self,
+        query: Option<&str>,
+        kind_filter: Option<&str>,
+        removed: bool,
+    ) -> Result<Vec<KnowledgeTask>, KnowledgeError> {
         let query = fold(query.unwrap_or_default());
         let terms = serde_json::to_string(&query.split_whitespace().collect::<Vec<_>>())?;
-        let mut statement = self.db.prepare("SELECT * FROM tasks WHERE disposition NOT IN ('trash','removed')
+        let mut statement = self.db.prepare("SELECT * FROM tasks WHERE (disposition IN ('trash','removed'))=?3
             AND (?1 IS NULL OR kind=?1)
             AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(coalesce(search_text,''),value)=0)
             ORDER BY created DESC,id DESC")?;
         let tasks = statement
             .query_map(
-                params![kind_filter.filter(|kind| !kind.is_empty()), terms],
+                params![kind_filter.filter(|kind| !kind.is_empty()), terms, removed],
                 KnowledgeTask::from_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -613,17 +627,77 @@ impl KnowledgeStore {
                 disposition='active',
                 reprocess_pending=CASE WHEN remote!='' AND state IN ('failed','quota') AND result='' THEN 1 ELSE reprocess_pending END,
                 state=CASE
-                    WHEN result!='' AND state IN ('failed','conflict','received') THEN 'received'
+                    WHEN result!='' AND state='failed' THEN 'received'
                     WHEN remote!='' AND state IN ('failed','quota') THEN state
                     ELSE 'queued'
                 END,
                 unlimited=CASE WHEN ? THEN 1 ELSE unlimited END,
                 error='',retry_at=0,stage='',progress=-1
-             WHERE id=? AND editing=0 AND cancel_pending=0
-             AND ((disposition='active' AND state IN ('failed','conflict','retry','quota'))
+             WHERE id=? AND editing=0 AND draft='' AND cancel_pending=0
+             AND ((disposition='active' AND state IN ('failed','retry','quota'))
                 OR (disposition='local' AND sent=0 AND remote=''))",
             params![ignore_quota, id],
         )? != 0)
+    }
+
+    /// Schedule a local write to a fresh path. The original remains untouched in the vault.
+    pub fn request_save_copy(&mut self, id: &str) -> Result<bool, KnowledgeError> {
+        let Some(task) = self.get(id)? else {
+            return Ok(false);
+        };
+        let old = Path::new(&task.note_path);
+        let parent = old.parent().unwrap_or_else(|| Path::new(""));
+        let stem = old
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&task.name);
+        let copy = parent.join(format!(
+            "{}-另存-{}.md",
+            safe_name(stem, 80),
+            &Uuid::new_v4().simple().to_string()[..12]
+        ));
+        Ok(self.db.execute(
+            "UPDATE tasks SET state='received',pending_copy_path=?,error='',retry_at=0
+             WHERE id=? AND state='conflict' AND disposition='active' AND note_path=? AND result!=''
+             AND editing=0 AND draft='' AND cancel_pending=0",
+            params![
+                copy.to_string_lossy().replace('\\', "/"),
+                id,
+                task.note_path
+            ],
+        )? != 0)
+    }
+
+    pub fn restore_local(&mut self, id: &str) -> Result<bool, KnowledgeError> {
+        // An outstanding cancellation belongs to the old upload and must still be delivered.
+        Ok(self.db.execute(
+            "UPDATE tasks SET disposition='local', removed_at=0, reprocess_pending=0, retry_at=0
+             WHERE id=? AND disposition IN ('trash','removed')",
+            [id],
+        )? != 0)
+    }
+
+    /// Cancelled server IDs cannot be reused. Only an explicit submission may start another upload.
+    pub fn resubmit_local(&mut self, id: &str) -> Result<bool, KnowledgeError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let new_id = Uuid::new_v4().to_string();
+        if tx.execute(
+            "UPDATE tasks SET id=?, disposition='active', remote='', sent=0, sent_version=-1,
+             state='queued', ack=0, result='', pending_copy_path='', error='', attempts=0, retry_at=?, unlimited=0,
+             stage='', progress=-1, reprocess_pending=0
+             WHERE id=? AND disposition='local' AND sent=1 AND cancel_pending=0 AND editing=0 AND draft=''",
+            params![new_id,now()+10.0,id],
+        )? == 0 {return Ok(false);}
+        let task = tx.query_row(
+            "SELECT * FROM tasks WHERE id=?",
+            [new_id],
+            KnowledgeTask::from_row,
+        )?;
+        index_task(&tx, &task)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn transition_state(

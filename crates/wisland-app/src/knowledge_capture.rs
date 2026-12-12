@@ -65,6 +65,9 @@ pub fn run_capture_worker(
                 }
             };
             match result {
+                Ok((task, true)) if matches!(task.disposition.as_str(), "trash" | "removed") => {
+                    failures.push("材料在回收站中，可右键恢复到本机".into());
+                }
                 Ok((_, true)) => duplicates += 1,
                 Ok((_, false)) => saved += 1,
                 Err(error) => failures.push(error.to_string()),
@@ -161,6 +164,16 @@ pub fn card_menu(
         label: label.into(),
     };
     let mut menu = Vec::new();
+    if matches!(task.disposition.as_str(), "trash" | "removed") {
+        if window.choose_menu(&[item(7, "恢复到本机（不自动上传）")]) == Some(7)
+            && !store
+                .restore_local(&task.id)
+                .map_err(|error| error.to_string())?
+        {
+            return Err("材料已不在回收站".into());
+        }
+        return Ok(());
+    }
     if !task.note_path.is_empty() {
         menu.push(item(1, "在 Obsidian 打开笔记"));
     }
@@ -175,21 +188,24 @@ pub fn card_menu(
             },
         ));
     }
-    if task.disposition == "local" && !task.sent {
-        menu.push(item(4, "提交整理"));
+    if task.disposition == "local" && !task.cancel_pending {
+        menu.push(if task.sent {
+            item(9, "重新上传整理")
+        } else {
+            item(4, "提交整理")
+        });
     }
-    if task.disposition == "active"
-        && matches!(
-            task.state,
-            TaskState::Retry | TaskState::Failed | TaskState::Conflict
-        )
+    if task.disposition == "active" && task.state == TaskState::Conflict && !task.result.is_empty()
     {
+        menu.push(item(8, "将整理结果另存为新笔记"));
+    }
+    if task.disposition == "active" && matches!(task.state, TaskState::Retry | TaskState::Failed) {
         menu.push(item(4, "重试"));
     }
     if task.disposition == "active" && task.state == TaskState::Quota {
         menu.push(item(5, "使用不限额模式继续"));
     }
-    menu.push(item(6, "移除材料"));
+    menu.push(item(6, "移入回收站"));
     match window.choose_menu(&menu) {
         Some(1) => {
             let vault = PathBuf::from(expand_env_vars(
@@ -218,12 +234,15 @@ pub fn card_menu(
                 .map_err(|error| error.to_string())?;
             result?;
         }
-        Some(action @ (4 | 5)) => {
-            if !store
-                .request_retry(&task.id, action == 5)
-                .map_err(|error| error.to_string())?
-            {
-                return Err("条目状态已更新，请刷新后重试".into());
+        Some(action @ (4 | 5 | 8 | 9)) => {
+            let changed = match action {
+                8 => store.request_save_copy(&task.id),
+                9 => store.resubmit_local(&task.id),
+                _ => store.request_retry(&task.id, action == 5),
+            }
+            .map_err(|error| error.to_string())?;
+            if !changed {
+                return Err("请检查材料状态，确认没有待保存的草稿后重试".into());
             }
         }
         Some(6) => store

@@ -584,7 +584,9 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             }
         }
         PageKey::Knowledge => {
-            let filters = ["全部", "图片", "文档", "文字", "音频", "视频"];
+            let filters = ["全部", "图片", "文档", "文字", "音频", "视频", "回收站"];
+            let width = ((content.w - 6.0 * (filters.len() - 1) as f32) / filters.len() as f32)
+                .clamp(1.0, 54.0);
             let mut fx = content.x;
             for f in filters {
                 zones.knowledge_filters.push((
@@ -592,11 +594,11 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
                     RectF {
                         x: fx,
                         y: content.y,
-                        w: 50.0,
+                        w: width,
                         h: 26.0,
                     },
                 ));
-                fx += 56.0;
+                fx += width + 6.0;
             }
             let filter_h = 30.0;
             let col_gap = 10.0;
@@ -897,16 +899,8 @@ fn paint_knowledge_page(
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
     // Filter chips strip
-    let filters = ["全部", "图片", "文档", "文字", "音频", "视频"];
-    let mut fx = content.x;
-    for f in filters {
+    for &(f, r) in &zones.knowledge_filters {
         let active = state.knowledge_filter == f;
-        let r = RectF {
-            x: fx,
-            y: content.y,
-            w: 50.0,
-            h: 26.0,
-        };
         let bg = if active {
             d2d_color(palette.pill, alpha)
         } else {
@@ -926,7 +920,6 @@ fn paint_knowledge_page(
             fg,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
-        fx += 56.0;
     }
 
     if state.knowledge_cards.is_empty() {
@@ -940,7 +933,13 @@ fn paint_knowledge_page(
         draw_text_aligned(
             ctx,
             &formats.body_medium,
-            "将文字、截图或文件拖入灵动岛即可收集到知识库",
+            if !state.knowledge_query.is_empty() {
+                "没有匹配的材料"
+            } else if state.knowledge_filter == "回收站" {
+                "回收站为空"
+            } else {
+                "将文字、截图或文件拖入灵动岛即可收集到知识库"
+            },
             empty,
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,

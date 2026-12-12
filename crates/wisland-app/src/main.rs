@@ -3397,7 +3397,14 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
         "视频" => Some("video"),
         _ => None,
     };
-    let tasks = match store.list_active(Some(&expanded.knowledge_query), kind_filter) {
+    let removed = expanded.knowledge_filter == "回收站";
+    let query = Some(expanded.knowledge_query.as_str());
+    let rows = if removed {
+        store.list_removed(query)
+    } else {
+        store.list_active(query, kind_filter)
+    };
+    let tasks = match rows {
         Ok(tasks) => tasks,
         Err(error) => {
             warn!(%error, "could not query knowledge cards");
@@ -3431,7 +3438,11 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
                 },
                 preview: preview_src.chars().take(44).collect(),
                 kind_label: t.kind,
-                state_label: if t.disposition == "local" {
+                state_label: if removed {
+                    "右键恢复"
+                } else if t.disposition == "local" && t.cancel_pending {
+                    "待云端取消"
+                } else if t.disposition == "local" {
                     "已保存在本机"
                 } else {
                     state.label()
