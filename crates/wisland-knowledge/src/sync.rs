@@ -8,7 +8,7 @@ use crate::{
     INTERVIEW_FOLDER, KnowledgeError,
     client::{KnowledgeHttpClient, TaskResponse},
     interview::{extract_interview_questions, finalize_interview},
-    obsidian::{NoteWriteResult, write_note},
+    obsidian::{NoteWriteResult, navigation, write_note},
 };
 
 impl KnowledgeStore {
@@ -132,7 +132,7 @@ impl KnowledgeStore {
         match outcome {
             Ok(()) if acknowledge => {
                 self.db.execute(
-                    "UPDATE tasks SET ack=1,error='',attempts=0 WHERE id=? AND remote=?",
+                    "UPDATE tasks SET ack=1,error=CASE WHEN error LIKE '笔记已保存%' THEN error ELSE '' END,attempts=0 WHERE id=? AND remote=?",
                     params![task.id, task.remote],
                 )?;
             }
@@ -339,7 +339,12 @@ impl KnowledgeStore {
             )?;
             index_task(&transaction, &task)?;
         }
+        let organize = self.organize && result["status"] == "processed";
         let written = validate_result(&result).and_then(|()| {
+            if organize {
+                navigation::link(&transaction, vault, &task, &mut result)?;
+                task.result = serde_json::to_string(&result)?;
+            }
             write_note(
                 vault,
                 &task,
@@ -349,7 +354,7 @@ impl KnowledgeStore {
                 &note_folder(&task, &result),
             )
         });
-        let (state, error, path, hash) = match written {
+        let (state, mut error, path, hash) = match written {
             Ok(NoteWriteResult::Written {
                 note_path,
                 note_hash,
@@ -376,6 +381,13 @@ impl KnowledgeStore {
                 current.note_hash,
             ),
         };
+        if organize
+            && state == "done"
+            && let Err(reason) = navigation::record(&transaction, vault, &task, &path, &result)
+        {
+            tracing::warn!(%reason, "could not update Obsidian navigation");
+            error = "笔记已保存，索引有手动修改或无法写入".into();
+        }
         transaction.execute(
             "UPDATE tasks SET state=?1,error=?2,note_path=?3,note_hash=?4,stage='',progress=-1,retry_at=0,
              manual_note=CASE WHEN pending_copy_path!='' AND ?1 IN ('done','source_only') THEN 0 ELSE manual_note END,

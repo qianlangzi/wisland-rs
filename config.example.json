@@ -322,11 +322,12 @@
     "interview_mode": false,
     "upload_delay_s": 10,
     "ssh_enabled": false,
-    "organizer_enabled": false,
+    "organizer_enabled": true,
     "ssh_host": "",
     "ssh_user": "",
     "ssh_port": 22,
     "ssh_local_port": 18767,
+    "ssh_remote_port": 8766,
     "ssh_key": ""
   }
 }

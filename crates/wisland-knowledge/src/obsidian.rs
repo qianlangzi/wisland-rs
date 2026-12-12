@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[path = "navigation.rs"]
+pub(crate) mod navigation;
+
 use crate::{
     INTERVIEW_FOLDER, KnowledgeError, KnowledgeTask,
     files::{StagedFile, fold, hash_reader, safe_name},
@@ -349,6 +352,9 @@ fn render_question<'a>(
         .collect::<Vec<_>>()
         .join("\n");
     section(&mut content, "相关题目与资料", &related);
+    if result["wisland_index"] == true {
+        navigation::append_link(&mut content);
+    }
     let prefix = if task.kind == "image" { "!" } else { "" };
     content.push_str(&format!("## 原始材料\n\n{prefix}[[{attachment}]]\n"));
     let source = field(result, "source_url");
@@ -445,6 +451,9 @@ fn render_note(
         );
     }
     append_references(&mut content, result);
+    if result["wisland_index"] == true {
+        navigation::append_link(&mut content);
+    }
     section(
         &mut content,
         "摘要",

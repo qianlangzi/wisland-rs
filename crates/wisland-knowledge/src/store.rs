@@ -162,9 +162,14 @@ impl Default for CaptureOptions {
 pub struct KnowledgeStore {
     db: Connection,
     root: PathBuf,
+    organize: bool,
 }
 
 impl KnowledgeStore {
+    pub fn set_organizer_enabled(&mut self, enabled: bool) {
+        self.organize = enabled;
+    }
+
     pub fn hold_pending_while(
         &self,
         save_config: impl FnOnce() -> Result<(), String>,
@@ -207,6 +212,11 @@ impl KnowledgeStore {
         db.pragma_update(None, "journal_mode", "WAL")?;
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(BASE_SCHEMA)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS vault_entries(
+            vault TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, topic TEXT NOT NULL,
+            keywords TEXT NOT NULL, PRIMARY KEY(vault,id));",
+        )?;
         let columns = transaction
             .prepare("PRAGMA table_info(tasks)")?
             .query_map([], |row| row.get::<_, String>(1))?
@@ -236,6 +246,7 @@ impl KnowledgeStore {
         transaction.commit()?;
         Ok(Self {
             db,
+            organize: false,
             root: fs::canonicalize(parent)?,
         })
     }
@@ -790,9 +801,18 @@ fn index_task(db: &Connection, task: &KnowledgeTask) -> Result<(), KnowledgeErro
         &task.instructions,
     ];
     terms.extend(
-        ["title", "summary", "original", "purpose", "content_text"]
-            .iter()
-            .filter_map(|field| result[*field].as_str()),
+        [
+            "title",
+            "summary",
+            "original",
+            "purpose",
+            "content_text",
+            "topic",
+            "category",
+            "source_url",
+        ]
+        .iter()
+        .filter_map(|field| result[*field].as_str()),
     );
     for field in ["interview_questions", "points", "tags"] {
         terms.extend(

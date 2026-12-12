@@ -14,6 +14,7 @@ pub struct SshTunnelConfig {
     pub user: String,
     pub port: u16,
     pub local_port: u16,
+    pub remote_port: u16,
     pub key_path: PathBuf,
 }
 
@@ -24,6 +25,7 @@ impl Default for SshTunnelConfig {
             user: String::new(),
             port: 22,
             local_port: 18767,
+            remote_port: 8766,
             key_path: PathBuf::new(),
         }
     }
@@ -57,7 +59,10 @@ pub fn build_ssh_args(config: &SshTunnelConfig) -> Vec<String> {
         "-p".to_owned(),
         config.port.to_string(),
         "-L".to_owned(),
-        format!("127.0.0.1:{}:127.0.0.1:8766", config.local_port),
+        format!(
+            "127.0.0.1:{}:127.0.0.1:{}",
+            config.local_port, config.remote_port
+        ),
         format!("{}@{}", config.user.trim(), config.host.trim()),
     ])
     .collect()
@@ -81,7 +86,7 @@ impl SshTunnel {
         if !HOST.is_match(config.host.trim()) || !USER.is_match(config.user.trim()) {
             return Err(KnowledgeError::InvalidInput("invalid SSH host or user"));
         }
-        if config.port == 0 || config.local_port == 0 {
+        if config.port == 0 || config.local_port == 0 || config.remote_port == 0 {
             return Err(KnowledgeError::InvalidInput("invalid SSH port"));
         }
         let mut config = config.clone();

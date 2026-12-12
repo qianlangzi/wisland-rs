@@ -10,7 +10,7 @@
 - `crates/wisland-knowledge`：读取整合版 `data/knowledge/queue.sqlite3`，支持早期 Rust 队列、附件去重、SSH 环回隧道、云端状态轮询和 Obsidian 写入冲突检测。
 - `crates/wisland-render`：Direct3D 11 + Direct2D 1.3 + DirectWrite 液态玻璃管线、收起态视图、8 板块展开页、桌面消息弹窗与设置视图。
 - `crates/wisland-app`：主程序入口、事件循环与 `--benchmark` 基准模式。
-- `server/`：从 `D:\wisland整合版\server` 原样迁入的云端知识整理服务。
+- `crates/wisland-knowledge-server` 提供 Rust 知识 API，可在本机或服务器独立运行。原 Python 后台保留在 `server/`，两个服务可并行验证。
 - `assets/`：从原仓库迁入的图标与品牌素材。
 
 ## 构建、测试与运行
@@ -37,6 +37,10 @@ cargo build --release -p wisland-app
 Rust 优先读取 `data/knowledge/queue.sqlite3`。只有目录里不存在该文件时，才会继续使用早期 Rust 版的 `knowledge.db`。两个数据库各自保留，启动时不会合并任务。已配置知识服务器和仓库时，应用会继续同步活动队列。
 
 ## 知识页的恢复与写入
+
+复制文字、链接、截图或文件后按 `Ctrl+Alt+K`，也可以把文件、浏览器链接和选中文字直接拖到岛上。录屏请先保存为视频文件。新资料先进入本机 SQLite 队列，默认延迟 10 秒提交。打开面试模式后所有新资料都按题目处理，普通资料请关闭面试模式。
+
+开启「自动关联与索引」后，成功处理的新材料按专题汇入 `10 Knowledge Hub/Wisland 索引.md`。新笔记链接到索引和具有共同主题的已入库资料。Obsidian 的反向链接自动显示引用关系。索引若被手改会停止覆盖，卡片显示提示。不会上传整个 Vault 或批量整理旧笔记。详见[本机与服务器部署](deploy/knowledge/README.md)。
 
 - 在「回收站」搜索已移除材料，右键选择「恢复到本机」。恢复不会自动上传。已发送过的材料要等旧任务取消完成后，才能手动选择「重新上传整理」。
 - 遇到「写入冲突」时，右键选择「将整理结果另存为新笔记」。原笔记保留在原处，另存成功后卡片才会指向新笔记。

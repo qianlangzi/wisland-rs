@@ -1266,6 +1266,9 @@ fn main() {
                     let materials = paths.into_iter().map(Material::File).collect();
                     let _ = capture_tx.send(CaptureRequest::new(materials, &config));
                 }
+                WinEvent::TextDropped(text) => {
+                    let _ = capture_tx.send(CaptureRequest::new(vec![Material::Text(text)], &config));
+                }
                 WinEvent::MouseWheel { delta, .. } if !geom.expanded && delta != 0.0 => {
                     let previous = compact.mode;
                     let selected = if matches!(
@@ -4201,14 +4204,26 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
                 TaskState::Failed | TaskState::Conflict => CardTone::Danger,
                 _ => CardTone::Neutral,
             };
+            let result: serde_json::Value = serde_json::from_str(&t.result).unwrap_or_default();
             let preview_src = t
                 .edited_body
                 .as_deref()
                 .filter(|s| !s.is_empty())
+                .or_else(|| result["summary"].as_str())
+                .or_else(|| result["warning"].as_str())
                 .unwrap_or(&t.body);
+            let preview_src = if !t.error.is_empty() { &t.error } else { preview_src };
+            let mut tags = t.user_tags;
+            for tag in result["tags"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).take(5) {
+                if !tags.iter().any(|t| t == tag) {
+                    tags.push(tag.to_owned());
+                }
+            }
             KnowledgeCardView {
                 id: t.id,
-                title: if t.name.is_empty() {
+                title: if let Some(title) = result["title"].as_str().filter(|s| !s.trim().is_empty()) {
+                    title.to_owned()
+                } else if t.name.is_empty() {
                     "未命名材料".into()
                 } else {
                     t.name
@@ -4226,24 +4241,15 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
                 }
                 .into(),
                 state_tone: tone,
-                tags: t.user_tags,
+                tags,
             }
         })
         .collect();
 }
 
 async fn check_knowledge_health(config: &Config) -> String {
-    let configured = config.get_str("knowledge.server_url").unwrap_or_default();
-    let address =
-        if configured.trim().is_empty() && config.get_bool("knowledge.ssh_enabled") == Some(true) {
-            format!(
-                "http://127.0.0.1:{}",
-                config.get_u64("knowledge.ssh_local_port").unwrap_or(18767)
-            )
-        } else {
-            configured.to_owned()
-        };
-    let token = config.get_str("knowledge.token").unwrap_or_default();
+    let address = knowledge_capture::endpoint(config);
+    let token = config.get_str("knowledge.token").unwrap_or_default().trim();
     if address.is_empty() || token.is_empty() {
         return "请填写服务器地址和访问令牌".into();
     }
@@ -4252,7 +4258,10 @@ async fn check_knowledge_health(config: &Config) -> String {
     };
     match tokio::time::timeout(Duration::from_secs(10), client.health()).await {
         Ok(Ok(health)) if matches!(health.api_version, 3 | 4) => {
-            format!("连接正常 · API v{}", health.api_version)
+            let mode = if config.get_bool("knowledge.ssh_enabled") == Some(true) { "SSH" } else { "直连" };
+            let vault = PathBuf::from(expand_env_vars(config.get_str("knowledge.vault").unwrap_or_default()));
+            let status = if vault.join(".obsidian").is_dir() { "已找到仓库" } else { "请选择 Obsidian 仓库" };
+            format!("{mode} · API v{} · {status}", health.api_version)
         }
         Ok(Ok(_)) => "服务版本不匹配".into(),
         _ => "连接失败，请检查地址、令牌和 SSH 隧道".into(),

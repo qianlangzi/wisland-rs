@@ -111,6 +111,7 @@ pub enum WinEvent {
         id: u16,
     },
     FilesDropped(Vec<PathBuf>),
+    TextDropped(String),
     ShellFlash {
         hwnd: isize,
     },
@@ -140,7 +141,11 @@ struct WindowState {
 
 pub struct IslandWindow {
     state: Rc<WindowState>,
+    ole_drop: bool,
 }
+
+#[path = "knowledge_drop.rs"]
+mod knowledge_drop;
 
 pub struct IslandInstance(HANDLE);
 
@@ -215,14 +220,20 @@ impl IslandWindow {
                 None,
             )?
         };
-        let window = Self {
+        let mut window = Self {
+            ole_drop: false,
             state: Rc::new(WindowState {
                 panel,
                 ..Default::default()
             }),
         };
         window.state.hwnd.set(hwnd);
-        unsafe { DragAcceptFiles(hwnd, !panel) };
+        if !panel {
+            window.ole_drop = knowledge_drop::register(&window.state);
+            if !window.ole_drop {
+                unsafe { DragAcceptFiles(hwnd, true) };
+            }
+        }
         let scale = dpi_scale(unsafe { GetDpiForWindow(hwnd) });
         window.state.scale.set(scale);
         let width = physical_extent(logical_w, scale)?;
@@ -612,6 +623,9 @@ fn logical_monitor_rect(rect: RECT, dpi: f32) -> RectF {
 impl Drop for IslandWindow {
     fn drop(&mut self) {
         let hwnd = self.state.hwnd.get();
+        if self.ole_drop {
+            knowledge_drop::unregister(hwnd);
+        }
         if !hwnd.is_invalid() {
             let _ = unsafe { DestroyWindow(hwnd) };
         }

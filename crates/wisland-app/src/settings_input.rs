@@ -292,13 +292,14 @@ const KNOWLEDGE: &[Field] = &[
         "采集上限（MiB）",
         Integer(1, 2048),
     ),
-    ("knowledge.server_url", "服务器地址", Text),
+    ("knowledge.server_url", "知识 API 地址", Text),
     ("knowledge.token", "访问令牌", Secret),
     ("!knowledge_health", "检查服务器连接", Action),
-    ("knowledge.ssh_enabled", "SSH 隧道", Bool),
+    ("knowledge.ssh_enabled", "沿用 SSH 隧道", Bool),
     ("knowledge.ssh_host", "SSH 主机", Text),
     ("knowledge.ssh_user", "SSH 用户", Text),
     ("knowledge.ssh_port", "SSH 端口", Integer(1, 65535)),
+    ("knowledge.ssh_remote_port", "远端 API 端口", Integer(1, 65535)),
     (
         "knowledge.ssh_local_port",
         "本地转发端口",
@@ -312,7 +313,7 @@ const KNOWLEDGE: &[Field] = &[
         Integer(0, 600),
     ),
     ("knowledge.interview_mode", "面试模式", Bool),
-    ("knowledge.organizer_enabled", "自动整理（兼容配置）", Bool),
+    ("knowledge.organizer_enabled", "自动关联与索引", Bool),
 ];
 const SYSTEM: &[Field] = &[
     ("clash.config_dir", "Clash Verge 配置目录", Text),
@@ -586,7 +587,11 @@ fn description(key: &str) -> &'static str {
         "clipboard.max" => "置顶记录不计入保留条数。",
         "launcher" => "添加应用、快捷方式或文件到主页启动器。",
         "knowledge.vault" => "选择包含 .obsidian 的仓库根目录。",
-        "knowledge.server_url" => "与访问令牌配合使用，可接 SSH 环回地址。",
+        "knowledge.server_url" => "本机可填 http://127.0.0.1:18768，云端请用 HTTPS。直连时关闭 SSH。",
+        "knowledge.ssh_enabled" => "没有域名时可开启，使用 SSH 转发 API，忽略直连地址。",
+        "knowledge.ssh_remote_port" => "远端回环地址的端口。原服务 8766，Rust 并行部署 8767。",
+        "knowledge.interview_mode" => "打开后新材料按面试题拆分。日常资料收集请关闭。",
+        "knowledge.organizer_enabled" => "新笔记按共同主题关联，导航写入 10 Knowledge Hub/Wisland 索引.md。",
         "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
         "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
         "!import" => "导入的内容先进入草稿，点保存后生效。",
@@ -1105,7 +1110,12 @@ pub fn apply(
                         .is_some_and(|value| !value.trim().is_empty()))
         };
         if connects(&next)
-            && !connects(config)
+            && (!connects(config)
+                || crate::knowledge_capture::endpoint(config) != crate::knowledge_capture::endpoint(&next)
+                || config.get("knowledge.ssh_enabled") != next.get("knowledge.ssh_enabled")
+                || (next.get_bool("knowledge.ssh_enabled") == Some(true)
+                    && ["knowledge.ssh_remote_port", "knowledge.ssh_host", "knowledge.ssh_port"]
+                        .iter().any(|key| config.get(key) != next.get(key))))
             && let Some(store) = knowledge
         {
             let mut written = false;

@@ -38,6 +38,8 @@ fn builds_ssh_args_without_connecting() {
     assert_eq!(args.last().unwrap(), "deploy@example.org");
     assert_eq!(args[21], "-L");
     assert_eq!(args[22], "127.0.0.1:18767:127.0.0.1:8766");
+    let parallel = SshTunnelConfig {remote_port: 8767, ..config};
+    assert_eq!(build_ssh_args(&parallel)[22], "127.0.0.1:18767:127.0.0.1:8767");
     let mut tunnel = SshTunnel::new();
     assert!(!tunnel.is_running().unwrap());
     tunnel.stop().unwrap();

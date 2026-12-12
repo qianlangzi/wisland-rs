@@ -73,7 +73,12 @@ pub fn run_capture_worker(
                 Err(error) => failures.push(error.to_string()),
             }
         }
-        let mut summary = format!("已保存 {saved} 项 · 重复 {duplicates} 项");
+        let mode = if request.options.interview_mode {
+            "面试"
+        } else {
+            "资料"
+        };
+        let mut summary = format!("{mode} · 已保存 {saved} 项 · 重复 {duplicates} 项");
         if let Some(error) = failures.first() {
             summary.push_str(&format!(" · 失败 {} 项：{error}", failures.len()));
         }
@@ -89,8 +94,13 @@ pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
     else {
         return;
     };
+    store.set_organizer_enabled(
+        config
+            .get_bool("knowledge.organizer_enabled")
+            .unwrap_or(true),
+    );
     let get = |key| config.get_str(key).unwrap_or_default().trim();
-    let url = get("knowledge.server_url");
+    let url = endpoint(&config);
     let token = get("knowledge.token");
     let ssh = config
         .get_bool("knowledge.ssh_enabled")
@@ -109,12 +119,12 @@ pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
                 .unwrap_or(18767)
                 .try_into()
                 .unwrap_or(0),
+            remote_port: config
+                .get_u64("knowledge.ssh_remote_port")
+                .unwrap_or(8766)
+                .try_into()
+                .unwrap_or(0),
         });
-    let url = if let Some(ssh) = &ssh {
-        format!("http://127.0.0.1:{}", ssh.local_port)
-    } else {
-        url.to_owned()
-    };
     let client = if url.is_empty() || token.is_empty() {
         None
     } else {
@@ -151,6 +161,39 @@ pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
             Err(error) => tracing::warn!(%error, "knowledge sync step failed"),
         }
     }
+}
+
+pub fn endpoint(config: &Config) -> String {
+    if config.get_bool("knowledge.ssh_enabled") == Some(true) {
+        format!(
+            "http://127.0.0.1:{}",
+            config.get_u64("knowledge.ssh_local_port").unwrap_or(18767)
+        )
+    } else {
+        config
+            .get_str("knowledge.server_url")
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/')
+            .to_owned()
+    }
+}
+
+#[test]
+fn local_cloud_and_ssh_choose_the_same_endpoint_as_the_health_check() {
+    let mut config = Config::default();
+    config.set(
+        "knowledge.server_url",
+        serde_json::json!("http://127.0.0.1:18768/"),
+    );
+    assert_eq!(endpoint(&config), "http://127.0.0.1:18768");
+    config.set(
+        "knowledge.server_url",
+        serde_json::json!("https://example.org/knowledge/"),
+    );
+    assert_eq!(endpoint(&config), "https://example.org/knowledge");
+    config.set("knowledge.ssh_enabled", serde_json::json!(true));
+    assert_eq!(endpoint(&config), "http://127.0.0.1:18767");
 }
 
 pub fn card_menu(

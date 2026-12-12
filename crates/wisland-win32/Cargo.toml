@@ -12,6 +12,8 @@ sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 windows = { workspace = true, features = [
+    "implement",
+    "Win32_System_SystemServices",
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
@@ -35,6 +37,7 @@ windows = { workspace = true, features = [
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_System_WinRT",
@@ -44,3 +47,4 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.58"

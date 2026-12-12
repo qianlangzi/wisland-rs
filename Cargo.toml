@@ -5,6 +5,7 @@ members = [
     "crates/wisland-win32",
     "crates/wisland-services",
     "crates/wisland-knowledge",
+    "crates/wisland-knowledge-server",
     "crates/wisland-render",
     "crates/wisland-app",
 ]

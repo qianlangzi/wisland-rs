@@ -3,5 +3,6 @@ config.json
 data/
 models/
 server/.env
+deploy/knowledge/service.env
 *.log
 *.pdb
