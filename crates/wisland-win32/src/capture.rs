@@ -1,6 +1,10 @@
 use std::{mem::size_of, ptr, slice};
 
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::*,
+    UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+};
 
 use crate::window::PhysicalDpiContext;
 
@@ -13,7 +17,46 @@ pub struct CapturedBackdrop {
     pub signature: u64,
 }
 
+struct TemporaryExcludeGuard {
+    hwnd: HWND,
+    active: bool,
+}
+
+impl TemporaryExcludeGuard {
+    fn enter(hwnd: isize, toggle_exclude: bool) -> Self {
+        let hwnd = HWND(hwnd as *mut _);
+        let active = toggle_exclude
+            && !hwnd.is_invalid()
+            && unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+        Self { hwnd, active }
+    }
+}
+
+impl Drop for TemporaryExcludeGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
+        }
+    }
+}
+
 pub fn capture_screen_region(
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    downscale: u32,
+) -> Option<CapturedBackdrop> {
+    capture_screen_region_for_window(0, false, phys_x, phys_y, phys_w, phys_h, downscale)
+}
+
+/// Captures a downscaled screen region. When `toggle_exclude` is true (i.e. the
+/// window is normally visible in screenshots), temporarily sets
+/// `WDA_EXCLUDEFROMCAPTURE` for the duration of `StretchBlt` and restores
+/// `WDA_NONE` immediately afterward (matching `wisland/ui/glass.py:190-195`).
+pub fn capture_screen_region_for_window(
+    hwnd: isize,
+    toggle_exclude: bool,
     phys_x: i32,
     phys_y: i32,
     phys_w: i32,
@@ -33,6 +76,7 @@ pub fn capture_screen_region(
     }
 
     let _dpi = PhysicalDpiContext::enter();
+    let _exclude = TemporaryExcludeGuard::enter(hwnd, toggle_exclude);
     let mut resources = CaptureResources::default();
     let mut bits = ptr::null_mut();
     unsafe {

@@ -332,10 +332,7 @@ impl IslandGeometry {
                 if self.neck_edge.is_none() && self.gap(self.edge, self.rect()) < JOIN {
                     self.join_neck(self.edge);
                 }
-                if [self.cx, self.cy, self.w, self.h]
-                    .iter()
-                    .all(Spring::is_at_rest)
-                {
+                if self.cx.is_at_rest() && self.cy.is_at_rest() {
                     self.mode = IslandMode::Anchored;
                     self.align_anchored();
                 }
@@ -415,7 +412,14 @@ impl IslandGeometry {
                 );
                 neck = (!path.is_empty()).then_some(path);
             }
-            if self.motion_mode != MotionMode::Quiet && self.cx.v.hypot(self.cy.v) > 30.0 {
+            // Avoid squeezing an edge-attached body away from its neck fillet.
+            let separated = self
+                .neck_edge
+                .is_none_or(|edge| self.gap(edge, body) > 4.0);
+            if separated
+                && self.motion_mode != MotionMode::Quiet
+                && self.cx.v.hypot(self.cy.v) > 30.0
+            {
                 let center = body.center();
                 let points = body_points(body, radii, 4.0);
                 let half_extent = body.w.min(body.h) / 2.0 + 12.0;

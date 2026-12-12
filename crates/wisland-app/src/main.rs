@@ -258,6 +258,7 @@ fn main() {
     geom.set_layout_scale(scale);
     if !benchmark_mode {
         let initial = backdrop::Viewport {
+            hwnd: 0,
             origin: window.screen_origin(),
             size: (phys_w, phys_h),
             excluded: true,
@@ -560,7 +561,6 @@ fn main() {
                         && view.size == window.physical_size()
                         && view.excluded == excluded
                         && view.edge == geom.edge
-                        && geom.mode == IslandMode::Anchored
                     {
                         // Hysteresis needs repeated samples even when no pixels have changed.
                         dirty |=
@@ -1156,9 +1156,7 @@ fn main() {
                             }
                         }
                     }
-                    if logical.y < body.y + PAD - 2.0 + NAV_H + 8.0
-                        || !matches!(expanded.active_tab, PageKey::Clipboard | PageKey::Knowledge)
-                    {
+                    if logical.y >= body.y && logical.y <= body.y + PAD - 2.0 + NAV_H + 8.0 {
                         if wheel_remainder.signum() != delta.signum() {
                             wheel_remainder = 0.0;
                         }
@@ -1173,6 +1171,8 @@ fn main() {
                                 && let Some(store) = &knowledge_store
                             {
                                 sync_knowledge_views(store, &mut expanded);
+                            } else if next == PageKey::Controls {
+                                let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
                             }
                             dirty = true;
                         }
@@ -1353,8 +1353,14 @@ fn main() {
                 } => {
                     let local = placement.to_client(&geom);
                     if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
+                        let nav_hit = geom.expanded && {
+                            let zones = layout_expanded_hit_zones(body_bounds(&local), &expanded);
+                            zones.hit_tab(logical).is_some()
+                                || zones.hit_settings(logical)
+                                || zones.hit_search(logical)
+                        };
                         pointer_press = Some(PointerPress {
-                            at:now,
+                            at: now,
                             screen,
                             offset: PointF::new(
                                 geom.cx.x - screen.x / placement.dpi,
@@ -1365,6 +1371,7 @@ fn main() {
                             play: play_target(&local, &expanded, &compact, logical).map(|target| {
                                 (target, media_app_id.clone(), compact.media_title.clone())
                             }),
+                            no_drag: nav_hit,
                         });
                         if pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
                             window.set_mouse_capture();
@@ -1459,8 +1466,8 @@ fn main() {
                         continue;
                     }
                     let local = placement.to_client(&geom);
-                    let foreground=IslandWindow::foreground_window();
-                    if (!press.compact_play() && !press.is_click(screen, foreground))
+                    let foreground = IslandWindow::foreground_window();
+                    if (!press.compact_play() && !press.no_drag && !press.is_click(screen, foreground))
                         || press.foreground != foreground
                         || !local.hit_test(logical)
                     {
@@ -2506,14 +2513,17 @@ fn main() {
         }
 
         // A non-activating island can miss button-up after the pointer leaves its window.
+        // Wait 1.5s before polling GetAsyncKeyState so fast normal clicks are never wiped
+        // before WM_LBUTTONUP is dequeued (matching island.py:1695).
         if let Some(press) = &pointer_press {
-            if (!press.compact_play() || now.duration_since(press.at)>Duration::from_millis(120)) && !press.is_held(
-                IslandWindow::left_button_down(),
-                IslandWindow::foreground_window(),
-            ) {
-                if std::mem::take(&mut compact.play_pressed){
+            let fg = IslandWindow::foreground_window();
+            let fg_changed = fg != press.foreground;
+            let stale_release = now.duration_since(press.at) > Duration::from_millis(1500)
+                && !press.is_held(IslandWindow::left_button_down(), fg);
+            if fg_changed || stale_release {
+                if std::mem::take(&mut compact.play_pressed) {
                     window.release_mouse_capture();
-                    dirty=true;
+                    dirty = true;
                 }
                 if geom.mode == IslandMode::Dragging {
                     placement.finish_drag(&mut geom, &mut config, &config_path);
@@ -2522,7 +2532,11 @@ fn main() {
                 pointer_press = None;
                 hover_enter_at = None;
             } else if let Some(screen) = IslandWindow::cursor_position() {
-                if !press.compact_play() && geom.mode != IslandMode::Dragging && press.moved(screen) {
+                if !press.compact_play()
+                    && !press.no_drag
+                    && geom.mode != IslandMode::Dragging
+                    && press.moved(screen)
+                {
                     geom.begin_drag();
                     hover_enter_at = None;
                     hover_leave_at = None;
@@ -2870,14 +2884,19 @@ fn main() {
         }
         let previous_mode = geom.mode;
         let animating = geom.step(dt);
+        let capture_interval = if geom.mode != IslandMode::Anchored || animating {
+            Duration::from_millis(33).min(blur_interval)
+        } else {
+            blur_interval
+        };
         if !capturing
-            && geom.mode == IslandMode::Anchored
-            && (backdrop_needs_refresh || now.duration_since(last_capture) >= blur_interval)
+            && (backdrop_needs_refresh || now.duration_since(last_capture) >= capture_interval)
         {
             backdrop_needs_refresh = false;
             last_capture = now;
             capturing = true;
             let view = backdrop::Viewport {
+                hwnd: window.hwnd(),
                 origin: window.screen_origin(),
                 size: window.physical_size(),
                 excluded,
@@ -2895,7 +2914,6 @@ fn main() {
                 placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
             if moved {
                 backdrop_needs_refresh = true;
-                has_initial_backdrop = false;
                 last_sig = 0;
                 let (pw, ph) = window.physical_size();
                 renderer.resize(pw, ph, window.dpi_scale());
@@ -3082,12 +3100,13 @@ enum PlayTarget {
 }
 
 struct PointerPress {
-    at:Instant,
+    at: Instant,
     screen: PointF,
     offset: PointF,
     dpi: f32,
     foreground: isize,
     play: Option<(PlayTarget, String, String)>,
+    no_drag: bool,
 }
 
 impl PointerPress {
@@ -3130,12 +3149,13 @@ mod pointer_tests {
 
     fn press(play: Option<PlayTarget>) -> PointerPress {
         PointerPress {
-            at:Instant::now(),
+            at: Instant::now(),
             screen: PointF::new(100.0, 200.0),
             offset: PointF::default(),
             dpi: 2.0,
             foreground: 1,
             play: play.map(|target| (target, "app".into(), "song".into())),
+            no_drag: false,
         }
     }
 

@@ -14,7 +14,10 @@ pub mod tray;
 pub mod window;
 
 pub use audio::{AudioEndpoint, AudioStatus};
-pub use capture::{CapturedBackdrop, capture_screen_region, compute_luminance_and_sig};
+pub use capture::{
+    CapturedBackdrop, capture_screen_region, capture_screen_region_for_window,
+    compute_luminance_and_sig,
+};
 pub use clash_client::{
     ClashClient, ClashSnapshot, read_clash_subscription, read_sysproxy, write_sysproxy,
 };
