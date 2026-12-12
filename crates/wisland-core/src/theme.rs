@@ -154,22 +154,28 @@ impl ThemeState {
     }
 
     pub fn feed_luminance(&mut self, lum: f32, now_s: f64) -> bool {
-        self.luminance = self.luminance * 0.8 + lum * 0.2;
+        let lum = lum.clamp(0.0, 1.0);
+        let alpha = if (lum - self.luminance).abs() >= 0.28 {
+            0.75
+        } else {
+            0.45
+        };
+        self.luminance = self.luminance * (1.0 - alpha) + lum * alpha;
         if self.mode != ThemeMode::Auto {
             return false;
         }
         let dark = self.palette().dark;
         let want = if dark {
-            self.luminance <= 0.64
+            self.luminance <= 0.58
         } else {
-            self.luminance < 0.42
+            self.luminance < 0.44
         };
         if want == dark {
             self.flip_since = None;
             return false;
         }
         let since = *self.flip_since.get_or_insert(now_s);
-        if now_s - since < 3.0 {
+        if now_s - since < 0.45 {
             return false;
         }
         self.flip_since = None;

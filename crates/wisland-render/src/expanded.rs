@@ -1,3 +1,4 @@
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
@@ -156,6 +157,8 @@ pub struct ExpandedRenderState {
     pub drag_tab_lift: f32,
     pub visible_tabs: Vec<PageKey>,
     pub hover_tab: Option<PageKey>,
+    pub hover_pos: Option<PointF>,
+    pub pointer_down: bool,
     pub msg_badge_count: usize,
     pub knowledge_filter: String,
     pub knowledge_query: String,
@@ -183,6 +186,8 @@ impl Default for ExpandedRenderState {
             drag_tab_lift: 0.0,
             visible_tabs: PageKey::ALL.to_vec(),
             hover_tab: None,
+            hover_pos: None,
+            pointer_down: false,
             msg_badge_count: 0,
             knowledge_filter: "全部".into(),
             knowledge_query: String::new(),
@@ -408,12 +413,13 @@ fn contains(r: RectF, pt: PointF) -> bool {
 }
 
 fn lerp_rect(start: RectF, end: RectF, amount: f32) -> RectF {
-    let mix = |a: f32, b: f32| a + (b - a) * amount.clamp(0.0, 1.0);
+    let t_pos = amount.clamp(-0.12, 1.12);
+    let t_size = amount.clamp(-0.04, 1.06);
     RectF {
-        x: mix(start.x, end.x),
-        y: mix(start.y, end.y),
-        w: mix(start.w, end.w),
-        h: mix(start.h, end.h),
+        x: start.x + (end.x - start.x) * t_pos,
+        y: start.y + (end.y - start.y) * t_pos,
+        w: (start.w + (end.w - start.w) * t_size).max(4.0),
+        h: (start.h + (end.h - start.h) * t_size).max(4.0),
     }
 }
 
@@ -507,7 +513,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         .iter()
         .find(|(page, _)| *page == state.active_tab)
         .map(|(_, rect)| *rect);
-    if state.nav_progress < 1.0 {
+    if (state.nav_progress - 1.0).abs() > 0.001 {
         let previous = tab_rects(body, &state.visible_tabs, state.nav_from);
         if let Some(start) = previous
             .iter()
@@ -518,7 +524,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             zones.nav_pill = Some(lerp_rect(start, end, state.nav_progress));
         }
         for ((_, current), (_, start)) in zones.tabs.iter_mut().zip(previous) {
-            *current = lerp_rect(start, *current, state.nav_progress);
+            *current = lerp_rect(start, *current, state.nav_progress.clamp(0.0, 1.0));
         }
     }
 
@@ -838,28 +844,59 @@ pub(crate) fn paint_expanded(
 
     // Search button (left of Settings on Knowledge page) + Settings gear
     if let Some(sr) = zones.search_btn {
-        fill_rounded(ctx, sr, 14.0, d2d_color(palette.card, 0.7 * alpha));
+        let hovered = state.hover_pos.is_some_and(|p| contains(sr, p));
+        let bg_a = if hovered {
+            if state.pointer_down { 1.0 } else { 0.92 }
+        } else {
+            0.70
+        };
+        fill_rounded(
+            ctx,
+            sr,
+            14.0,
+            d2d_color(if hovered { palette.hover } else { palette.card }, bg_a * alpha),
+        );
         draw_text_aligned(
             ctx,
             &formats.icon_sm,
             &Glyphs::SEARCH.to_string(),
             sr,
-            text2,
+            if hovered {
+                d2d_color(palette.text, alpha)
+            } else {
+                text2
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
     }
     if let Some(gr) = zones.settings_btn {
+        let hovered = state.hover_pos.is_some_and(|p| contains(gr, p));
+        if hovered {
+            fill_rounded(
+                ctx,
+                gr,
+                14.0,
+                d2d_color(
+                    palette.hover,
+                    if state.pointer_down { 1.0 } else { 0.85 } * alpha,
+                ),
+            );
+        }
         draw_text_aligned(
             ctx,
             &formats.icon_sm,
             &Glyphs::GEAR.to_string(),
             gr,
-            text2,
+            if hovered {
+                d2d_color(palette.text, alpha)
+            } else {
+                text2
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
     }
 
-    // 2. Active page content
+    // 2. Active page content (horizontal slide + fade driven by nav_spring)
     let content = RectF {
         x: body.x + PAD,
         y: body.y + PAD - 2.0 + NAV_H + 8.0,
@@ -868,18 +905,41 @@ pub(crate) fn paint_expanded(
     };
 
     let progress = state.nav_progress.clamp(0.0, 1.0);
+    let dir = {
+        let from_i = state
+            .visible_tabs
+            .iter()
+            .position(|&k| k == state.nav_from)
+            .unwrap_or(0);
+        let to_i = state
+            .visible_tabs
+            .iter()
+            .position(|&k| k == state.active_tab)
+            .unwrap_or(0);
+        if to_i > from_i {
+            1.0_f32
+        } else if to_i < from_i {
+            -1.0_f32
+        } else {
+            0.0_f32
+        }
+    };
+    let slide_dx = dir * (1.0 - state.nav_progress).clamp(-0.12, 1.0) * 26.0;
     let clip = D2D_RECT_F {
         left: content.x,
         top: content.y,
         right: content.x + content.w,
         bottom: content.y + content.h,
     };
-    let alpha = alpha * (0.48 + 0.52 * progress);
+    let alpha = alpha * (0.35 + 0.65 * progress);
     unsafe {
         ctx.PushAxisAlignedClip(
             &clip,
             windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         );
+        if slide_dx.abs() > 0.05 {
+            ctx.SetTransform(&Matrix3x2::translation(slide_dx, 0.0));
+        }
     }
     match state.active_tab {
         PageKey::Knowledge => {
@@ -902,6 +962,9 @@ pub(crate) fn paint_expanded(
         PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
     }
     unsafe {
+        if slide_dx.abs() > 0.05 {
+            ctx.SetTransform(&Matrix3x2::identity());
+        }
         ctx.PopAxisAlignedClip();
     }
 }
@@ -922,20 +985,25 @@ fn paint_knowledge_page(
     // Filter chips strip
     for &(f, r) in &zones.knowledge_filters {
         let active = state.knowledge_filter == f;
+        let hov = !active && state.hover_pos.is_some_and(|p| contains(r, p));
         let bg = if active {
             d2d_color(palette.pill, alpha)
+        } else if hov {
+            d2d_color(palette.hover, 0.9 * alpha)
         } else {
             d2d_color(palette.card, 0.75 * alpha)
         };
         let fg = if active {
             d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha)
+        } else if hov {
+            text1
         } else {
             text2
         };
         fill_rounded(ctx, r, 13.0, bg);
         draw_text_aligned(
             ctx,
-            &formats.body_sub,
+            if active { &formats.nav_bold } else { &formats.body_sub },
             f,
             r,
             fg,
@@ -1391,10 +1459,16 @@ fn paint_translate_page(
     );
 
     if let Some(btn) = zones.translate_clip_btn {
-        fill_rounded(ctx, btn, 14.0, d2d_color(palette.on, alpha));
+        let hov = state.hover_pos.is_some_and(|p| contains(btn, p));
+        let btn_a = if hov {
+            if state.pointer_down { 0.82 } else { 1.0 }
+        } else {
+            0.90
+        };
+        fill_rounded(ctx, btn, 14.0, d2d_color(palette.on, btn_a * alpha));
         draw_text_aligned(
             ctx,
-            &formats.body_sub,
+            &formats.nav_bold,
             if state.translate.busy {
                 "翻译中…"
             } else {
@@ -1407,7 +1481,13 @@ fn paint_translate_page(
     }
 
     let (src_r, dst_r) = translate_cards(content);
-    fill_rounded(ctx, src_r, 12.0, d2d_color(palette.card, 0.85 * alpha));
+    let src_hov = state.hover_pos.is_some_and(|p| contains(src_r, p));
+    fill_rounded(
+        ctx,
+        src_r,
+        12.0,
+        d2d_color(if src_hov { palette.hover } else { palette.card }, 0.88 * alpha),
+    );
     fill_rounded(ctx, dst_r, 12.0, d2d_color(palette.card, alpha));
 
     let src_display = if state.translate.source_text.is_empty() {

@@ -50,6 +50,17 @@ pub use window::{
     enable_per_monitor_dpi, process_working_set_mb,
 };
 
+static POPUP_THEME_DARK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_popup_theme_dark(dark: bool) {
+    POPUP_THEME_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn popup_theme_dark() -> bool {
+    POPUP_THEME_DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn ensure_winrt_mta() {
     use std::sync::{OnceLock, mpsc};
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};

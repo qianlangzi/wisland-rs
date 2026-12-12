@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_ENUM,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1CreateFactory,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
     ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
     ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
 };
@@ -186,14 +186,19 @@ impl LiquidGlassRenderer {
         let device: IDXGIDevice = self._d3d_device.cast()?;
         let factory: IDXGIFactory6 = unsafe { device.GetAdapter()?.GetParent()? };
         let swap_chain = composition_swapchain(&factory, &self._d3d_device, visual, width, height)?;
+        let popup_ctx = unsafe {
+            let ctx = self
+                ._d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            ctx
+        };
         let mut surface = Self {
             _d3d_device: self._d3d_device.clone(),
             d2d_factory: self.d2d_factory.clone(),
             _d2d_device: self._d2d_device.clone(),
-            d2d_ctx: unsafe {
-                self._d2d_device
-                    .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
-            },
+            d2d_ctx: popup_ctx,
             _dwrite: self._dwrite.clone(),
             formats: self.formats.clone(),
             brands: self.brands.clone(),
@@ -279,6 +284,7 @@ impl LiquidGlassRenderer {
         let d2d_ctx = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
         unsafe {
             d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
 
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };

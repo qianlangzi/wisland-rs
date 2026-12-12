@@ -1,3 +1,4 @@
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
 };
@@ -317,7 +318,12 @@ pub struct M4PagesData {
     pub msg_counts: Vec<(String, String, usize)>,
     pub msg_history: Vec<MessageHistoryRow>,
     pub stock_subtab: usize,
+    pub stock_subtab_anim: f32,
+    pub stock_subtab_slide: f32,
     pub stock_market: usize,
+    pub stock_market_anim: f32,
+    pub research_sec_anim: f32,
+    pub clash_mode_anim: f32,
     pub stock_market_status: [String; 3],
     pub stock_selected: Option<String>,
     pub stock_minute_points: Vec<f32>,
@@ -575,7 +581,17 @@ pub fn paint_messages_page(
             w: slot,
             h: 84.0,
         };
+        let hov = is_hovered(state, r);
         fill_rr(ctx, r, 18.0, d2d_color(palette.card, alpha));
+        if hov {
+            fill_rr(
+                ctx,
+                r,
+                18.0,
+                d2d_color(palette.hover, if state.pointer_down { 1.0 } else { 0.8 } * alpha),
+            );
+            stroke_rr(ctx, r, 18.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+        }
         let icon_r = RectF {
             x: r.x + 8.0,
             y: r.y + 12.0,
@@ -745,11 +761,10 @@ pub fn paint_stocks_page(
 ) {
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
-    let text3 = d2d_color(palette.text, palette.t3 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
     let layout = StocksLayout::new(content, &state.m4);
 
-    // Row 1: Top mode tabs strip + right primary action button
+    // Row 1: Top mode tabs strip + smooth spring-sliding pill + right primary action button
     let tabs = ["自选股", "基金盯盘", "持仓账本", "模拟交易", "个股研究"];
     let first = layout.subtabs[0];
     let last = layout.subtabs[4];
@@ -760,28 +775,47 @@ pub fn paint_stocks_page(
         h: 28.0,
     };
     fill_rr(ctx, track_r, 14.0, d2d_color(palette.track, alpha));
+    let active_pill = sliding_rect(&layout.subtabs, state.m4.stock_subtab_anim);
+    fill_rr(ctx, active_pill, 14.0, d2d_color(palette.pill, alpha));
+    stroke_rr(ctx, active_pill, 14.0, d2d_color(palette.rim1, 0.42 * alpha), 1.0);
     for (i, (lbl, r)) in tabs.iter().zip(layout.subtabs.iter()).enumerate() {
         let active = state.m4.stock_subtab == i;
-        if active {
-            fill_rr(ctx, *r, 14.0, d2d_color(palette.pill, alpha));
+        let hov = !active && is_hovered(state, *r);
+        if hov {
+            fill_rr(ctx, *r, 14.0, d2d_color(palette.hover, 0.75 * alpha));
         }
         draw_txt(
             ctx,
-            &formats.body_sub,
+            if active { &formats.nav_bold } else { &formats.body_sub },
             lbl,
             *r,
-            if active { pill_fg } else { text2 },
+            if active {
+                pill_fg
+            } else if hov {
+                text1
+            } else {
+                text2
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
     }
 
     if let Some((action_r, label)) = layout.action_btn {
-        fill_rr(ctx, action_r, 14.0, d2d_color(palette.card, 0.95 * alpha));
+        let hov = is_hovered(state, action_r);
+        fill_rr(
+            ctx,
+            action_r,
+            14.0,
+            d2d_color(
+                if hov { palette.hover } else { palette.card },
+                if hov && state.pointer_down { 1.0 } else { 0.95 } * alpha,
+            ),
+        );
         stroke_rr(
             ctx,
             action_r,
             14.0,
-            d2d_color(palette.text, 0.12 * alpha),
+            d2d_color(palette.text, if hov { 0.24 } else { 0.12 } * alpha),
             1.0,
         );
         draw_txt(
@@ -794,13 +828,55 @@ pub fn paint_stocks_page(
         );
     }
 
+    let slide = state.m4.stock_subtab_slide.clamp(-1.0, 1.0);
+    let body_dx = slide * 22.0;
+    let body_alpha = alpha * (1.0 - 0.55 * slide.abs());
+    let body_clip = D2D_RECT_F {
+        left: content.x,
+        top: content.y + 32.0,
+        right: content.x + content.w,
+        bottom: content.y + content.h,
+    };
+    unsafe {
+        ctx.PushAxisAlignedClip(
+            &body_clip,
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+        if body_dx.abs() > 0.05 {
+            ctx.SetTransform(&Matrix3x2::translation(body_dx, 0.0));
+        }
+    }
+    paint_stocks_body(ctx, formats, content, palette, state, &layout, body_alpha);
+    unsafe {
+        if body_dx.abs() > 0.05 {
+            ctx.SetTransform(&Matrix3x2::identity());
+        }
+        ctx.PopAxisAlignedClip();
+    }
+}
+
+fn paint_stocks_body(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    content: RectF,
+    palette: &Palette,
+    state: &ExpandedRenderState,
+    layout: &StocksLayout,
+    alpha: f32,
+) {
+    let text1 = d2d_color(palette.text, alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * alpha);
+    let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
+    let _ = pill_fg;
+
     if state.m4.stock_subtab == 1 {
         paint_fund_watch_tab(ctx, formats, content, palette, state, alpha);
         return;
     }
 
     if state.m4.stock_subtab == 4 {
-        paint_research_tab(ctx, formats, content, palette, state, &layout, alpha);
+        paint_research_tab(ctx, formats, content, palette, state, layout, alpha);
         return;
     }
 
@@ -888,14 +964,17 @@ pub fn paint_stocks_page(
         return;
     }
 
-    // Row 2: Compact A股 / 港股 / 美股 filter chips + live status dot (no stacked heavy track!)
+    // Row 2: Compact A股 / 港股 / 美股 filter chips with sliding spring pill + live status dot
     if let Some(mtabs) = layout.market_tabs {
         let mlabels = ["A股", "港股", "美股"];
+        let active_m = sliding_rect(&mtabs, state.m4.stock_market_anim);
+        fill_rr(ctx, active_m, 12.0, d2d_color(palette.card, 0.94 * alpha));
+        stroke_rr(ctx, active_m, 12.0, d2d_color(palette.text, 0.16 * alpha), 1.0);
         for (i, (lbl, r)) in mlabels.iter().zip(mtabs.iter()).enumerate() {
             let active = state.m4.stock_market == i;
-            if active {
-                fill_rr(ctx, *r, 12.0, d2d_color(palette.card, 0.92 * alpha));
-                stroke_rr(ctx, *r, 12.0, d2d_color(palette.text, 0.14 * alpha), 1.0);
+            let hov = !active && is_hovered(state, *r);
+            if hov {
+                fill_rr(ctx, *r, 12.0, d2d_color(palette.hover, 0.72 * alpha));
             }
             draw_txt(
                 ctx,
@@ -906,7 +985,7 @@ pub fn paint_stocks_page(
                 },
                 lbl,
                 *r,
-                if active { text1 } else { text3 },
+                if active || hov { text1 } else { text3 },
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
         }
@@ -1124,6 +1203,7 @@ pub fn paint_stocks_page(
             .detail_code
             .as_deref()
             .is_some_and(|sel| sel.eq_ignore_ascii_case(&row.code));
+        let row_hov = !is_selected && is_hovered(state, *row_r);
         if is_selected {
             fill_rr(
                 ctx,
@@ -1135,6 +1215,18 @@ pub fn paint_stocks_page(
                 },
                 10.0,
                 d2d_color(palette.pill, 0.55 * alpha),
+            );
+        } else if row_hov {
+            fill_rr(
+                ctx,
+                RectF {
+                    x: row_r.x + 4.0,
+                    y: row_r.y + 2.0,
+                    w: row_r.w - 8.0,
+                    h: row_r.h - 4.0,
+                },
+                10.0,
+                d2d_color(palette.hover, if state.pointer_down { 1.0 } else { 0.8 } * alpha),
             );
         }
         // Name (w=184) + Code (x+202, w=88) -> zero overlap even for long ETF names
@@ -1484,7 +1576,16 @@ fn paint_research_tab(
     );
 
     if let Some(full_btn) = layout.research_full_btn {
-        fill_rr(ctx, full_btn, 11.0, d2d_color(palette.track, alpha));
+        let hov = is_hovered(state, full_btn);
+        fill_rr(
+            ctx,
+            full_btn,
+            11.0,
+            d2d_color(if hov { palette.hover } else { palette.track }, alpha),
+        );
+        if hov {
+            stroke_rr(ctx, full_btn, 11.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+        }
         draw_txt(
             ctx,
             &formats.label_sm,
@@ -1545,18 +1646,25 @@ fn paint_research_tab(
     let active_idx = m4
         .research_active_section
         .min(m4.research_sections.len().saturating_sub(1));
+    let sec_rects: Vec<RectF> = layout.research_section_tabs.iter().map(|(_, r)| *r).collect();
+    if !sec_rects.is_empty() {
+        let sp = sliding_rect(&sec_rects, m4.research_sec_anim);
+        fill_rr(ctx, sp, 11.0, d2d_color(palette.pill, alpha));
+        stroke_rr(ctx, sp, 11.0, d2d_color(palette.rim1, 0.35 * alpha), 1.0);
+    }
     for (i, r) in &layout.research_section_tabs {
         if let Some((title, _)) = m4.research_sections.get(*i) {
             let active = *i == active_idx;
-            if active {
-                fill_rr(ctx, *r, 11.0, d2d_color(palette.pill, alpha));
+            let hov = !active && is_hovered(state, *r);
+            if hov {
+                fill_rr(ctx, *r, 11.0, d2d_color(palette.hover, 0.72 * alpha));
             }
             draw_txt(
                 ctx,
                 &formats.label_sm,
                 title,
                 *r,
-                if active { text1 } else { text3 },
+                if active || hov { text1 } else { text3 },
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
         }
@@ -2052,29 +2160,55 @@ pub fn paint_controls_page(
         DWRITE_TEXT_ALIGNMENT_CENTER,
     );
 
-    // Segmented mode selector (frameless track, active pill only — matches Image 1)
+    // Segmented mode selector with smooth spring-sliding active pill
+    if d.clash_ok {
+        let mode_rects = [
+            layout.clash_modes[0].1,
+            layout.clash_modes[1].1,
+            layout.clash_modes[2].1,
+        ];
+        let mp = sliding_rect(&mode_rects, d.clash_mode_anim);
+        fill_rr(ctx, mp, 14.0, d2d_color(palette.pill, alpha));
+        stroke_rr(ctx, mp, 14.0, d2d_color(palette.rim1, 0.35 * alpha), 1.0);
+    }
     for ((key, item_r), label) in layout
         .clash_modes
         .into_iter()
         .zip(["规则", "全局", "直连"])
     {
         let active = d.clash_ok && d.clash_mode.eq_ignore_ascii_case(key);
-        if active {
-            fill_rr(ctx, item_r, 14.0, d2d_color(palette.pill, alpha));
+        let hov = !active && is_hovered(state, item_r);
+        if hov {
+            fill_rr(ctx, item_r, 14.0, d2d_color(palette.hover, 0.7 * alpha));
         }
         draw_txt(
             ctx,
-            &formats.body_sub,
+            if active { &formats.nav_bold } else { &formats.body_sub },
             label,
             item_r,
-            if active { pill_fg } else { text2 },
+            if active {
+                pill_fg
+            } else if hov {
+                text1
+            } else {
+                text2
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
     }
 
     // Current node pill button on the right of the Clash card
     let node_r = layout.clash_node;
-    fill_rr(ctx, node_r, 14.0, d2d_color(palette.hover, alpha));
+    let node_hov = is_hovered(state, node_r);
+    fill_rr(
+        ctx,
+        node_r,
+        14.0,
+        d2d_color(palette.hover, if node_hov { 1.0 } else { 0.82 } * alpha),
+    );
+    if node_hov {
+        stroke_rr(ctx, node_r, 14.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+    }
     draw_txt(
         ctx,
         &formats.icon_sm,
@@ -2206,7 +2340,17 @@ pub fn paint_controls_page(
         ),
     ];
     for ((glyph, title, sub, on), r) in tiles.into_iter().zip(layout.tiles) {
+        let hov = is_hovered(state, r);
         fill_rr(ctx, r, 18.0, d2d_color(palette.card, alpha));
+        if hov {
+            fill_rr(
+                ctx,
+                r,
+                18.0,
+                d2d_color(palette.hover, if state.pointer_down { 1.0 } else { 0.8 } * alpha),
+            );
+            stroke_rr(ctx, r, 18.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+        }
         let cx = r.x + 26.0;
         let cy = r.y + r.h * 0.5;
         let circle_bg = if on {
@@ -2483,5 +2627,36 @@ pub(crate) fn draw_txt(
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+    }
+}
+
+fn is_hovered(state: &ExpandedRenderState, r: RectF) -> bool {
+    state.hover_pos.is_some_and(|pt| {
+        pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h
+    })
+}
+
+fn sliding_rect(rects: &[RectF], anim: f32) -> RectF {
+    let max_idx = rects.len().saturating_sub(1);
+    if max_idx == 0 {
+        return rects[0];
+    }
+    let clamped = anim.clamp(0.0, max_idx as f32);
+    let i0 = (clamped.floor() as usize).min(max_idx);
+    let i1 = (i0 + 1).min(max_idx);
+    let frac = clamped - i0 as f32;
+    let a = rects[i0];
+    let b = rects[i1];
+    let overshoot = anim - clamped;
+    let step_x = if max_idx > 0 {
+        (rects[max_idx].x - rects[0].x) / max_idx as f32
+    } else {
+        0.0
+    };
+    RectF {
+        x: a.x + (b.x - a.x) * frac + overshoot * step_x * 0.45,
+        y: a.y + (b.y - a.y) * frac,
+        w: a.w + (b.w - a.w) * frac,
+        h: a.h + (b.h - a.h) * frac,
     }
 }

@@ -2,7 +2,7 @@ use std::{mem::size_of, ptr, slice};
 
 use windows::Win32::{
     Foundation::HWND,
-    Graphics::Gdi::*,
+    Graphics::{Dwm::DwmFlush, Gdi::*},
     UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
 };
 
@@ -28,6 +28,11 @@ impl TemporaryExcludeGuard {
         let active = toggle_exclude
             && !hwnd.is_invalid()
             && unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+        if active {
+            // Wait one DWM composition frame so GetDC/StretchBlt captures the real
+            // desktop behind the island instead of the island's own light/dark surface.
+            let _ = unsafe { DwmFlush() };
+        }
         Self { hwnd, active }
     }
 }

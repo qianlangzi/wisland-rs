@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_DEMI_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
@@ -283,16 +283,51 @@ pub struct TextFormats {
 }
 
 impl TextFormats {
+    fn resolve_family<'a>(dwrite: &IDWriteFactory, candidates: &[&'a str], fallback: &'a str) -> &'a str {
+        let mut coll = None;
+        if unsafe { dwrite.GetSystemFontCollection(&mut coll, false) }.is_ok()
+            && let Some(coll) = coll
+        {
+            for &name in candidates {
+                let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                let mut idx = 0u32;
+                let mut exists = windows::Win32::Foundation::BOOL(0);
+                if unsafe { coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists) }
+                    .is_ok()
+                    && exists.as_bool()
+                {
+                    return name;
+                }
+            }
+        }
+        fallback
+    }
+
     pub fn new(dwrite: &IDWriteFactory, custom_family: &str) -> windows::core::Result<Self> {
-        let ui_family = if !custom_family.trim().is_empty() {
-            custom_family.trim()
+        let custom = custom_family.trim();
+        let ui_family = if !custom.is_empty() {
+            custom
         } else {
-            "Microsoft YaHei UI"
+            Self::resolve_family(
+                dwrite,
+                &[
+                    "HarmonyOS Sans",
+                    "MiSans",
+                    "Segoe UI Variable Text",
+                    "Microsoft YaHei UI",
+                    "Segoe UI",
+                ],
+                "Microsoft YaHei UI",
+            )
         };
-        let num_family = if !custom_family.trim().is_empty() {
-            custom_family.trim()
+        let num_family = if !custom.is_empty() {
+            custom
         } else {
-            "Segoe UI Variable Display"
+            Self::resolve_family(
+                dwrite,
+                &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
+                "Segoe UI Variable Display",
+            )
         };
         let make = |family: &str, size: f32, weight| -> windows::core::Result<IDWriteTextFormat> {
             let fam_w: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
@@ -340,14 +375,14 @@ impl TextFormats {
             home_track,
             clip_body,
             home_number: make(num_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
-            nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
-            title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_DEMI_BOLD)?,
+            time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_BOLD)?,
+            nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_BOLD)?,
+            title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_BOLD)?,
             body_medium: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
             media_line: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
             media_control: make("Segoe Fluent Icons", 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            body_sub: make(ui_family, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
-            label_sm: make(ui_family, 10.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            body_sub: make(ui_family, 11.8, DWRITE_FONT_WEIGHT_NORMAL)?,
+            label_sm: make(ui_family, 10.8, DWRITE_FONT_WEIGHT_NORMAL)?,
             num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
             temp_hero: make(num_family, 44.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             weather_sm: make("Segoe UI Symbol", 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,

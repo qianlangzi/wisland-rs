@@ -576,12 +576,14 @@ fn main() {
     let mut show_normal_compact = false;
     let mut fs_hidden = false;
     let mut backdrop_needs_refresh = false;
+    let mut last_foreground_hwnd = IslandWindow::foreground_window();
     let mut capturing = false;
     let mut media_app_id = String::new();
     let mut settings_panel: Option<SettingsPanel> = None;
     let mut settings_request: Option<&'static str> = None;
     let mut last_settings_category = 0;
     let mut settings_dark = theme.palette().dark;
+    wisland_win32::set_popup_theme_dark(settings_dark);
     let mut health_generation = 0;
     let mut apply_previous = None;
     let mut weather_refresh = false;
@@ -589,7 +591,16 @@ fn main() {
     let mut weather_add_busy = false;
     let mut weather_status_until = None;
     let mut previous_tab = expanded.active_tab;
-    let mut nav_spring = wisland_core::spring::Spring::new(1.0, 320.0, 0.74, 0.004);
+    let mut nav_spring = wisland_core::spring::Spring::new(1.0, 380.0, 0.72, 0.003);
+    let mut prev_stock_subtab = expanded.m4.stock_subtab;
+    let mut stock_subtab_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
+    let mut stock_subtab_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
+    let mut prev_stock_market = expanded.m4.stock_market;
+    let mut stock_market_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
+    let mut prev_research_sec = expanded.m4.research_active_section;
+    let mut research_sec_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
+    let mut prev_clash_mode_idx = 0usize;
+    let mut clash_mode_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
     let mut wheel_remainder = 0.0_f32;
     let mut compact_switch_at = None;
     let mut suppress_media_auto_show = false;
@@ -1518,6 +1529,11 @@ fn main() {
                     screen,
                     logical,
                 } => {
+                    if geom.expanded && !expanded.pointer_down {
+                        expanded.pointer_down = true;
+                        expanded.hover_pos = Some(logical);
+                        dirty = true;
+                    }
                     let local = placement.to_client(&geom);
                     if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
                         let mut nav_hit = false;
@@ -1678,6 +1694,12 @@ fn main() {
                             expanded.hover_tab = hover;
                             dirty = true;
                         }
+                        if expanded.hover_pos != Some(logical) || expanded.pointer_down != left_down
+                        {
+                            expanded.hover_pos = Some(logical);
+                            expanded.pointer_down = left_down;
+                            dirty = true;
+                        }
                     } else if pointer_press.is_none()
                         && hover_expand
                         && !minimized_for_maximize
@@ -1694,6 +1716,9 @@ fn main() {
                     logical,
                     screen,
                 } => {
+                    if std::mem::take(&mut expanded.pointer_down) {
+                        dirty = true;
+                    }
                     if let Some(drag) = tab_drag.take() {
                         if drag.active {
                             pointer_press = None;
@@ -2578,6 +2603,9 @@ fn main() {
                 }
                 WinEvent::MouseLeave => {
                     dirty|=std::mem::take(&mut compact.play_hover);
+                    dirty |= expanded.hover_tab.take().is_some();
+                    dirty |= expanded.hover_pos.take().is_some();
+                    dirty |= std::mem::take(&mut expanded.pointer_down);
                     dirty |= expanded.m4.weather_hover.take().is_some();
                     dirty |= expanded.clipboard_hover.take().is_some();
                     dirty |= expanded.home.hover.take().is_some();
@@ -2986,9 +3014,84 @@ fn main() {
         } else {
             nav_spring.step(dt);
         }
-        if expanded.nav_progress != nav_spring.x && nav_spring.x.is_finite() {
-            expanded.nav_progress = nav_spring.x.clamp(0.0, 1.0);
+        let nav_val = nav_spring.x.clamp(-0.12, 1.12);
+        if expanded.nav_progress != nav_val && nav_val.is_finite() {
+            expanded.nav_progress = nav_val;
             dirty = true;
+        }
+
+        // Secondary tab & pill springs (Stocks subtabs, A/HK/US market chips, Research sections, Clash modes)
+        let quiet_motion = geom.motion_mode == MotionMode::Quiet;
+        if expanded.m4.stock_subtab != prev_stock_subtab {
+            let dir = if expanded.m4.stock_subtab > prev_stock_subtab {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
+            prev_stock_subtab = expanded.m4.stock_subtab;
+            if quiet_motion {
+                stock_subtab_spring.snap(prev_stock_subtab as f32);
+                stock_subtab_slide_spring.snap(0.0);
+            } else {
+                stock_subtab_spring.to(prev_stock_subtab as f32, None, None);
+                stock_subtab_slide_spring.snap(dir);
+                stock_subtab_slide_spring.to(0.0, None, None);
+            }
+            dirty = true;
+        }
+        if expanded.m4.stock_market != prev_stock_market {
+            prev_stock_market = expanded.m4.stock_market;
+            if quiet_motion {
+                stock_market_spring.snap(prev_stock_market as f32);
+            } else {
+                stock_market_spring.to(prev_stock_market as f32, None, None);
+            }
+            dirty = true;
+        }
+        if expanded.m4.research_active_section != prev_research_sec {
+            prev_research_sec = expanded.m4.research_active_section;
+            if quiet_motion {
+                research_sec_spring.snap(prev_research_sec as f32);
+            } else {
+                research_sec_spring.to(prev_research_sec as f32, None, None);
+            }
+            dirty = true;
+        }
+        let clash_idx = if expanded.m4.clash_mode.eq_ignore_ascii_case("global") {
+            1
+        } else if expanded.m4.clash_mode.eq_ignore_ascii_case("direct") {
+            2
+        } else {
+            0
+        };
+        if clash_idx != prev_clash_mode_idx {
+            prev_clash_mode_idx = clash_idx;
+            if quiet_motion {
+                clash_mode_spring.snap(clash_idx as f32);
+            } else {
+                clash_mode_spring.to(clash_idx as f32, None, None);
+            }
+            dirty = true;
+        }
+        for (spring, field) in [
+            (&mut stock_subtab_spring, &mut expanded.m4.stock_subtab_anim),
+            (
+                &mut stock_subtab_slide_spring,
+                &mut expanded.m4.stock_subtab_slide,
+            ),
+            (&mut stock_market_spring, &mut expanded.m4.stock_market_anim),
+            (&mut research_sec_spring, &mut expanded.m4.research_sec_anim),
+            (&mut clash_mode_spring, &mut expanded.m4.clash_mode_anim),
+        ] {
+            if spring.is_at_rest() {
+                spring.snap(spring.target);
+            } else {
+                spring.step(dt);
+            }
+            if *field != spring.x && spring.x.is_finite() {
+                *field = spring.x;
+                dirty = true;
+            }
         }
 
         // A non-activating island can miss button-up after the pointer leaves its window.
@@ -3419,12 +3522,20 @@ fn main() {
                 }
             })
         });
-        if let Some(panel) = settings_panel.as_mut() {
-            if settings_dark != theme.palette().dark {
-                settings_dark = theme.palette().dark;
+        if settings_dark != theme.palette().dark {
+            settings_dark = theme.palette().dark;
+            wisland_win32::set_popup_theme_dark(settings_dark);
+            if let Some(panel) = settings_panel.as_mut() {
                 panel.invalidate();
             }
+        }
+        if let Some(panel) = settings_panel.as_mut() {
             panel.render(theme.palette());
+        }
+        let fg_now = IslandWindow::foreground_window();
+        if fg_now != last_foreground_hwnd {
+            last_foreground_hwnd = fg_now;
+            backdrop_needs_refresh = true;
         }
         let previous_mode = geom.mode;
         let animating = geom.step(dt);

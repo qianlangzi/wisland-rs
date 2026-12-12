@@ -239,20 +239,19 @@ fn flattening_respects_tolerance_and_curved_corners() {
 }
 
 #[test]
-fn auto_theme_uses_ema_hysteresis_and_three_second_dwell() {
+fn auto_theme_uses_ema_hysteresis_and_responsive_dwell() {
     let mut theme = ThemeState::default();
     assert!(theme.palette().dark);
     assert!(!theme.feed_luminance(1.0, 0.0));
-    assert!(!theme.feed_luminance(1.0, 10.0));
-    assert!(!theme.feed_luminance(1.0, 12.999));
-    assert!(theme.feed_luminance(1.0, 13.0));
+    assert!(!theme.feed_luminance(1.0, 0.44));
+    assert!(theme.feed_luminance(1.0, 0.46));
     assert!(!theme.palette().dark);
-    for now in 14..40 {
-        assert!(!theme.feed_luminance(0.43, f64::from(now)));
+    for step in 1..20 {
+        assert!(!theme.feed_luminance(0.46, 1.0 + step as f64 * 0.1));
     }
-    assert!(!theme.feed_luminance(0.0, 40.0));
-    assert!(!theme.feed_luminance(0.0, 42.999));
-    assert!(theme.feed_luminance(0.0, 43.0));
+    assert!(!theme.feed_luminance(0.0, 10.0));
+    assert!(!theme.feed_luminance(0.0, 10.44));
+    assert!(theme.feed_luminance(0.0, 10.46));
     assert!(theme.palette().dark);
 }
 
@@ -260,12 +259,11 @@ fn auto_theme_uses_ema_hysteresis_and_three_second_dwell() {
 fn interrupted_theme_dwell_resets_and_fixed_mode_does_not_flip() {
     let mut theme = ThemeState::default();
     assert!(!theme.feed_luminance(1.0, 0.0));
+    assert!(!theme.feed_luminance(1.0, 0.30));
+    assert!(!theme.feed_luminance(0.0, 0.40));
     assert!(!theme.feed_luminance(1.0, 1.0));
-    assert!(!theme.feed_luminance(0.0, 3.9));
-    assert!(!theme.feed_luminance(1.0, 4.0));
-    assert!(!theme.feed_luminance(1.0, 4.1));
-    assert!(!theme.feed_luminance(1.0, 7.0));
-    assert!(theme.feed_luminance(1.0, 7.11));
+    assert!(!theme.feed_luminance(1.0, 1.44));
+    assert!(theme.feed_luminance(1.0, 1.46));
     assert!(theme.set_mode(ThemeMode::Rouge));
     for now in 8..16 {
         assert!(!theme.feed_luminance(1.0, f64::from(now)));

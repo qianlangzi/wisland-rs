@@ -220,12 +220,23 @@ impl SettingsPanel {
                     }
                     self.dirty = true;
                 }
+                WinEvent::MouseMove { logical, .. } => {
+                    if self.view.hover_pos != Some(logical) {
+                        self.view.hover_pos = Some(logical);
+                        self.dirty = true;
+                    }
+                }
                 WinEvent::MouseDown {
                     button: MouseButton::Left,
                     logical,
                     ..
                 } => self.pressed = Some(logical),
-                WinEvent::MouseLeave | WinEvent::CancelPointer => self.pressed = None,
+                WinEvent::MouseLeave | WinEvent::CancelPointer => {
+                    self.pressed = None;
+                    if self.view.hover_pos.take().is_some() {
+                        self.dirty = true;
+                    }
+                }
                 WinEvent::MouseUp {
                     button: MouseButton::Left,
                     logical,

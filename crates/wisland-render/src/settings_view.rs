@@ -74,6 +74,7 @@ pub struct SettingsViewState {
     pub version_label: String,
     pub gpu_label: String,
     pub custom_build: bool,
+    pub hover_pos: Option<PointF>,
 }
 
 impl Default for SettingsViewState {
@@ -90,6 +91,7 @@ impl Default for SettingsViewState {
             version_label: concat!("Wisland Rust ", env!("CARGO_PKG_VERSION")).into(),
             gpu_label: String::new(),
             custom_build: true,
+            hover_pos: None,
         }
     }
 }
@@ -359,12 +361,17 @@ pub fn paint_settings_view(
             ..title
         },
     );
+    let hovered = |r: RectF| state.hover_pos.is_some_and(|p| contains(r, p));
     for (area, ch) in [
         (zones.open_config, Glyphs::OPEN),
         (zones.close_btn, Glyphs::CLOSE),
     ] {
         if let Some(area) = area {
-            glyph(ch, area, hint);
+            let hov = hovered(area);
+            if hov {
+                fill_rr(ctx, area, 8.0, field);
+            }
+            glyph(ch, area, if hov { text } else { hint });
         }
     }
     if let Some(area) = zones.search {
@@ -391,6 +398,7 @@ pub fn paint_settings_view(
     }
     for &(i, r) in &zones.categories {
         let (_, name, ch, badge) = SETTINGS_CATEGORIES[i];
+        let hov = i != state.category_idx && hovered(r);
         if i == state.category_idx {
             fill_rr(ctx, r, 9.0, field);
             fill_rr(
@@ -399,6 +407,8 @@ pub fn paint_settings_view(
                 2.0,
                 on,
             );
+        } else if hov {
+            fill_rr(ctx, r, 9.0, d2d_color(palette.hover, 0.85));
         }
         let area = rect(r.x + 8.0, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0);
         fill_rr(ctx, area, 5.0, d2d_color(Rgba::rgb(badge), 1.0));
@@ -524,8 +534,14 @@ pub fn paint_settings_view(
                 SettingControl::ReadOnly => btn(&row.value, val, hint),
                 _ => {
                     let editing = state.editing.as_ref().filter(|(key, _)| key == &row.key);
+                    let hov = hovered(val);
                     fill_rr(ctx, val, 9.0, field);
-                    stroke_rr(ctx, val, 9.0, if editing.is_some() { on } else { border });
+                    stroke_rr(
+                        ctx,
+                        val,
+                        9.0,
+                        if editing.is_some() || hov { on } else { border },
+                    );
                     let select = row.control == SettingControl::Select;
                     let visible_value = editing.map(|(_, value)| format!("{value}│"));
                     draw_txt(
@@ -579,11 +595,19 @@ pub fn paint_settings_view(
         );
     }
     if let Some(area) = zones.cancel_btn {
+        let hov = hovered(area);
         fill_rr(ctx, area, 9.0, field);
+        if hov {
+            stroke_rr(ctx, area, 9.0, on);
+        }
         btn("取消", area, text);
     }
     if let Some(area) = zones.apply_btn {
+        let hov = hovered(area);
         fill_rr(ctx, area, 9.0, if state.modified { on } else { field });
+        if hov && !state.modified {
+            stroke_rr(ctx, area, 9.0, border);
+        }
         btn(
             "保存并应用",
             area,
