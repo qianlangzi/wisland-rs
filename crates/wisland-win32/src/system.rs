@@ -19,6 +19,7 @@ pub struct ForegroundWindowState {
     pub hwnd: isize,
     pub is_fullscreen: bool,
     pub is_maximized: bool,
+    pub is_own_process: bool,
 }
 
 fn window_pid(hwnd: HWND) -> u32 {
@@ -73,13 +74,11 @@ pub fn query_foreground_state(self_hwnd: isize) -> ForegroundWindowState {
             ..Default::default()
         };
         let shell = GetShellWindow();
-        if fg.is_invalid()
-            || fg == shell
-            || state.hwnd == self_hwnd
-            || window_pid(fg) == GetCurrentProcessId()
-            || shell_class(fg)
-            || is_cloaked(fg)
-        {
+        if fg.is_invalid() || fg == shell || shell_class(fg) || is_cloaked(fg) {
+            return state;
+        }
+        if state.hwnd == self_hwnd || window_pid(fg) == GetCurrentProcessId() {
+            state.is_own_process = true;
             return state;
         }
         let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
@@ -103,21 +102,23 @@ pub fn query_foreground_state(self_hwnd: isize) -> ForegroundWindowState {
             return state;
         }
         let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
-        state.is_maximized = style & WS_MAXIMIZE.0 != 0 && style & WS_CAPTION.0 == WS_CAPTION.0;
-        if !state.is_maximized {
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let mut rect = RECT::default();
-            if GetMonitorInfoW(monitor, &mut info).as_bool() && GetWindowRect(fg, &mut rect).is_ok()
-            {
-                let bounds = info.rcMonitor;
-                state.is_fullscreen = rect.left <= bounds.left
-                    && rect.top <= bounds.top
-                    && rect.right >= bounds.right
-                    && rect.bottom >= bounds.bottom;
-            }
+        let has_maximize = style & WS_MAXIMIZE.0 != 0;
+        let has_caption = style & WS_CAPTION.0 == WS_CAPTION.0;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut rect = RECT::default();
+        let covers_monitor = GetMonitorInfoW(monitor, &mut info).as_bool()
+            && GetWindowRect(fg, &mut rect).is_ok()
+            && rect.left <= info.rcMonitor.left
+            && rect.top <= info.rcMonitor.top
+            && rect.right >= info.rcMonitor.right
+            && rect.bottom >= info.rcMonitor.bottom;
+        if has_maximize && (has_caption || !covers_monitor) {
+            state.is_maximized = true;
+        } else if covers_monitor {
+            state.is_fullscreen = true;
         }
         state
     }

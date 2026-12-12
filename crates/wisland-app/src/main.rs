@@ -28,7 +28,8 @@ use tracing::{info, warn};
 use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF, RectF};
 use wisland_core::state::{
-    BREATH_BAND, EXP_W, IslandGeometry, IslandMode, NAV_H, PAD, WIN_H, WIN_W,
+    BREATH_BAND, EXP_W, IslandGeometry, IslandMode, MINI_DEPTH, MINI_LENGTH, NAV_H, PAD, WIN_H,
+    WIN_W,
 };
 use wisland_core::theme::{
     Glyphs, MotionMode, ThemeMode, ThemeState, kind_color, kind_light_color,
@@ -327,6 +328,7 @@ fn main() {
         use_backdrop: has_initial_backdrop,
         compact: Some(&compact),
         compact_alpha: 1.0,
+        mini_blend: 0.0,
         expanded: None,
         expanded_alpha: 0.0,
     };
@@ -507,11 +509,15 @@ fn main() {
     let mut hover_enter_at: Option<Instant> = None;
     let mut hover_leave_at: Option<Instant> = None;
     let mut breath_color = kind_light_color("feishu");
+    let mut breath_started: Option<Instant> = None;
     let mut breath_until: Option<Instant> = None;
     let mut dirty = true;
 
     let mut last_compact_size = (init_w, init_h);
     let mut pointer_press: Option<PointerPress> = None;
+    let mut tab_drag: Option<TabDragState> = None;
+    let mut show_normal_compact = false;
+    let mut fs_hidden = false;
     let mut backdrop_needs_refresh = false;
     let mut capturing = false;
     let mut media_app_id = String::new();
@@ -905,8 +911,8 @@ fn main() {
                             .sum();
                         breath_color = kind_light_color(&note.kind);
                         last_flash_by_kind.insert(note.kind.clone(), now);
-                        geom.breath_alpha.to(1.0, Some(220.0), Some(0.85));
-                        breath_until = Some(now + Duration::from_millis(550));
+                        breath_started = Some(now);
+                        breath_until = Some(now + Duration::from_millis(3600));
                         compact.pet_surprise = 1.0;
                         activity_until = Some(now + Duration::from_secs(4));
                         dirty = true;
@@ -1353,12 +1359,35 @@ fn main() {
                 } => {
                     let local = placement.to_client(&geom);
                     if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
-                        let nav_hit = geom.expanded && {
+                        let mut nav_hit = false;
+                        if geom.expanded {
                             let zones = layout_expanded_hit_zones(body_bounds(&local), &expanded);
-                            zones.hit_tab(logical).is_some()
-                                || zones.hit_settings(logical)
-                                || zones.hit_search(logical)
-                        };
+                            if let Some(tab) = zones.hit_tab(logical) {
+                                nav_hit = true;
+                                if let Some((_, tab_r)) =
+                                    zones.tabs.iter().find(|(k, _)| *k == tab)
+                                {
+                                    expanded.active_tab = tab;
+                                    if tab == PageKey::Knowledge
+                                        && let Some(store) = &knowledge_store
+                                    {
+                                        sync_knowledge_views(store, &mut expanded);
+                                    } else if tab == PageKey::Controls {
+                                        let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
+                                    }
+                                    tab_drag = Some(TabDragState {
+                                        key: tab,
+                                        press_x: logical.x,
+                                        offset_x: logical.x - tab_r.x,
+                                        active: false,
+                                        start_order: expanded.visible_tabs.clone(),
+                                    });
+                                    dirty = true;
+                                }
+                            } else if zones.hit_settings(logical) || zones.hit_search(logical) {
+                                nav_hit = true;
+                            }
+                        }
                         pointer_press = Some(PointerPress {
                             at: now,
                             screen,
@@ -1396,6 +1425,54 @@ fn main() {
                     logical, left_down, ..
                 } => {
                     hover_leave_at = None;
+                    if let Some(drag) = tab_drag.as_mut() {
+                        if !left_down {
+                            if drag.active {
+                                window.release_mouse_capture();
+                                expanded.drag_tab = None;
+                                expanded.drag_tab_lift = 0.0;
+                                if expanded.visible_tabs != drag.start_order {
+                                    save_tab_order(&mut config, &config_path, &expanded.visible_tabs);
+                                }
+                                dirty = true;
+                            }
+                            tab_drag = None;
+                        } else if geom.expanded && expanded.visible_tabs.len() > 1 {
+                            if !drag.active && (logical.x - drag.press_x).abs() >= 8.0 {
+                                drag.active = true;
+                                window.set_mouse_capture();
+                            }
+                            if drag.active {
+                                let zones = layout_expanded_hit_zones(
+                                    body_bounds(&placement.to_client(&geom)),
+                                    &expanded,
+                                );
+                                if let Some(idx) =
+                                    expanded.visible_tabs.iter().position(|&k| k == drag.key)
+                                    && let Some((_, cur_r)) = zones.tabs.get(idx)
+                                    && let (Some((_, first_r)), Some((_, last_r))) =
+                                        (zones.tabs.first(), zones.tabs.last())
+                                {
+                                    let lo = first_r.x - 6.0;
+                                    let hi = (last_r.x + last_r.w - cur_r.w + 6.0).max(lo);
+                                    let drag_x = (logical.x - drag.offset_x).clamp(lo, hi);
+                                    let cx = drag_x + cur_r.w * 0.5;
+                                    if idx > 0 && cx < zones.tabs[idx - 1].1.center().x {
+                                        expanded.visible_tabs.swap(idx, idx - 1);
+                                    } else if idx + 1 < zones.tabs.len()
+                                        && cx > zones.tabs[idx + 1].1.center().x
+                                    {
+                                        expanded.visible_tabs.swap(idx, idx + 1);
+                                    }
+                                    expanded.drag_tab = Some(drag.key);
+                                    expanded.drag_tab_x = drag_x;
+                                    expanded.drag_tab_lift = 1.0;
+                                    dirty = true;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     if !left_down && geom.mode != IslandMode::Dragging && !compact.play_pressed {
                         pointer_press = None;
                         if expanded.home.pressed.take().is_some() {
@@ -1435,6 +1512,7 @@ fn main() {
                         }
                     } else if pointer_press.is_none()
                         && hover_expand
+                        && !minimized_for_maximize
                         && isl_cfg.expand_mode == "hover"
                         && geom.mode == IslandMode::Anchored
                         && geom.hit_test(placement.client_to_display(logical))
@@ -1448,6 +1526,19 @@ fn main() {
                     logical,
                     screen,
                 } => {
+                    if let Some(drag) = tab_drag.take() {
+                        if drag.active {
+                            pointer_press = None;
+                            window.release_mouse_capture();
+                            expanded.drag_tab = None;
+                            expanded.drag_tab_lift = 0.0;
+                            if expanded.visible_tabs != drag.start_order {
+                                save_tab_order(&mut config, &config_path, &expanded.visible_tabs);
+                            }
+                            dirty = true;
+                            continue;
+                        }
+                    }
                     let Some(press) = pointer_press.take() else {
                         continue;
                     };
@@ -2090,13 +2181,29 @@ fn main() {
                         } else if isl_cfg.expand_mode != "never"
                             && !compact.in_play_zone(body_bounds(&local), local.edge, logical)
                         {
-                            geom.set_expanded(true, page_content_height(&expanded) * scale);
-                            dirty = true;
+                            if minimized_for_maximize && !show_normal_compact {
+                                show_normal_compact = true;
+                                dirty = true;
+                            } else {
+                                geom.set_expanded(true, page_content_height(&expanded) * scale);
+                                dirty = true;
+                            }
                         }
                     }
                 }
                 WinEvent::CancelPointer => {
-                    dirty|=std::mem::take(&mut compact.play_pressed);
+                    if let Some(drag) = tab_drag.take()
+                        && drag.active
+                    {
+                        window.release_mouse_capture();
+                        expanded.drag_tab = None;
+                        expanded.drag_tab_lift = 0.0;
+                        if expanded.visible_tabs != drag.start_order {
+                            save_tab_order(&mut config, &config_path, &expanded.visible_tabs);
+                        }
+                        dirty = true;
+                    }
+                    dirty |= std::mem::take(&mut compact.play_pressed);
                     pointer_press = None;
                     hover_enter_at = None;
                     if expanded.home.pressed.take().is_some() {
@@ -2155,6 +2262,11 @@ fn main() {
                     }
                 }
                 WinEvent::Wake => {
+                    if fs_hidden {
+                        window.show();
+                        fs_hidden = false;
+                    }
+                    show_normal_compact = true;
                     if passthrough {
                         passthrough = false;
                         window.set_passthrough(false);
@@ -2615,19 +2727,36 @@ fn main() {
             if hide_fullscreen || compact_on_maximize || hug {
                 let fg = query_foreground_state(window.hwnd());
                 if hide_fullscreen {
-                    if fg.is_fullscreen {
+                    if fg.is_fullscreen && !fs_hidden {
+                        fs_hidden = true;
+                        hover_enter_at = None;
+                        hover_leave_at = None;
+                        if geom.expanded {
+                            geom.set_expanded(false, page_content_height(&expanded) * scale);
+                        }
                         window.hide();
-                    } else {
+                    } else if !fg.is_fullscreen && fs_hidden {
+                        fs_hidden = false;
                         window.show();
+                        dirty = true;
                     }
-                }
-                let maximized = compact_on_maximize && fg.is_maximized;
-                if maximized && !minimized_for_maximize && isl_cfg.expand_mode != "always" {
-                    geom.set_expanded(false, page_content_height(&expanded) * scale);
-                    hover_enter_at = None;
+                } else if fs_hidden {
+                    fs_hidden = false;
+                    window.show();
                     dirty = true;
                 }
-                minimized_for_maximize = maximized;
+                if !fg.is_own_process {
+                    let maximized = compact_on_maximize && !fg.is_fullscreen && fg.is_maximized;
+                    if maximized != minimized_for_maximize {
+                        minimized_for_maximize = maximized;
+                        show_normal_compact = false;
+                        hover_enter_at = None;
+                        if maximized && isl_cfg.expand_mode != "always" && geom.expanded {
+                            geom.set_expanded(false, page_content_height(&expanded) * scale);
+                        }
+                        dirty = true;
+                    }
+                }
                 if geom.mode == IslandMode::Anchored
                     && let Some(bounds) =
                         window.display_bounds(hug && !hide_fullscreen && fg.is_fullscreen)
@@ -2712,13 +2841,25 @@ fn main() {
                 dirty = true;
             }
         }
-        if let Some(until) = breath_until {
-            if now >= until {
+        if let (Some(t0), Some(t1)) = (breath_started, breath_until) {
+            if now >= t1 {
+                breath_started = None;
                 breath_until = None;
-                geom.breath_alpha.to(0.0, Some(38.0), Some(1.0));
+                geom.breath_alpha.snap(0.0);
+                dirty = true;
+            } else {
+                let elapsed = now.duration_since(t0).as_secs_f32();
+                let remain = t1.duration_since(now).as_secs_f32();
+                let env = wisland_core::spring::smooth(elapsed / 0.45)
+                    * wisland_core::spring::smooth(remain / 1.1);
+                let wave = 0.5 - 0.5 * (elapsed * std::f32::consts::TAU * 0.5).cos();
+                let k = env * (0.26 + 0.74 * wave);
+                geom.breath_alpha.snap(k);
+                dirty = true;
             }
-        } else if geom.breath_alpha.target > 0.0 {
-            geom.breath_alpha.to(0.0, Some(38.0), Some(1.0));
+        } else if geom.breath_alpha.x > 0.001 {
+            geom.breath_alpha.snap(0.0);
+            dirty = true;
         }
         let resolved_mode = if volume_until.is_some_and(|t| now < t) {
             CompactViewMode::Volume
@@ -2782,7 +2923,21 @@ fn main() {
         compact.quiet = geom.motion_mode == MotionMode::Quiet;
         let mode_changed = resolved_mode != compact.mode;
         compact.mode = resolved_mode;
-        let (cw, ch) = compact.size_hint_for_edge(geom.edge);
+        let mini_active = minimized_for_maximize
+            && !show_normal_compact
+            && geom.mode == IslandMode::Anchored
+            && !geom.expanded
+            && resolved_mode != CompactViewMode::Activity
+            && resolved_mode != CompactViewMode::Volume;
+        let (cw, ch) = if mini_active {
+            if geom.edge.is_horizontal() {
+                (MINI_LENGTH, MINI_DEPTH)
+            } else {
+                (MINI_DEPTH, MINI_LENGTH)
+            }
+        } else {
+            compact.size_hint_for_edge(geom.edge)
+        };
         if last_compact_size != (cw, ch)
             && !compact.play_pressed
             && !compact.play_hover
@@ -2812,6 +2967,9 @@ fn main() {
         compact.advance_bars(dt);
         geom.music_wave=(compact.mode==CompactViewMode::Media && compact.media_playing)
             .then_some((peak_now,compact.anim_time_s));
+        if mini_active && geom.motion_mode != MotionMode::Quiet {
+            dirty = true;
+        }
         if compact.mode == CompactViewMode::Media
             && !geom.expanded
             && (compact.media_playing
@@ -2923,13 +3081,26 @@ fn main() {
                 *guard = local.clone();
             }
             let paths = local.build_paths();
+            let bb = body_bounds(&local);
+            let (len, dep) = if geom.edge.is_horizontal() {
+                (bb.w, bb.h)
+            } else {
+                (bb.h, bb.w)
+            };
+            let mini_blend = if minimized_for_maximize && geom.mode == IslandMode::Anchored {
+                wisland_core::spring::smooth(
+                    1.0 - ((len - MINI_LENGTH * scale).abs() / (16.0 * scale))
+                        .max((dep - MINI_DEPTH * scale).abs() / (8.0 * scale)),
+                )
+            } else {
+                0.0
+            };
             let (cw, _) = compact.size_hint_for_edge(geom.edge);
             let exp_t =
                 ((geom.w.x - cw * scale) / ((EXP_W - cw).max(40.0) * scale)).clamp(0.0, 1.0);
-            let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0);
+            let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0) * (1.0 - mini_blend);
             let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
-            let bb = body_bounds(&local);
             let region = paths.bounds(bb);
             // SetWindowRgn already includes a 20 DIP margin. A travelling wave
             // only needs a new hit contour, not a native window resize per frame.
@@ -2949,12 +3120,13 @@ fn main() {
                 breath_alpha: geom.breath_alpha.x,
                 breath_band_px: breath_band_px(&geom),
                 use_backdrop: has_initial_backdrop,
-                compact: if compact_alpha > 0.01 {
+                compact: if compact_alpha > 0.01 || mini_blend > 0.01 {
                     Some(&compact)
                 } else {
                     None
                 },
                 compact_alpha,
+                mini_blend,
                 expanded: if expanded_alpha > 0.01 {
                     Some(&expanded)
                 } else {
@@ -3700,6 +3872,28 @@ fn compact_view(value: &str) -> CompactViewMode {
         "media" | "music" => CompactViewMode::Media,
         _ => CompactViewMode::Clock,
     }
+}
+
+struct TabDragState {
+    key: PageKey,
+    press_x: f32,
+    offset_x: f32,
+    active: bool,
+    start_order: Vec<PageKey>,
+}
+
+fn save_tab_order(config: &mut Config, config_path: &std::path::Path, visible: &[PageKey]) {
+    let mut order: Vec<serde_json::Value> = visible
+        .iter()
+        .map(|p| serde_json::Value::String(p.as_str().to_owned()))
+        .collect();
+    for existing in extract_string_list(config, "island.tab_order") {
+        if !visible.iter().any(|p| p.as_str() == existing) {
+            order.push(serde_json::Value::String(existing));
+        }
+    }
+    config.set("island.tab_order", serde_json::Value::Array(order));
+    let _ = config.save(config_path);
 }
 
 fn sync_tabs(config: &Config, expanded: &mut ExpandedRenderState) {

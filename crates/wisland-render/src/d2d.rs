@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_ENUM,
-    D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1CreateFactory,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory,
     ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
     ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
 };
@@ -79,6 +80,7 @@ pub struct GlassFrame<'a> {
     pub use_backdrop: bool,
     pub compact: Option<&'a CompactRenderState>,
     pub compact_alpha: f32,
+    pub mini_blend: f32,
     pub expanded: Option<&'a ExpandedRenderState>,
     pub expanded_alpha: f32,
 }
@@ -772,7 +774,11 @@ impl LiquidGlassRenderer {
                 }
 
                 // 3b. Idle ambient rim shimmer gliding along far edge (island.py:1633-1644)
-                if frame.expanded_alpha < 0.05 && frame.compact.is_some_and(|c|!c.quiet) {
+                let shimmer_vis = (1.0 - frame.mini_blend).clamp(0.0, 1.0);
+                if frame.expanded_alpha < 0.05
+                    && shimmer_vis > 0.01
+                    && frame.compact.is_some_and(|c| !c.quiet)
+                {
                     let t = frame.compact.map(|c| c.anim_time_s).unwrap_or(0.0);
                     let ph = (t * 0.55).sin() * 0.5 + 0.5;
                     let pt = match frame.edge {
@@ -805,7 +811,8 @@ impl LiquidGlassRenderer {
                             self.d2d_ctx.DrawGeometry(geom,&brush,1.4,None);
                         }
                     }
-                    let shimmer_a = if frame.palette.dark { 55 } else { 80 };
+                    let shimmer_a =
+                        ((if frame.palette.dark { 55.0 } else { 80.0 }) * shimmer_vis).round() as u8;
                     let shimmer_stops = [
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -854,7 +861,9 @@ impl LiquidGlassRenderer {
             }
         }
 
-        if let Some(compact) = frame.compact {
+        if frame.compact_alpha > 0.01
+            && let Some(compact) = frame.compact
+        {
             paint_compact(
                 &self.d2d_ctx,
                 &self.formats,
@@ -886,6 +895,38 @@ impl LiquidGlassRenderer {
             }
             if let Some(m) = mask_slot {
                 let _ = std::mem::ManuallyDrop::into_inner(m);
+            }
+        }
+
+        // 5. Mini-mode pulsing breathing bar matching island.py:1664-1671
+        if frame.mini_blend > 0.01 {
+            let t = frame.compact.map(|c| c.anim_time_s).unwrap_or(0.0);
+            let phase = 0.5 + 0.5 * (t * 2.0).sin();
+            let length = 13.0 + 5.0 * phase;
+            let (bw, bh) = if frame.edge.is_horizontal() {
+                (length, 2.5)
+            } else {
+                (2.5, length)
+            };
+            let center = bb.center();
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: center.x - bw * 0.5,
+                    top: center.y - bh * 0.5,
+                    right: center.x + bw * 0.5,
+                    bottom: center.y + bh * 0.5,
+                },
+                radiusX: 1.25,
+                radiusY: 1.25,
+            };
+            let bar_col = d2d_color(
+                frame.palette.text,
+                (0.35 + 0.25 * phase) * frame.mini_blend.clamp(0.0, 1.0),
+            );
+            unsafe {
+                if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&bar_col, None) {
+                    self.d2d_ctx.FillRoundedRectangle(&rr, &b);
+                }
             }
         }
 

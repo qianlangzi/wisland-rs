@@ -151,6 +151,9 @@ pub struct ExpandedRenderState {
     pub active_tab: PageKey,
     pub nav_from: PageKey,
     pub nav_progress: f32,
+    pub drag_tab: Option<PageKey>,
+    pub drag_tab_x: f32,
+    pub drag_tab_lift: f32,
     pub visible_tabs: Vec<PageKey>,
     pub hover_tab: Option<PageKey>,
     pub msg_badge_count: usize,
@@ -175,6 +178,9 @@ impl Default for ExpandedRenderState {
             active_tab: PageKey::Home,
             nav_from: PageKey::Home,
             nav_progress: 1.0,
+            drag_tab: None,
+            drag_tab_x: 0.0,
+            drag_tab_lift: 0.0,
             visible_tabs: PageKey::ALL.to_vec(),
             hover_tab: None,
             msg_badge_count: 0,
@@ -724,10 +730,16 @@ pub(crate) fn paint_expanded(
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
 
-    if let Some(r) = zones.nav_pill {
+    let nav_pill = zones.nav_pill.map(|mut r| {
+        if state.drag_tab == Some(state.active_tab) {
+            r.x = state.drag_tab_x;
+        }
+        r
+    });
+    if let Some(r) = nav_pill {
         let rad = r.h * 0.5;
         fill_rounded(ctx, r, rad, d2d_color(palette.pill, alpha));
-        // Subtle rim_top highlight stroke matching nav.py::_paint_pill
+        // Subtle rim_top highlight stroke matching nav.py::_paint_pill (accent border while lifted)
         let rim_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: r.x + 0.5,
@@ -738,15 +750,24 @@ pub(crate) fn paint_expanded(
             radiusX: (rad - 0.5).max(1.0),
             radiusY: (rad - 0.5).max(1.0),
         };
+        let lifted = state.drag_tab.is_some() && state.drag_tab_lift > 0.01;
+        let rim_col = if lifted {
+            d2d_color(palette.on, (150.0 / 255.0) * state.drag_tab_lift * alpha)
+        } else {
+            d2d_color(palette.rim1, 0.45 * alpha)
+        };
+        let rim_w = if lifted { 1.2 } else { 1.0 };
         unsafe {
-            if let Ok(rb) = ctx.CreateSolidColorBrush(&d2d_color(palette.rim1, 0.45 * alpha), None)
-            {
-                ctx.DrawRoundedRectangle(&rim_rr, &rb, 1.0, None);
+            if let Ok(rb) = ctx.CreateSolidColorBrush(&rim_col, None) {
+                ctx.DrawRoundedRectangle(&rim_rr, &rb, rim_w, None);
             }
         }
     }
     // 1. Top NavBar matching wisland/ui/nav.py
-    for &(key, r) in &zones.tabs {
+    for &(key, mut r) in &zones.tabs {
+        if state.drag_tab == Some(key) {
+            r.x = state.drag_tab_x;
+        }
         let active = key == state.active_tab;
         let hovered = state.hover_tab == Some(key);
         let rad = r.h * 0.5;
