@@ -18,6 +18,9 @@ use windows::core::{PCWSTR, w};
 use crate::brand::{BrandIcons, paint_kind_icon};
 use crate::home_view::draw_cover_rounded;
 
+#[path = "side_caption.rs"]
+mod side_caption;
+
 const BADGE_ICON: f32 = 18.0;
 const IDLE_ICON_GAP: f32 = 5.0;
 const V_ICON: f32 = 12.0;
@@ -57,6 +60,8 @@ pub struct CompactRenderState {
     pub play_hover: bool,
     pub play_pressed: bool,
     pub lyric_line: Option<String>,
+    /// Elapsed playback time and the paging window for the active lyric, in seconds.
+    pub lyric_timing: Option<(f32, f32)>,
     pub media_label: String,
     pub previous_label: String,
     pub label_since: f32,
@@ -92,6 +97,7 @@ impl Default for CompactRenderState {
             play_hover: false,
             play_pressed: false,
             lyric_line: None,
+            lyric_timing: None,
             media_label: String::new(),
             previous_label: String::new(),
             label_since: 0.,
@@ -248,6 +254,7 @@ impl CompactRenderState {
 
 #[derive(Clone)]
 pub struct TextFormats {
+    side_caption: side_caption::SideCaption,
     pub time_bold: IDWriteTextFormat,
     pub nav_bold: IDWriteTextFormat,
     pub home_track: IDWriteTextFormat,
@@ -325,6 +332,11 @@ impl TextFormats {
             }, &clip_ellipsis)?;
         }
         Ok(Self {
+            side_caption: side_caption::SideCaption::new(
+                dwrite,
+                make(ui_family, 10.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
+                make(ui_family, 9.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
+            ),
             home_track,
             clip_body,
             home_number: make(num_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
@@ -944,26 +956,11 @@ fn paint_compact_vertical(
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 );
             }
-            let title = if let Some(line) = &state.lyric_line {
-                line.as_str()
-            } else if state.media_title.is_empty() {
-                "未在播放"
-            } else {
-                state.media_title.as_str()
-            };
-            draw_text(
-                ctx,
-                &formats.label_sm,
-                title,
-                D2D_RECT_F {
-                    left: body.x + 4.0,
-                    top: body.y + 44.0,
-                    right: body.x + body.w - 4.0,
-                    bottom: body.y + 62.0,
-                },
-                text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
+            formats.side_caption.paint(ctx, state, body, text1);
+            if state.media_title.is_empty() && !state.media_playing {
+                paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
+                return;
+            }
             paint_equalizer(
                 ctx,
                 cx - 12.3,

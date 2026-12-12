@@ -3272,8 +3272,21 @@ fn main() {
             dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
         }
 
-        let line = live_pos.and_then(|pos| lyrics_track.as_ref()?.line_at(pos + 0.15));
+        let lyric_position = live_pos.map(|pos| pos + 0.15);
+        let line = lyric_position.and_then(|pos| lyrics_track.as_ref()?.line_at(pos));
         let index = line.map(|(i, _)| i);
+        compact.lyric_timing = index.and_then(|i| {
+            let track = lyrics_track.as_ref()?;
+            let start = track.lines.get(i)?.time_s;
+            let end = track.lines.get(i + 1)
+                .map_or(media_timeline.duration(), |next| next.time_s);
+            let duration = if end > start {
+                (end - start).min(10.0)
+            } else {
+                5.0
+            };
+            Some(((lyric_position? - start).max(0.0) as f32, duration as f32))
+        });
         let lyric_changed = line_index != index
             || (compact.media_label.is_empty() && !compact.media_title.is_empty());
         if lyric_changed {
@@ -3348,7 +3361,7 @@ fn main() {
             && (compact.media_playing
                 || (!compact.quiet
                     && (compact.anim_time_s - compact.label_since < 0.33
-                        || compact.label_width > cw - 120.)))
+                        || (geom.edge.is_horizontal() && compact.label_width > cw - 120.))))
         {
             dirty = true;
         }
