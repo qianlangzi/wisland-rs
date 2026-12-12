@@ -191,25 +191,35 @@ pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:O
     ];
     let (start,end)=(right-radius,left+radius);
     let span=start-end;
-    if let Some((peak,time))=wave && peak>0.001 && span>4. {
-        // Match the integrated player's travelling wave on the free edge only.
-        // Ease the displacement to zero at both fillets so the tangents meet.
-        let amplitude=(peak*1.5).clamp(0.,1.)*2.4;
-        let sample=|u:f32|{
-            let fade=((start-u).min(u-end)/16.).clamp(0.,1.);
-            depth+amplitude*fade*fade*(3.-2.*fade)*(u*0.09-time*7.).sin()
+    if let Some((peak, time)) = wave && peak > 0.001 && span > 4.0 {
+        // Match island.py:1223-1237 + shape.py:148-169: radial normal weighting
+        // concentrates the liquid wave in the central belly and fades smoothly
+        // to zero before the corners (ny < 0.3).
+        let amplitude = (peak * 1.5).clamp(0.0, 1.0) * 2.4;
+        let half_depth = (depth * 0.5).max(1.0);
+        let sample = |u: f32| {
+            let ny = half_depth / (u - center).hypot(half_depth);
+            let gate = ((ny - 0.26) / 0.08).clamp(0.0, 1.0);
+            let gate = gate * gate * (3.0 - 2.0 * gate);
+            let corner = ((start - u).min(u - end) / 16.0).clamp(0.0, 1.0);
+            let corner = corner * corner * (3.0 - 2.0 * corner);
+            depth + amplitude * gate * corner * ny * ny * ny * (u * 0.09 - time * 7.0).sin()
         };
-        let segments=(span/8.).ceil() as usize;
-        let step=span/segments as f32;
-        let slope=|u:f32|(sample(u+0.1)-sample(u-0.1))/0.2;
-        for i in 0..segments{
-            let a=start-step*i as f32;
-            let b=if i+1==segments{end}else{a-step};
-            let d=(a-b)/3.;
-            path.push(CubicTo(map(a-d,sample(a)-d*slope(a)),map(b+d,sample(b)+d*slope(b)),map(b,sample(b))));
+        let segments = (span / 4.0).ceil() as usize;
+        let step = span / segments as f32;
+        let slope = |u: f32| (sample(u + 0.1) - sample(u - 0.1)) / 0.2;
+        for i in 0..segments {
+            let a = start - step * i as f32;
+            let b = if i + 1 == segments { end } else { a - step };
+            let d = (a - b) / 3.0;
+            path.push(CubicTo(
+                map(a - d, sample(a) - d * slope(a)),
+                map(b + d, sample(b) + d * slope(b)),
+                map(b, sample(b)),
+            ));
         }
-    }else{
-        path.push(LineTo(map(end,depth)));
+    } else {
+        path.push(LineTo(map(end, depth)));
     }
     path.extend([
         CubicTo(

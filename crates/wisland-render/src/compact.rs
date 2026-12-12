@@ -113,14 +113,24 @@ impl Default for CompactRenderState {
 }
 
 impl CompactRenderState {
-    pub fn hit_play(&self,body:RectF,edge:Edge,point:wisland_core::shape::PointF)->bool{
-        if self.mode!=CompactViewMode::Media || !self.can_play_pause || self.media_title.is_empty() || self.switch_from.is_some(){
+    /// Non-expanding hit zone around the capsule play/pause control.
+    /// Active for the entire media capsule (playing, paused, or output-only)
+    /// so hovering or clicking the control area never triggers island expansion.
+    pub fn in_play_zone(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
+        if self.mode != CompactViewMode::Media || self.media_title.is_empty() {
             return false;
         }
-        let rect=self.media_play_rect(body,edge);
-        let (dx,dy)=if edge.is_horizontal(){(6.,8.)}else{(8.,6.)};
-        (rect.x-dx..=rect.x+rect.w+dx).contains(&point.x) &&
-            (rect.y-dy..=rect.y+rect.h+dy).contains(&point.y)
+        let rect = self.media_play_rect(body, edge);
+        let (left, right, top, bottom) = if edge.is_horizontal() {
+            (rect.x - 6.0, (rect.x + rect.w + 8.0).max(body.x + body.w), rect.y - 8.0, rect.y + rect.h + 8.0)
+        } else {
+            (rect.x - 8.0, rect.x + rect.w + 8.0, rect.y - 6.0, (rect.y + rect.h + 8.0).max(body.y + body.h))
+        };
+        (left..=right).contains(&point.x) && (top..=bottom).contains(&point.y)
+    }
+
+    pub fn hit_play(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
+        self.can_play_pause && self.switch_from.is_none() && self.in_play_zone(body, edge, point)
     }
 
     pub fn media_play_rect(&self, body: RectF, edge: Edge) -> RectF {

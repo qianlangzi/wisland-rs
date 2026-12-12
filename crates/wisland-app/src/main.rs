@@ -747,15 +747,18 @@ fn main() {
                     }
                 }
                 AsyncMsg::Media(m) => {
+                    let was_playing = compact.media_playing;
                     if m.playing
-                        && (!compact.media_playing
+                        && (!was_playing
                             || compact.media_title != m.title
                             || media_app_id != m.app_id)
                     {
                         suppress_media_auto_show = false;
                     }
                     if media_app_id != m.app_id || compact.media_title != m.title {
-                        resume_until=None;
+                        resume_until = None;
+                    } else if was_playing && !m.playing && !m.title.is_empty() {
+                        resume_until = Some(now + Duration::from_secs(6));
                     }
                     media_app_id.clone_from(&m.app_id);
                     if compact.can_play_pause!=m.can_play_pause || expanded.home.can_next!=m.can_next || expanded.home.can_prev!=m.can_prev {
@@ -2077,7 +2080,9 @@ fn main() {
                                     dirty = true;
                                 }
                             }
-                        } else if isl_cfg.expand_mode != "never" {
+                        } else if isl_cfg.expand_mode != "never"
+                            && !compact.in_play_zone(body_bounds(&local), local.edge, logical)
+                        {
                             geom.set_expanded(true, page_content_height(&expanded) * scale);
                             dirty = true;
                         }
@@ -2530,15 +2535,30 @@ fn main() {
         }
 
         // The button can move under a stationary pointer when a lyric changes width.
-        if !geom.expanded && compact.mode==CompactViewMode::Media && !passthrough
-            && geom.mode==IslandMode::Anchored && let Some(p)=IslandWindow::cursor_position(){
-            let (x,y)=window.screen_origin();
-            let point=PointF::new((p.x-x as f32)/placement.dpi,(p.y-y as f32)/placement.dpi);
-            let over=compact.hit_play(body_bounds(&placement.to_client(&geom)),geom.edge,point);
-            dirty|=over!=compact.play_hover;
-            compact.play_hover=over;
-            if over || compact.play_pressed {hover_enter_at=None;}
-        } else {compact.play_hover=false;}
+        let play_zone_hover = if !geom.expanded
+            && compact.mode == CompactViewMode::Media
+            && !passthrough
+            && geom.mode == IslandMode::Anchored
+            && let Some(p) = IslandWindow::cursor_position()
+        {
+            let (x, y) = window.screen_origin();
+            let point = PointF::new(
+                (p.x - x as f32) / placement.dpi,
+                (p.y - y as f32) / placement.dpi,
+            );
+            let body = body_bounds(&placement.to_client(&geom));
+            let in_zone = compact.in_play_zone(body, geom.edge, point);
+            let over = compact.hit_play(body, geom.edge, point);
+            dirty |= over != compact.play_hover;
+            compact.play_hover = over;
+            if in_zone || compact.play_pressed {
+                hover_enter_at = None;
+            }
+            in_zone
+        } else {
+            compact.play_hover = false;
+            false
+        };
         // Apply debounced hover expand & collapse delays (eliminates border flicker).
         if let Some(t) = hover_enter_at {
             if !geom.expanded && now.duration_since(t) >= Duration::from_millis(hover_expand_ms) {
@@ -2692,8 +2712,12 @@ fn main() {
             CompactViewMode::Activity
         } else if media_auto_show
             && !suppress_media_auto_show
-            && (compact.media_playing || (compact.mode==CompactViewMode::Media &&
-                (compact.play_hover || compact.play_pressed || resume_until.is_some_and(|until|now<until))))
+            && (compact.media_playing
+                || (compact.mode == CompactViewMode::Media
+                    && (play_zone_hover
+                        || compact.play_hover
+                        || compact.play_pressed
+                        || resume_until.is_some_and(|until| now < until))))
             && !compact.media_title.is_empty()
         {
             CompactViewMode::Media
@@ -2745,7 +2769,11 @@ fn main() {
         let mode_changed = resolved_mode != compact.mode;
         compact.mode = resolved_mode;
         let (cw, ch) = compact.size_hint_for_edge(geom.edge);
-        if last_compact_size != (cw, ch) && !compact.play_pressed && !compact.play_hover {
+        if last_compact_size != (cw, ch)
+            && !compact.play_pressed
+            && !compact.play_hover
+            && !play_zone_hover
+        {
             last_compact_size = (cw, ch);
             geom.set_compact_size(cw * scale, ch * scale);
         }
@@ -3139,9 +3167,14 @@ mod pointer_tests {
             update_compact_hover(&mut compact,&geom,padded,&mut since,now+Duration::from_millis(150));
             assert_eq!(since,None);
             assert_eq!(play_target(&geom,&ExpandedRenderState::default(),&compact,padded),Some(PlayTarget::Compact));
-            compact.can_play_pause=false;
-            assert!(!compact.hit_play(body,edge,padded));
-            compact.can_play_pause=true;
+            compact.can_play_pause = false;
+            assert!(!compact.hit_play(body, edge, padded));
+            // Hovering the play/pause button zone must never trigger expand even when paused or non-interactive.
+            compact.media_playing = false;
+            update_compact_hover(&mut compact, &geom, padded, &mut since, now + Duration::from_millis(200));
+            assert_eq!(since, None);
+            compact.media_playing = true;
+            compact.can_play_pause = true;
         }
     }
 
@@ -3179,9 +3212,15 @@ mod pointer_tests {
     }
 }
 
-fn update_compact_hover(compact:&mut CompactRenderState,local:&IslandGeometry,point:PointF,enter:&mut Option<Instant>,now:Instant){
-    if compact.hit_play(body_bounds(local),local.edge,point) {
-        *enter=None;
+fn update_compact_hover(
+    compact: &mut CompactRenderState,
+    local: &IslandGeometry,
+    point: PointF,
+    enter: &mut Option<Instant>,
+    now: Instant,
+) {
+    if compact.in_play_zone(body_bounds(local), local.edge, point) {
+        *enter = None;
     } else {
         enter.get_or_insert(now);
     }

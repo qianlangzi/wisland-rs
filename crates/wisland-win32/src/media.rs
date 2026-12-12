@@ -46,6 +46,17 @@ fn source_label(app:&str)->String{
     app.strip_suffix(".exe").unwrap_or(app).to_owned()
 }
 
+fn process_matches_smtc(process: &str, smtc_app_id: &str) -> bool {
+    let proc_norm = process.trim().to_ascii_lowercase();
+    let proc_stem = proc_norm.strip_suffix(".exe").unwrap_or(&proc_norm);
+    let app_norm = smtc_app_id.trim().to_ascii_lowercase();
+    let app_stem = app_norm.strip_suffix(".exe").unwrap_or(&app_norm);
+    if proc_stem.is_empty() || app_stem.is_empty() {
+        return false;
+    }
+    app_norm.contains(proc_stem) || proc_stem.contains(app_stem)
+}
+
 #[derive(Default)]
 struct OutputActivity {
     last:Option<(String,Instant)>,
@@ -179,11 +190,18 @@ impl MediaController {
         } else {
             Self::sample(priority,&self.cover,&mut self.timeline.borrow_mut(),self.published.borrow().as_ref())
         };
-        if selected.as_ref().is_some_and(|(_,state)|state.playing){
-            *self.output.borrow_mut()=OutputActivity::default();
-        }else if let Some(active)=self.output.borrow_mut().update(crate::audio::audible_process(),Instant::now()){
-            self.published.replace(None);
-            return Some(active)
+        if selected.as_ref().is_some_and(|(_, state)| state.playing) {
+            *self.output.borrow_mut() = OutputActivity::default();
+        } else {
+            let audible = crate::audio::audible_process().filter(|proc_name| {
+                selected
+                    .as_ref()
+                    .is_none_or(|(_, state)| !process_matches_smtc(proc_name, &state.app_id))
+            });
+            if let Some(active) = self.output.borrow_mut().update(audible, Instant::now()) {
+                self.published.replace(None);
+                return Some(active);
+            }
         }
         let (session,state)=selected.unzip();
         self.published.replace(session);
@@ -407,6 +425,16 @@ mod tests {
         }
         let web=MediaState{app_id:"chrome".into(),title:"测试 - 哔哩哔哩".into(),..Default::default()};
         assert!(!web.supports_lyrics());
+    }
+
+    #[test]
+    fn paused_smtc_player_is_not_hijacked_by_its_own_wasapi_tail() {
+        assert!(process_matches_smtc("KuGou", "KuGou.exe"));
+        assert!(process_matches_smtc("kugou.exe", "KuGouMusic"));
+        assert!(process_matches_smtc("cloudmusic", "cloudmusic.exe"));
+        assert!(!process_matches_smtc("douyin", "KuGou.exe"));
+        assert!(!process_matches_smtc("KuGou", ""));
+        assert!(!process_matches_smtc("", "KuGou.exe"));
     }
 
     #[test]

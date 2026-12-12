@@ -653,6 +653,42 @@ impl LiquidGlassRenderer {
                 }
             }
 
+            // 2b-media. Diagonal cover-accent ambient wash while playing (island.py:1455-1466)
+            if frame.expanded_alpha < 0.05
+                && frame.compact_alpha > 0.01
+                && let Some(c) = frame.compact
+                && !c.quiet
+                && c.mode == crate::compact::CompactViewMode::Media
+                && c.media_playing
+                && let Some(accent) = c.accent
+            {
+                let a1 = (if frame.palette.dark { 44.0 } else { 32.0 } / 255.0)
+                    * frame.compact_alpha;
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: d2d_color(accent, a1),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.65,
+                        color: d2d_color(accent, 0.0),
+                    },
+                ];
+                unsafe {
+                    if let Some(amb) = make_linear_gradient(
+                        &self.d2d_ctx,
+                        &stops,
+                        D2D_POINT_2F { x: bb.x, y: bb.y },
+                        D2D_POINT_2F {
+                            x: bb.x + bb.w,
+                            y: bb.y + bb.h,
+                        },
+                    ) {
+                        self.d2d_ctx.FillGeometry(geom, &amb, None);
+                    }
+                }
+            }
+
             // 2c. Breathing glow band along anchored edge
             if frame.breath_alpha > 0.005 {
                 let (p0, p1) = match frame.edge {
