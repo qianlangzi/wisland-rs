@@ -103,6 +103,7 @@ impl PageKey {
 #[derive(Clone, Debug)]
 pub struct KnowledgeCardView {
     pub id: String,
+    pub image_path: Option<String>,
     pub title: String,
     pub preview: String,
     pub kind_label: String,
@@ -152,6 +153,8 @@ pub struct ExpandedRenderState {
     pub active_tab: PageKey,
     pub nav_from: PageKey,
     pub nav_progress: f32,
+    pub nav_velocity: f32,
+    pub nav_origin: Option<NavOrigin>,
     pub drag_tab: Option<PageKey>,
     pub drag_tab_x: f32,
     pub drag_tab_lift: f32,
@@ -165,6 +168,7 @@ pub struct ExpandedRenderState {
     pub knowledge_cards: Vec<KnowledgeCardView>,
     pub clipboard_cards: Vec<ClipboardCardView>,
     pub knowledge_offset: usize,
+    pub knowledge_total: usize,
     pub clipboard_scroll: f32,
     pub clipboard_hover: Option<ClipboardTarget>,
     pub clipboard_copied_id: Option<String>,
@@ -181,6 +185,8 @@ impl Default for ExpandedRenderState {
             active_tab: PageKey::Home,
             nav_from: PageKey::Home,
             nav_progress: 1.0,
+            nav_velocity: 0.0,
+            nav_origin: None,
             drag_tab: None,
             drag_tab_x: 0.0,
             drag_tab_lift: 0.0,
@@ -194,6 +200,7 @@ impl Default for ExpandedRenderState {
             knowledge_cards: Vec::new(),
             clipboard_cards: Vec::new(),
             knowledge_offset: 0,
+            knowledge_total: 0,
             clipboard_scroll: 0.0,
             clipboard_hover: None,
             clipboard_copied_id: None,
@@ -412,6 +419,52 @@ fn contains(r: RectF, pt: PointF) -> bool {
     pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h
 }
 
+/// Snapshot of an interrupted transition in body-local coordinates.
+#[derive(Clone, Debug)]
+pub struct NavOrigin {
+    pill: RectF,
+    tabs: Vec<(PageKey, RectF)>,
+}
+
+impl ExpandedRenderState {
+    pub fn retarget_nav(&mut self, previous: PageKey, width: f32) {
+        // A second wheel tick can arrive while the pill is still in flight.
+        // Keep both label positions and the current stretch across that tick.
+        self.nav_origin = if (self.nav_progress - 1.).abs() > 0.001 && self.drag_tab.is_none() {
+            let mut zones = ExpandedHitZones::default();
+            layout_nav(
+                RectF {
+                    w: width,
+                    ..Default::default()
+                },
+                self,
+                previous,
+                &mut zones,
+            );
+            zones.nav_pill.map(|pill| NavOrigin {
+                pill,
+                tabs: zones.tabs,
+            })
+        } else {
+            None
+        };
+        self.nav_from = previous;
+    }
+}
+
+pub(crate) fn elastic_pill(mut r: RectF, velocity: f32) -> RectF {
+    let speed = velocity.abs();
+    if speed > 25.0 {
+        let stretch = (speed * 0.012).min(12.0);
+        let squash = (speed * 0.002).min(1.6);
+        r.x -= stretch * if velocity > 0.0 { 0.75 } else { 0.25 };
+        r.w += stretch;
+        r.y += squash;
+        r.h -= squash * 2.0;
+    }
+    r
+}
+
 fn lerp_rect(start: RectF, end: RectF, amount: f32) -> RectF {
     let t_pos = amount.clamp(-0.12, 1.12);
     let t_size = amount.clamp(-0.04, 1.06);
@@ -482,6 +535,71 @@ fn tab_rects(body: RectF, tabs: &[PageKey], active: PageKey) -> Vec<(PageKey, Re
     output
 }
 
+fn layout_nav(
+    body: RectF,
+    state: &ExpandedRenderState,
+    active: PageKey,
+    zones: &mut ExpandedHitZones,
+) {
+    zones.tabs = tab_rects(body, &state.visible_tabs, active);
+    zones.nav_pill = zones
+        .tabs
+        .iter()
+        .find(|(page, _)| *page == active)
+        .map(|(_, rect)| *rect);
+    if (state.nav_progress - 1.0).abs() > 0.001 {
+        let normal;
+        let (previous, start) = if let Some(snapshot) = &state.nav_origin
+            && snapshot
+                .tabs
+                .iter()
+                .map(|(k, _)| k)
+                .eq(state.visible_tabs.iter())
+        {
+            (&snapshot.tabs, Some(snapshot.pill))
+        } else {
+            normal = tab_rects(
+                RectF {
+                    w: body.w,
+                    ..Default::default()
+                },
+                &state.visible_tabs,
+                state.nav_from,
+            );
+            let pill = normal
+                .iter()
+                .find(|(key, _)| *key == state.nav_from)
+                .map(|(_, r)| *r);
+            (&normal, pill)
+        };
+        let to_window = |r: RectF| RectF {
+            x: body.x + r.x,
+            y: body.y + r.y,
+            ..r
+        };
+        if let Some(start) = start.map(to_window)
+            && let Some(end) = zones.nav_pill
+        {
+            let mut pill = lerp_rect(start, end, state.nav_progress);
+            if state.drag_tab.is_none() {
+                pill = elastic_pill(pill, (end.x - start.x) * state.nav_velocity);
+                // A long jump should not bounce into the settings or search buttons.
+                pill.x = pill
+                    .x
+                    .clamp(start.x.min(end.x) - 7.0, start.x.max(end.x) + 7.0);
+            }
+            zones.nav_pill = Some(pill);
+        }
+        for ((_, current), (_, start)) in zones.tabs.iter_mut().zip(previous) {
+            *current = lerp_rect(
+                to_window(*start),
+                *current,
+                state.nav_progress.clamp(0.0, 1.0),
+            );
+        }
+    }
+}
+
 /// Computes layout hit zones for the expanded NavBar and active page (pure geometry, testable).
 pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> ExpandedHitZones {
     let mut zones = ExpandedHitZones::default();
@@ -507,26 +625,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         });
     }
 
-    zones.tabs = tab_rects(body, &state.visible_tabs, state.active_tab);
-    zones.nav_pill = zones
-        .tabs
-        .iter()
-        .find(|(page, _)| *page == state.active_tab)
-        .map(|(_, rect)| *rect);
-    if (state.nav_progress - 1.0).abs() > 0.001 {
-        let previous = tab_rects(body, &state.visible_tabs, state.nav_from);
-        if let Some(start) = previous
-            .iter()
-            .find(|(page, _)| *page == state.nav_from)
-            .map(|(_, rect)| *rect)
-            && let Some(end) = zones.nav_pill
-        {
-            zones.nav_pill = Some(lerp_rect(start, end, state.nav_progress));
-        }
-        for ((_, current), (_, start)) in zones.tabs.iter_mut().zip(previous) {
-            *current = lerp_rect(start, *current, state.nav_progress.clamp(0.0, 1.0));
-        }
-    }
+    layout_nav(body, state, state.active_tab, &mut zones);
 
     let content = RectF {
         x: body.x + PAD,
@@ -627,13 +726,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             let card_w = (content.w - col_gap) * 0.5;
             let card_h = 92.0;
             let start_y = content.y + filter_h + 8.0;
-            for (i, item) in state
-                .knowledge_cards
-                .iter()
-                .skip(state.knowledge_offset)
-                .take(6)
-                .enumerate()
-            {
+            for (i, item) in state.knowledge_cards.iter().take(6).enumerate() {
                 let col = (i % 2) as f32;
                 let row = (i / 2) as f32;
                 let r = RectF {
@@ -723,7 +816,7 @@ pub(crate) fn paint_expanded(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     brands: &BrandIcons,
-    images: &HomeImages,
+    images: &mut HomeImages,
     body: RectF,
     palette: &Palette,
     state: &ExpandedRenderState,
@@ -733,6 +826,13 @@ pub(crate) fn paint_expanded(
         return;
     }
     let zones = layout_expanded_hit_zones(body, state);
+    // Keep only visible previews resident, shared by Clipboard and Knowledge.
+    if matches!(state.active_tab, PageKey::Knowledge | PageKey::Clipboard) {
+        let paths = visible_images(state, &zones);
+        images.set_clipboard_images(ctx, &paths);
+    } else if !images.clips.is_empty() {
+        images.clips.clear();
+    }
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
 
@@ -943,7 +1043,7 @@ pub(crate) fn paint_expanded(
     }
     match state.active_tab {
         PageKey::Knowledge => {
-            paint_knowledge_page(ctx, formats, content, &zones, palette, state, alpha)
+            paint_knowledge_page(ctx, formats, images, content, &zones, palette, state, alpha)
         }
         PageKey::Clipboard => {
             paint_clipboard_page(ctx, formats, images, content, &zones, palette, state, alpha)
@@ -969,9 +1069,108 @@ pub(crate) fn paint_expanded(
     }
 }
 
+fn visible_images(state: &ExpandedRenderState, zones: &ExpandedHitZones) -> Vec<String> {
+    if state.active_tab == PageKey::Knowledge {
+        state
+            .knowledge_cards
+            .iter()
+            .take(zones.knowledge_cards.len())
+            .filter_map(|card| card.image_path.clone())
+            .collect()
+    } else {
+        state.clipboard_cards.iter().filter(|card| card.is_image &&
+            zones.clipboard_cards.iter().any(|(id,_)| id == &card.id))
+            .map(|card| card.image_path.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod motion_and_preview_tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_wheel_motion_continues_from_the_visible_pill() {
+        let body = RectF {
+            x: 116.,
+            y: 12.,
+            w: 640.,
+            h: 420.,
+        };
+        let mut state = ExpandedRenderState {
+            nav_from: PageKey::Home,
+            active_tab: PageKey::Weather,
+            nav_progress: 0.43,
+            nav_velocity: 4.,
+            ..Default::default()
+        };
+        let before = layout_expanded_hit_zones(body, &state);
+        state.active_tab = PageKey::Stocks;
+        state.retarget_nav(PageKey::Weather, body.w);
+        state.nav_progress = 0.;
+        state.nav_velocity = 0.;
+        let after = layout_expanded_hit_zones(body, &state);
+        assert!((after.nav_pill.unwrap().x - before.nav_pill.unwrap().x).abs() < 0.01);
+        assert_eq!(before.tabs.len(), after.tabs.len());
+        for ((_, pre), (_, post)) in before.tabs.iter().zip(&after.tabs) {
+            assert!((pre.x - post.x).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn stretch_trails_the_motion_and_settles_exactly() {
+        let r = RectF {
+            x: 50.,
+            y: 20.,
+            w: 76.,
+            h: 32.,
+        };
+        let right = elastic_pill(r, 1500.);
+        let left = elastic_pill(r, -1500.);
+        assert_eq!(elastic_pill(r, 0.), r);
+        assert!(right.w > r.w && right.h < r.h);
+        assert!(right.center().x < r.center().x && left.center().x > r.center().x);
+        assert_eq!(right.center().y, r.center().y);
+    }
+
+    #[test]
+    fn only_visible_knowledge_thumbnails_are_requested() {
+        let mut state = ExpandedRenderState {
+            active_tab: PageKey::Knowledge,
+            knowledge_offset: 2,
+            ..Default::default()
+        };
+        state.knowledge_cards = (2..8)
+            .map(|i| KnowledgeCardView {
+                id: i.to_string(),
+                image_path: Some(format!("{i}.png")),
+                title: String::new(),
+                preview: String::new(),
+                kind_label: "图片".into(),
+                state_label: String::new(),
+                state_tone: CardTone::Neutral,
+                tags: vec![],
+            })
+            .collect();
+        let zones = layout_expanded_hit_zones(
+            RectF {
+                x: 0.,
+                y: 0.,
+                w: 640.,
+                h: 466.,
+            },
+            &state,
+        );
+        assert_eq!(
+            visible_images(&state, &zones),
+            ["2.png", "3.png", "4.png", "5.png", "6.png", "7.png"]
+        );
+    }
+}
+
 fn paint_knowledge_page(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
+    images: &HomeImages,
     content: RectF,
     zones: &ExpandedHitZones,
     palette: &Palette,
@@ -1036,16 +1235,36 @@ fn paint_knowledge_page(
         return;
     }
 
-    for (card, (_, r)) in state
-        .knowledge_cards
-        .iter()
-        .skip(state.knowledge_offset)
-        .zip(&zones.knowledge_cards)
-    {
+    for (card, (_, r)) in state.knowledge_cards.iter().zip(&zones.knowledge_cards) {
         fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
+        let mut text_rect = *r;
+        if let Some(path) = &card.image_path {
+            let thumb = RectF {
+                x: r.x + 8.,
+                y: r.y + 8.,
+                w: 86.,
+                h: r.h - 16.,
+            };
+            fill_rounded(ctx, thumb, 9., d2d_color(palette.track, alpha));
+            if let Some(bitmap) = images.clips.get(path).and_then(Option::as_ref) {
+                draw_aspect_fit_rounded(ctx, bitmap, thumb, 9., alpha);
+            } else {
+                draw_text_aligned(
+                    ctx,
+                    &formats.label_sm,
+                    "预览不可用",
+                    thumb,
+                    text3,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+            text_rect.x += 92.;
+            text_rect.w -= 92.;
+        }
+        let r = &text_rect;
         draw_text_aligned(
             ctx,
-            &formats.body_medium,
+            &formats.home_track,
             &card.title,
             RectF {
                 x: r.x + 12.0,

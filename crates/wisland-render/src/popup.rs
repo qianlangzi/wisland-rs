@@ -3,9 +3,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-    D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -242,14 +241,7 @@ pub fn paint_popup_card(
                     color: d2d_color(c2, alpha),
                 },
             ];
-            if let Ok(coll) = ctx.CreateGradientStopCollection(
-                &stops,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                D2D1_EXTEND_MODE_CLAMP,
-                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-            ) {
+            if let Some((coll, opacity)) = crate::d2d::gradient_stops(formats, ctx, &stops) {
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: D2D_POINT_2F {
                         x: card.x,
@@ -261,6 +253,7 @@ pub fn paint_popup_card(
                     },
                 };
                 if let Ok(gb) = ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                    gb.SetOpacity(opacity);
                     ctx.FillRoundedRectangle(&rr, &gb);
                 }
             }
@@ -303,14 +296,7 @@ pub fn paint_popup_card(
                 },
             },
         ];
-        if let Ok(coll) = ctx.CreateGradientStopCollection(
-            &sheen_stops,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-            D2D1_EXTEND_MODE_CLAMP,
-            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-        ) {
+        if let Some((coll, opacity)) = crate::d2d::gradient_stops(formats, ctx, &sheen_stops) {
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F {
                     x: card.x,
@@ -322,6 +308,7 @@ pub fn paint_popup_card(
                 },
             };
             if let Ok(gb) = ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                gb.SetOpacity(opacity);
                 ctx.FillRoundedRectangle(&inner_rr, &gb);
             }
         }

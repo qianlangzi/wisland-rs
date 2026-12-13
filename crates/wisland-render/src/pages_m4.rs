@@ -3,9 +3,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-    D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -319,6 +318,7 @@ pub struct M4PagesData {
     pub msg_history: Vec<MessageHistoryRow>,
     pub stock_subtab: usize,
     pub stock_subtab_anim: f32,
+    pub stock_subtab_velocity: f32,
     pub stock_subtab_slide: f32,
     pub stock_market: usize,
     pub stock_market_anim: f32,
@@ -775,7 +775,10 @@ pub fn paint_stocks_page(
         h: 28.0,
     };
     fill_rr(ctx, track_r, 14.0, d2d_color(palette.track, alpha));
-    let active_pill = sliding_rect(&layout.subtabs, state.m4.stock_subtab_anim);
+    let active_pill = crate::expanded::elastic_pill(
+        sliding_rect(&layout.subtabs, state.m4.stock_subtab_anim),
+        (layout.subtabs[1].x - first.x) * state.m4.stock_subtab_velocity,
+    );
     fill_rr(ctx, active_pill, 14.0, d2d_color(palette.pill, alpha));
     stroke_rr(ctx, active_pill, 14.0, d2d_color(palette.rim1, 0.42 * alpha), 1.0);
     for (i, (lbl, r)) in tabs.iter().zip(layout.subtabs.iter()).enumerate() {
@@ -2549,6 +2552,7 @@ pub(crate) fn fill_circle(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_rr_linear_grad(
+    formats: &TextFormats,
     ctx: &ID2D1DeviceContext,
     r: RectF,
     radius: f32,
@@ -2578,19 +2582,13 @@ pub(crate) fn fill_rr_linear_grad(
         radiusY: radius,
     };
     unsafe {
-        if let Ok(sc) = ctx.CreateGradientStopCollection(
-            &stops,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-            D2D1_EXTEND_MODE_CLAMP,
-            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-        ) {
+        if let Some((sc, opacity)) = crate::d2d::gradient_stops(formats, ctx, &stops) {
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: x0, y: r.y },
                 endPoint: D2D_POINT_2F { x: x1, y: r.y },
             };
             if let Ok(gb) = ctx.CreateLinearGradientBrush(&props, None, &sc) {
+                gb.SetOpacity(opacity);
                 ctx.FillRoundedRectangle(&rr, &gb);
             }
         }

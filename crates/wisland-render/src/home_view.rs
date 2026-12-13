@@ -165,7 +165,7 @@ pub(crate) fn paint_home_page(
     alpha: f32,
 ) {
     paint_player(ctx, formats, images, layout, palette, view, alpha);
-    paint_pet(ctx, layout.pet.center(), palette, view, alpha);
+    paint_pet(ctx, formats, layout.pet.center(), palette, view, alpha);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
             if view.pinned { "常驻展开" } else { "悬停展开" }, view.pinned),
@@ -208,10 +208,17 @@ fn paint_player(
             ];
             let c = cover.center();
             unsafe {
-                if let Some(brush) = make_radial_gradient(ctx, &stops, point(c.x, c.y + 6.0), size * 0.8) {
-                    ctx.FillEllipse(&D2D1_ELLIPSE {
-                        point: point(c.x, c.y + 5.0), radiusX: size * 0.8, radiusY: size * 0.8,
-                    }, &brush);
+                if let Some(brush) =
+                    make_radial_gradient(formats, ctx, &stops, point(c.x, c.y + 6.0), size * 0.8)
+                {
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point(c.x, c.y + 5.0),
+                            radiusX: size * 0.8,
+                            radiusY: size * 0.8,
+                        },
+                        &brush,
+                    );
                 }
             }
         }
@@ -407,7 +414,7 @@ fn paint_launchers(
     unsafe { ctx.PopAxisAlignedClip() };
 }
 
-fn paint_pet(ctx: &ID2D1DeviceContext, center: PointF, palette: &Palette, view: &HomeView, alpha: f32) {
+fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, palette: &Palette, view: &HomeView, alpha: f32) {
     use PetMood::*;
     use PathCmd::*;
     let s = 2.3;
@@ -466,12 +473,17 @@ fn paint_pet(ctx: &ID2D1DeviceContext, center: PointF, palette: &Palette, view: 
                 D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(glow, 0.0) },
             ];
             unsafe {
-                if let Some(brush) = make_radial_gradient(ctx, &stops, point(ex, y), w.max(full_h) * 0.85) {
-                    ctx.FillEllipse(&D2D1_ELLIPSE {
-                        point: point(ex, y),
-                        radiusX: w * 0.95,
-                        radiusY: full_h * 0.75 + 3.0 * s,
-                    }, &brush);
+                if let Some(brush) =
+                    make_radial_gradient(formats, ctx, &stops, point(ex, y), w.max(full_h) * 0.85)
+                {
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point(ex, y),
+                            radiusX: w * 0.95,
+                            radiusY: full_h * 0.75 + 3.0 * s,
+                        },
+                        &brush,
+                    );
                 }
             }
         }

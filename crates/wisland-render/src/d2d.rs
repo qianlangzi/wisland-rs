@@ -98,6 +98,7 @@ pub struct LiquidGlassRenderer {
     target_bitmap: Option<ID2D1Bitmap1>,
     blur_effect: Option<ID2D1Effect>,
     backdrop_bitmap: Option<ID2D1Bitmap1>,
+    contours: Option<(IslandPaths, Vec<ID2D1PathGeometry>)>,
     adapter_name: String,
     phys_width: u32,
     phys_height: u32,
@@ -207,6 +208,7 @@ impl LiquidGlassRenderer {
             target_bitmap: None,
             blur_effect: None,
             backdrop_bitmap: None,
+            contours: None,
             adapter_name: self.adapter_name.clone(),
             phys_width: width.max(1),
             phys_height: height.max(1),
@@ -304,6 +306,14 @@ impl LiquidGlassRenderer {
             let std_dev: f32 = 3.5;
             let border_hard: u32 = 1; // D2D1_BORDER_MODE_HARD
             unsafe {
+                use windows::Win32::Graphics::Direct2D::{
+                    D2D1_PROPERTY_CACHED, D2D1_PROPERTY_TYPE_BOOL,
+                };
+                let _ = effect.SetValue(
+                    D2D1_PROPERTY_CACHED.0 as u32,
+                    D2D1_PROPERTY_TYPE_BOOL,
+                    &1u32.to_ne_bytes(),
+                );
                 let _ = effect.SetValue(
                     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
                     D2D1_PROPERTY_TYPE_FLOAT,
@@ -330,6 +340,7 @@ impl LiquidGlassRenderer {
             target_bitmap: None,
             blur_effect,
             backdrop_bitmap: None,
+            contours: None,
             adapter_name,
             phys_width: phys_width.max(1),
             phys_height: phys_height.max(1),
@@ -370,20 +381,37 @@ impl LiquidGlassRenderer {
     pub fn resize(&mut self, phys_width: u32, phys_height: u32, dpi_scale: f32) {
         let w = phys_width.max(1);
         let h = phys_height.max(1);
-        if self.phys_width == w && self.phys_height == h {
+        if self.phys_width == w && self.phys_height == h && self.target_bitmap.is_some() {
             return;
         }
-        self.phys_width = w;
-        self.phys_height = h;
         unsafe {
             self.d2d_ctx.SetTarget(None);
             self.target_bitmap = None;
+            let previous_area = u64::from(self.phys_width) * u64::from(self.phys_height);
             if self
                 .swap_chain
                 .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())
                 .is_ok()
             {
-                let _ = self.bind_swapchain_target(96.0 * dpi_scale.max(0.5));
+                self.phys_width = w;
+                self.phys_height = h;
+            }
+            // ResizeBuffers can leave entire retired surfaces in the driver pool.
+            // Reclaim them on collapse, never on animation frames or minor resizes.
+            if u64::from(w) * u64::from(h) <= previous_area / 2 {
+                self.trim_unused_surfaces();
+            }
+            if let Err(err) = self.bind_swapchain_target(96.0 * dpi_scale.max(0.5)) {
+                tracing::warn!(%err, "could not rebind resized render target");
+            }
+        }
+    }
+
+    pub fn trim_unused_surfaces(&self) {
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+        if let Ok(device) = self._d3d_device.cast::<IDXGIDevice3>() {
+            unsafe {
+                device.Trim();
             }
         }
     }
@@ -407,6 +435,17 @@ impl LiquidGlassRenderer {
         };
         let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height };
         unsafe {
+            if let Some(bmp) = &self.backdrop_bitmap
+                && bmp.GetPixelSize() == size
+                && bmp
+                    .CopyFromMemory(None, rgba.as_ptr().cast(), width * 4)
+                    .is_ok()
+            {
+                if let Some(effect) = &self.blur_effect {
+                    effect.SetInput(0, bmp, true);
+                }
+                return;
+            }
             if let Ok(bmp) =
                 self.d2d_ctx
                     .CreateBitmap(size, Some(rgba.as_ptr().cast()), width * 4, &props)
@@ -432,41 +471,34 @@ impl LiquidGlassRenderer {
             }));
         }
 
-        let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(2);
-        let body_g = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 0.0));
-        let neck_g = frame
-            .paths
-            .neck
-            .as_deref()
-            .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 0.0)));
-        if let Some(unified) = combine_union(&self.d2d_factory, body_g, neck_g) {
-            geoms.push(unified);
-        }
-        if let Some(drip) = &frame.paths.drip {
-            if let Some(g) = build_d2d_path(&self.d2d_factory, drip, (0.0, 0.0)) {
-                geoms.push(g);
-            }
-        }
-
-        // 1. 3-layer soft drop shadow matching island.py::_stroke_shadow (on unified contour)
-        let shadow_body = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 1.5));
-        let shadow_neck = frame
-            .paths
-            .neck
-            .as_deref()
-            .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 1.5)));
-        let shadow_geoms: Vec<ID2D1PathGeometry> = [
-            combine_union(&self.d2d_factory, shadow_body, shadow_neck),
-            frame
+        if self
+            .contours
+            .as_ref()
+            .is_none_or(|(paths, _)| paths != frame.paths)
+        {
+            let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(2);
+            let body_g = build_d2d_path(&self.d2d_factory, &frame.paths.body, (0.0, 0.0));
+            let neck_g = frame
                 .paths
-                .drip
+                .neck
                 .as_deref()
-                .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 1.5))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for sg in &shadow_geoms {
+                .and_then(|p| build_d2d_path(&self.d2d_factory, p, (0.0, 0.0)));
+            if let Some(unified) = combine_union(&self.d2d_factory, body_g, neck_g) {
+                geoms.push(unified);
+            }
+            if let Some(drip) = &frame.paths.drip {
+                if let Some(g) = build_d2d_path(&self.d2d_factory, drip, (0.0, 0.0)) {
+                    geoms.push(g);
+                }
+            }
+            self.contours = Some((frame.paths.clone(), geoms));
+        }
+        let (_, geoms) = self.contours.as_ref().expect("frame contours");
+        // Reuse the same unified path for the offset shadow and the glass.
+        unsafe {
+            self.d2d_ctx.SetTransform(&Matrix3x2::translation(0., 1.5));
+        }
+        for sg in geoms {
             for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
                 let col = D2D1_COLOR_F {
                     r: 0.0,
@@ -482,83 +514,86 @@ impl LiquidGlassRenderer {
             }
         }
 
+        unsafe {
+            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+        }
+
         // 2. Blurred backdrop + theme tint fill + vertical sheen + breathing glow clipped to liquid contour
         let bb = frame.body_rect;
+        // Limit both mask layers to visible geometry and let D2D recycle their storage.
+        let bounds = frame.paths.bounds(bb);
+        let mask_bounds = D2D_RECT_F {
+            left: bounds.x - 2.0,
+            top: bounds.y - 2.0,
+            right: bounds.x + bounds.w + 2.0,
+            bottom: bounds.y + bounds.h + 2.0,
+        };
         let has_backdrop =
             frame.use_backdrop && self.blur_effect.is_some() && self.backdrop_bitmap.is_some();
-        for geom in &geoms {
+        for geom in geoms {
             // 2a. Blurred backdrop if active; otherwise neutral fallback matching island.py:1561
             if has_backdrop {
                 if let (Some(effect), Some(bmp)) = (&self.blur_effect, &self.backdrop_bitmap) {
                     unsafe {
-                        if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
-                            let lp = D2D1_LAYER_PARAMETERS1 {
-                                contentBounds: D2D_RECT_F {
-                                    left: 0.0,
-                                    top: 0.0,
-                                    right: frame.viewport_logical.0,
-                                    bottom: frame.viewport_logical.1,
-                                },
-                                geometricMask: std::mem::ManuallyDrop::new(Some(
-                                    geom.clone().into(),
-                                )),
-                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                maskTransform: Matrix3x2::identity(),
-                                opacity: 1.0,
-                                ..Default::default()
-                            };
-                            self.d2d_ctx.PushLayer(&lp, &layer);
-                            if let Ok(out_img) = effect.GetOutput() {
-                                if let Ok(bounds) = self.d2d_ctx.GetImageLocalBounds(&out_img) {
-                                    let bw = bounds.right - bounds.left;
-                                    let bh = bounds.bottom - bounds.top;
-                                    if bw > 1.0 && bh > 1.0 {
-                                        let sx = frame.viewport_logical.0 / bw;
-                                        let sy = frame.viewport_logical.1 / bh;
-                                        self.d2d_ctx.SetTransform(&Matrix3x2 {
-                                            M11: sx,
-                                            M12: 0.0,
-                                            M21: 0.0,
-                                            M22: sy,
-                                            M31: -bounds.left * sx,
-                                            M32: -bounds.top * sy,
-                                        });
-                                        self.d2d_ctx.DrawImage(
-                                            &out_img,
-                                            None,
-                                            None,
-                                            D2D1_INTERPOLATION_MODE_LINEAR,
-                                            Default::default(),
-                                        );
-                                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
-                                    }
-                                } else {
-                                    let sz = bmp.GetSize();
-                                    if sz.width > 0.0 && sz.height > 0.0 {
-                                        let sx = frame.viewport_logical.0 / sz.width;
-                                        let sy = frame.viewport_logical.1 / sz.height;
-                                        self.d2d_ctx.SetTransform(&Matrix3x2 {
-                                            M11: sx,
-                                            M12: 0.0,
-                                            M21: 0.0,
-                                            M22: sy,
-                                            M31: 0.0,
-                                            M32: 0.0,
-                                        });
-                                        self.d2d_ctx.DrawImage(
-                                            &out_img,
-                                            None,
-                                            None,
-                                            D2D1_INTERPOLATION_MODE_LINEAR,
-                                            Default::default(),
-                                        );
-                                        self.d2d_ctx.SetTransform(&Matrix3x2::identity());
-                                    }
+                        let lp = D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: mask_bounds,
+                            geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: 1.0,
+                            ..Default::default()
+                        };
+                        self.d2d_ctx.PushLayer(&lp, None);
+                        if let Ok(out_img) = effect.GetOutput() {
+                            if let Ok(bounds) = self.d2d_ctx.GetImageLocalBounds(&out_img) {
+                                let bw = bounds.right - bounds.left;
+                                let bh = bounds.bottom - bounds.top;
+                                if bw > 1.0 && bh > 1.0 {
+                                    let sx = frame.viewport_logical.0 / bw;
+                                    let sy = frame.viewport_logical.1 / bh;
+                                    self.d2d_ctx.SetTransform(&Matrix3x2 {
+                                        M11: sx,
+                                        M12: 0.0,
+                                        M21: 0.0,
+                                        M22: sy,
+                                        M31: -bounds.left * sx,
+                                        M32: -bounds.top * sy,
+                                    });
+                                    self.d2d_ctx.DrawImage(
+                                        &out_img,
+                                        None,
+                                        None,
+                                        D2D1_INTERPOLATION_MODE_LINEAR,
+                                        Default::default(),
+                                    );
+                                    self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                                }
+                            } else {
+                                let sz = bmp.GetSize();
+                                if sz.width > 0.0 && sz.height > 0.0 {
+                                    let sx = frame.viewport_logical.0 / sz.width;
+                                    let sy = frame.viewport_logical.1 / sz.height;
+                                    self.d2d_ctx.SetTransform(&Matrix3x2 {
+                                        M11: sx,
+                                        M12: 0.0,
+                                        M21: 0.0,
+                                        M22: sy,
+                                        M31: 0.0,
+                                        M32: 0.0,
+                                    });
+                                    self.d2d_ctx.DrawImage(
+                                        &out_img,
+                                        None,
+                                        None,
+                                        D2D1_INTERPOLATION_MODE_LINEAR,
+                                        Default::default(),
+                                    );
+                                    self.d2d_ctx.SetTransform(&Matrix3x2::identity());
                                 }
                             }
-                            self.d2d_ctx.PopLayer();
-                            let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
                         }
+                        self.d2d_ctx.PopLayer();
+                        let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
                     }
                 }
             } else {
@@ -584,6 +619,7 @@ impl LiquidGlassRenderer {
                         },
                     ];
                     if let Some(gb) = make_linear_gradient(
+                        &self.formats,
                         &self.d2d_ctx,
                         &stops,
                         D2D_POINT_2F { x: bb.x, y: bb.y },
@@ -618,6 +654,7 @@ impl LiquidGlassRenderer {
                     },
                 ];
                 if let Some(sb) = make_linear_gradient(
+                    &self.formats,
                     &self.d2d_ctx,
                     &sheen_stops,
                     D2D_POINT_2F { x: 0.0, y: bb.y },
@@ -655,7 +692,9 @@ impl LiquidGlassRenderer {
                         y: bb.y + bb.h * 0.42,
                     };
                     let rad = (bb.w.max(bb.h) * 0.55).max(80.0);
-                    if let Some(gb) = make_radial_gradient(&self.d2d_ctx, &stops, origin, rad) {
+                    if let Some(gb) =
+                        make_radial_gradient(&self.formats, &self.d2d_ctx, &stops, origin, rad)
+                    {
                         self.d2d_ctx.FillGeometry(geom, &gb, None);
                     }
                 }
@@ -684,6 +723,7 @@ impl LiquidGlassRenderer {
                 ];
                 unsafe {
                     if let Some(amb) = make_linear_gradient(
+                        &self.formats,
                         &self.d2d_ctx,
                         &stops,
                         D2D_POINT_2F { x: bb.x, y: bb.y },
@@ -743,7 +783,9 @@ impl LiquidGlassRenderer {
                     })
                     .collect();
                 unsafe {
-                    if let Some(gb) = make_linear_gradient(&self.d2d_ctx, &stops, p0, p1) {
+                    if let Some(gb) =
+                        make_linear_gradient(&self.formats, &self.d2d_ctx, &stops, p0, p1)
+                    {
                         self.d2d_ctx.FillGeometry(geom, &gb, None);
                     }
                 }
@@ -768,6 +810,7 @@ impl LiquidGlassRenderer {
                     },
                 ];
                 if let Some(rb) = make_linear_gradient(
+                    &self.formats,
                     &self.d2d_ctx,
                     &rim_stops,
                     D2D_POINT_2F { x: 0.0, y: bb.y },
@@ -813,8 +856,14 @@ impl LiquidGlassRenderer {
                             D2D1_GRADIENT_STOP{position:0.,color:d2d_color(accent,strength*frame.compact_alpha)},
                             D2D1_GRADIENT_STOP{position:1.,color:d2d_color(accent,0.)},
                         ];
-                        if let Some(brush)=make_radial_gradient(&self.d2d_ctx,&stops,pt,(bb.w.max(bb.h)*0.42).max(70.)){
-                            self.d2d_ctx.DrawGeometry(geom,&brush,1.4,None);
+                        if let Some(brush) = make_radial_gradient(
+                            &self.formats,
+                            &self.d2d_ctx,
+                            &stops,
+                            pt,
+                            (bb.w.max(bb.h) * 0.42).max(70.),
+                        ) {
+                            self.d2d_ctx.DrawGeometry(geom, &brush, 1.4, None);
                         }
                     }
                     let shimmer_a =
@@ -829,9 +878,13 @@ impl LiquidGlassRenderer {
                             color: d2d_color(Rgba::new(255, 255, 255, 0), 1.0),
                         },
                     ];
-                    if let Some(rad) =
-                        make_radial_gradient(&self.d2d_ctx, &shimmer_stops, pt, radius)
-                    {
+                    if let Some(rad) = make_radial_gradient(
+                        &self.formats,
+                        &self.d2d_ctx,
+                        &shimmer_stops,
+                        pt,
+                        radius,
+                    ) {
                         self.d2d_ctx.DrawGeometry(geom, &rad, 1.0, None);
                     }
                 }
@@ -846,24 +899,17 @@ impl LiquidGlassRenderer {
         > = None;
         if let Some(geom) = clip_geom {
             unsafe {
-                if let Ok(layer) = self.d2d_ctx.CreateLayer(None) {
-                    let lp = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: D2D_RECT_F {
-                            left: 0.0,
-                            top: 0.0,
-                            right: frame.viewport_logical.0,
-                            bottom: frame.viewport_logical.1,
-                        },
-                        geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: 1.0,
-                        ..Default::default()
-                    };
-                    self.d2d_ctx.PushLayer(&lp, &layer);
-                    mask_slot = Some(lp.geometricMask);
-                    pushed_clip = true;
-                }
+                let lp = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: mask_bounds,
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    ..Default::default()
+                };
+                self.d2d_ctx.PushLayer(&lp, None);
+                mask_slot = Some(lp.geometricMask);
+                pushed_clip = true;
             }
         }
 
@@ -887,7 +933,7 @@ impl LiquidGlassRenderer {
                 &self.d2d_ctx,
                 &self.formats,
                 &self.brands,
-                &self.home_images,
+                &mut self.home_images,
                 frame.body_rect,
                 &frame.palette,
                 expanded,
@@ -895,6 +941,9 @@ impl LiquidGlassRenderer {
             );
         }
 
+        if frame.expanded.is_none() && !self.home_images.clips.is_empty() {
+            self.home_images.clips.clear();
+        }
         if pushed_clip {
             unsafe {
                 self.d2d_ctx.PopLayer();
@@ -1092,52 +1141,104 @@ fn combine_union(
     }
 }
 
+use windows::Win32::Graphics::Direct2D::ID2D1GradientStopCollection1;
+
+#[derive(Default)]
+pub(crate) struct GradientCache {
+    device: Option<ID2D1Device>,
+    entries: Vec<(Vec<D2D1_GRADIENT_STOP>, ID2D1GradientStopCollection1)>,
+}
+
+// Collections own GPU textures. Share them across main/popup contexts using
+// the same device, and release all COM references before the UI thread exits.
+pub(crate) fn gradient_stops(
+    formats: &TextFormats,
+    ctx: &ID2D1DeviceContext,
+    stops: &[D2D1_GRADIENT_STOP],
+) -> Option<(ID2D1GradientStopCollection1, f32)> {
+    let device = unsafe { ctx.GetDevice().ok()? };
+    let opacity = stops.iter().map(|s| s.color.a).fold(0.0_f32, f32::max);
+    if opacity <= 0.0 {
+        return None;
+    }
+    let mut cache = formats.gradients.borrow_mut();
+    if cache.device.as_ref() != Some(&device) {
+        cache.entries.clear();
+        cache.device = Some(device);
+    }
+    let hit = cache.entries.iter().position(|(key, _)| {
+        key.len() == stops.len()
+            && key.iter().zip(stops).all(|(a, b)| {
+                a.position == b.position
+                    && a.color.r == b.color.r
+                    && a.color.g == b.color.g
+                    && a.color.b == b.color.b
+                    && (a.color.a * opacity - b.color.a).abs() < 0.00001
+            })
+    });
+    if let Some(i) = hit {
+        let texture = cache.entries[i].1.clone();
+        cache.entries[i..].rotate_left(1);
+        return Some((texture, opacity));
+    }
+    let mut normalized = stops.to_vec();
+    for stop in &mut normalized {
+        stop.color.a /= opacity;
+    }
+    let collection = unsafe {
+        ctx.CreateGradientStopCollection(
+            &normalized,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        )
+        .ok()?
+    };
+    if cache.entries.len() == 32 {
+        cache.entries.remove(0);
+    }
+    cache.entries.push((normalized, collection.clone()));
+    Some((collection, opacity))
+}
+
 unsafe fn make_linear_gradient(
+    formats: &TextFormats,
     ctx: &ID2D1DeviceContext,
     stops: &[D2D1_GRADIENT_STOP],
     start: D2D_POINT_2F,
     end: D2D_POINT_2F,
 ) -> Option<ID2D1LinearGradientBrush> {
-    let sc = unsafe {
-        ctx.CreateGradientStopCollection(
-            stops,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-            D2D1_EXTEND_MODE_CLAMP,
-            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-        )
-        .ok()?
-    };
+    let (sc, opacity) = gradient_stops(formats, ctx, stops)?;
     let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
         startPoint: start,
         endPoint: end,
     };
-    unsafe { ctx.CreateLinearGradientBrush(&props, None, &sc).ok() }
+    unsafe {
+        let brush = ctx.CreateLinearGradientBrush(&props, None, &sc).ok()?;
+        brush.SetOpacity(opacity);
+        Some(brush)
+    }
 }
 
 pub(crate) unsafe fn make_radial_gradient(
+    formats: &TextFormats,
     ctx: &ID2D1DeviceContext,
     stops: &[D2D1_GRADIENT_STOP],
     center: D2D_POINT_2F,
     radius: f32,
 ) -> Option<ID2D1RadialGradientBrush> {
-    let sc = unsafe {
-        ctx.CreateGradientStopCollection(
-            stops,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-            D2D1_EXTEND_MODE_CLAMP,
-            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-        )
-        .ok()?
-    };
+    let (sc, opacity) = gradient_stops(formats, ctx, stops)?;
     let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
         center,
         gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
         radiusX: radius,
         radiusY: radius,
     };
-    unsafe { ctx.CreateRadialGradientBrush(&props, None, &sc).ok() }
+    unsafe {
+        let brush = ctx.CreateRadialGradientBrush(&props, None, &sc).ok()?;
+        brush.SetOpacity(opacity);
+        Some(brush)
+    }
 }

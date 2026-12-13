@@ -129,6 +129,49 @@ fn store_deduplicates_and_keeps_the_original_file() {
 }
 
 #[test]
+fn card_pages_match_search_order_and_keep_previews_bounded() {
+    let dir = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&dir.0).unwrap();
+    for i in 0..11 {
+        let text = format!("第{i}项 {} 末尾关键字", "内容".repeat(200));
+        store
+            .enqueue_text(&text, None, &["分类".into()], "")
+            .unwrap();
+    }
+    let tasks = store.list_active(None, None).unwrap();
+    for (request, offset) in [(0, 0), (2, 2), (100, 6)] {
+        let page = store
+            .card_page("末尾关键字 分类", Some("text"), false, request)
+            .unwrap();
+        assert_eq!(page.total, 11);
+        assert_eq!(page.offset, offset);
+        assert_eq!(
+            page.cards.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            tasks
+                .iter()
+                .skip(offset)
+                .take(6)
+                .map(|t| &t.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            page.cards
+                .iter()
+                .all(|card| card.preview.chars().count() == 44)
+        );
+    }
+    assert_eq!(
+        store.card_page("", Some("image"), false, 0).unwrap().total,
+        0
+    );
+    store.soft_remove(&tasks[0].id).unwrap();
+    let removed = store.card_page("", None, true, 20).unwrap();
+    assert_eq!((removed.offset, removed.total), (0, 1));
+    assert_eq!(removed.cards[0].id, tasks[0].id);
+    assert_eq!(store.card_page("", None, false, 6).unwrap().offset, 4);
+}
+
+#[test]
 fn store_searches_edits_and_soft_removes() {
     let directory = TempDir::new();
     let database = directory.0.join("knowledge.db");

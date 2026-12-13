@@ -165,6 +165,44 @@ pub struct KnowledgeStore {
     organize: bool,
 }
 
+/// A bounded projection for scrolling. Only the current page's metadata
+/// and short text excerpts are retained by the desktop UI.
+pub struct CardPage {
+    pub offset: usize,
+    pub total: usize,
+    pub cards: Vec<CardData>,
+}
+
+pub struct CardData {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub state: TaskState,
+    pub error: String,
+    pub disposition: String,
+    pub cancel_pending: bool,
+    pub user_tags: Vec<String>,
+    pub title: Option<String>,
+    pub ai_tags: Vec<String>,
+    pub preview: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct CardResult {
+    title: Option<String>,
+    tags: Vec<String>,
+    summary: Option<String>,
+    warning: Option<String>,
+}
+
+const FILTER: &str = "FROM tasks WHERE (disposition IN ('trash','removed'))=?3
+    AND (?1 IS NULL OR kind=?1)
+    AND (?2='[]' OR NOT EXISTS (
+        SELECT 1 FROM json_each(?2) WHERE instr(coalesce(search_text,''),value)=0
+    ))";
+
 impl KnowledgeStore {
     pub fn set_organizer_enabled(&mut self, enabled: bool) {
         self.organize = enabled;
@@ -256,16 +294,20 @@ impl KnowledgeStore {
     }
 
     fn resolve_source(&self, mut task: KnowledgeTask) -> KnowledgeTask {
-        if let Some(filename) = task.path.file_name() {
+        task.path = self.source_path(task.path);
+        task
+    }
+
+    fn source_path(&self, path: PathBuf) -> PathBuf {
+        if let Some(filename) = path.file_name() {
             for directory in [self.root.clone(), self.root.join("files")] {
                 let candidate = directory.join(filename);
                 if fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
-                    task.path = candidate;
-                    break;
+                    return candidate;
                 }
             }
         }
-        task
+        path
     }
 
     pub fn enqueue_text(
@@ -511,6 +553,70 @@ impl KnowledgeStore {
         self.list_materials(query, None, true)
     }
 
+    pub fn card_page(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        removed: bool,
+        offset: usize,
+    ) -> Result<CardPage, KnowledgeError> {
+        let terms = serde_json::to_string(&fold(query).split_whitespace().collect::<Vec<_>>())?;
+        let filter = kind.filter(|v| !v.is_empty());
+        let tx = self.db.unchecked_transaction()?;
+        let total: usize = tx.query_row(
+            &format!("SELECT count(*) {FILTER}"),
+            params![filter, terms, removed],
+            |row| row.get(0),
+        )?;
+        let offset = offset.min(total.saturating_sub(6).div_ceil(2) * 2);
+        let mut cards = Vec::with_capacity(6);
+        {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT id,kind,name,path,state,error,disposition,
+                cancel_pending,user_tags,result,substr(body,1,44),substr(edited_body,1,44)
+                {FILTER} ORDER BY created DESC,id DESC LIMIT 6 OFFSET ?4"
+            ))?;
+            let mut rows = stmt.query(params![filter, terms, removed, offset])?;
+            while let Some(row) = rows.next()? {
+                let result: CardResult =
+                    serde_json::from_str(row.get_ref(9)?.as_str().unwrap_or_default())
+                        .unwrap_or_default();
+                let kind: String = row.get(1)?;
+                let path = PathBuf::from(row.get::<_, String>(3)?);
+                let preview = row
+                    .get::<_, Option<String>>(11)?
+                    .filter(|s| !s.is_empty())
+                    .or(result.summary.filter(|s| !s.is_empty()))
+                    .or(result.warning)
+                    .unwrap_or(row.get(10)?);
+                cards.push(CardData {
+                    id: row.get(0)?,
+                    path: if kind == "image" {
+                        self.source_path(path)
+                    } else {
+                        path
+                    },
+                    kind,
+                    name: row.get(2)?,
+                    state: row.get::<_, String>(4)?.parse()?,
+                    error: row.get(5)?,
+                    disposition: row.get(6)?,
+                    cancel_pending: row.get(7)?,
+                    user_tags: serde_json::from_str(&row.get::<_, String>(8)?)?,
+                    title: result.title,
+                    ai_tags: result.tags,
+                    preview,
+                });
+            }
+        }
+        tx.commit()?;
+        Ok(CardPage {
+            offset,
+            total,
+            cards,
+        })
+    }
+
     fn list_materials(
         &self,
         query: Option<&str>,
@@ -519,10 +625,9 @@ impl KnowledgeStore {
     ) -> Result<Vec<KnowledgeTask>, KnowledgeError> {
         let query = fold(query.unwrap_or_default());
         let terms = serde_json::to_string(&query.split_whitespace().collect::<Vec<_>>())?;
-        let mut statement = self.db.prepare("SELECT * FROM tasks WHERE (disposition IN ('trash','removed'))=?3
-            AND (?1 IS NULL OR kind=?1)
-            AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(coalesce(search_text,''),value)=0)
-            ORDER BY created DESC,id DESC")?;
+        let mut statement = self
+            .db
+            .prepare(&format!("SELECT * {FILTER} ORDER BY created DESC,id DESC"))?;
         let tasks = statement
             .query_map(
                 params![kind_filter.filter(|kind| !kind.is_empty()), terms, removed],

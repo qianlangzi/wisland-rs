@@ -254,6 +254,7 @@ impl CompactRenderState {
 
 #[derive(Clone)]
 pub struct TextFormats {
+    pub(crate) gradients: std::rc::Rc<std::cell::RefCell<crate::d2d::GradientCache>>,
     side_caption: side_caption::SideCaption,
     pub time_bold: IDWriteTextFormat,
     pub nav_bold: IDWriteTextFormat,
@@ -367,6 +368,7 @@ impl TextFormats {
             }, &clip_ellipsis)?;
         }
         Ok(Self {
+            gradients: Default::default(),
             side_caption: side_caption::SideCaption::new(
                 dwrite,
                 make(ui_family, 10.5, DWRITE_FONT_WEIGHT_MEDIUM)?,

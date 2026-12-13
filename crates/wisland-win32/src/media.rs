@@ -109,8 +109,9 @@ pub fn select_session_index(
 #[derive(Default)]
 pub struct MediaController {
     cover: Mutex<CoverCache>,
-    published:RefCell<Option<Session>>,
-    output:RefCell<OutputActivity>,
+    published: RefCell<Option<Session>>,
+    manager: RefCell<Option<Manager>>,
+    output: RefCell<OutputActivity>,
     // Release UIA references before uninitializing this worker's apartment.
     timeline: std::cell::RefCell<kugou::Timeline>,
     apartment: std::cell::OnceCell<Option<Apartment>>,
@@ -186,9 +187,15 @@ impl MediaController {
             .is_none()
         {
             let cache = &self.cover;
-            crate::on_winrt(||Self::sample(priority,cache,&mut kugou::Timeline::default(),None)).flatten()
+            crate::on_winrt(||Self::sample(priority,cache,&mut kugou::Timeline::default(),None,&mut None)).flatten()
         } else {
-            Self::sample(priority,&self.cover,&mut self.timeline.borrow_mut(),self.published.borrow().as_ref())
+            Self::sample(
+                priority,
+                &self.cover,
+                &mut self.timeline.borrow_mut(),
+                self.published.borrow().as_ref(),
+                &mut self.manager.borrow_mut(),
+            )
         };
         if selected.as_ref().is_some_and(|(_, state)| state.playing) {
             *self.output.borrow_mut() = OutputActivity::default();
@@ -212,9 +219,10 @@ impl MediaController {
         priority: &[String],
         cover_cache: &Mutex<CoverCache>,
         native: &mut kugou::Timeline,
-        previous:Option<&Session>,
-    ) -> Option<(Session,MediaState)> {
-        let (session, properties) = selected_session(priority,previous)?;
+        previous: Option<&Session>,
+        manager: &mut Option<Manager>,
+    ) -> Option<(Session, MediaState)> {
+        let (session, properties) = selected_session(priority, previous, manager)?;
         let mut state = MediaState {
             app_id: app_id(&session),
             ..MediaState::default()
@@ -272,7 +280,7 @@ impl MediaController {
             }
         }
         if kugou::matches(&state.app_id)
-            && let Some((position, duration, seekable)) = native.sample()
+            && let Some((position, duration, seekable)) = native.sample(state.playing)
         {
             state.position_s = position;
             state.duration_s = duration;
@@ -353,7 +361,7 @@ fn control(
     action: fn(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
 ) -> bool {
     crate::on_winrt(|| {
-        let (session, _) = selected_session(priority,None)?;
+        let (session, _) = selected_session(priority, None, &mut None)?;
         action(&session).ok()?.get().ok()
     })
     .flatten()
@@ -377,12 +385,20 @@ fn properties(session: &Session) -> Option<Properties> {
     session.TryGetMediaPropertiesAsync().ok()?.get().ok()
 }
 
-fn selected_session(priority:&[String],previous:Option<&Session>)->Option<(Session,Option<Properties>)>{
-    let manager=Manager::RequestAsync().ok()?.get().ok()?;
+fn selected_session(
+    priority: &[String],
+    previous: Option<&Session>,
+    cached: &mut Option<Manager>,
+) -> Option<(Session, Option<Properties>)> {
+    // Reuse only the worker's controller. Enumerate its live sessions every
+    // time, and reacquire it after any failed enumeration (e.g. audio reset).
+    let manager=cached.take().or_else(|| Manager::RequestAsync().ok()?.get().ok())?;
     let current=manager.GetCurrentSession().ok();
     let mut candidates=Vec::new();
-    if let Ok(sessions)=manager.GetSessions(){
-        for i in 0..sessions.Size().unwrap_or(0){
+    if let Ok(sessions)=manager.GetSessions()
+        && let Ok(count)=sessions.Size() {
+        *cached=Some(manager);
+        for i in 0..count{
             let Ok(session)=sessions.GetAt(i) else{continue};
             let Ok(status)=session.GetPlaybackInfo().and_then(|p|p.PlaybackStatus()) else{continue};
             if status==PlaybackStatus::Closed || status==PlaybackStatus::Stopped {continue}

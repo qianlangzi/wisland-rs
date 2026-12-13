@@ -33,13 +33,50 @@ impl Viewport {
             h: body.h * sy,
         };
         sample_region(&mut frame, rect);
+        // The glass texture follows the animated body. The theme follows a stable
+        // patch of the underlying application, including content below its title bar.
+        frame.luminance = anchor_luminance(&frame, rect, self.edge, sx, sy);
         Some(frame)
     }
 }
 
-// The transparent host is much larger than the pill. Compute luminance and
-// change signature strictly over the pill's own footprint so unrelated desktop
-// areas outside the island do not skew auto-theme or trigger redundant uploads.
+fn anchor_luminance(frame: &CapturedBackdrop, body: RectF, edge: Edge, sx: f32, sy: f32) -> f32 {
+    let center = body.center();
+    let mut sum = 0.0;
+    let mut count = 0;
+    // Use the same 192 x 104 DIP patch in mini, compact and expanded states.
+    // A single narrow, focused title strip cannot outweigh the page itself.
+    for depth in (12..116).step_by(4) {
+        for offset in (-94..96).step_by(4) {
+            let (x, y) = match edge {
+                Edge::Top => (center.x + offset as f32 * sx, body.y + depth as f32 * sy),
+                Edge::Bottom => (
+                    center.x + offset as f32 * sx,
+                    body.y + body.h - depth as f32 * sy,
+                ),
+                Edge::Left => (body.x + depth as f32 * sx, center.y + offset as f32 * sy),
+                Edge::Right => (
+                    body.x + body.w - depth as f32 * sx,
+                    center.y + offset as f32 * sy,
+                ),
+            };
+            if x < 0. || y < 0. || x >= frame.width as f32 || y >= frame.height as f32 {
+                continue;
+            }
+            let i = (y as usize * frame.width as usize + x as usize) * 4;
+            let rgb = &frame.rgba[i..i + 3];
+            sum += 0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        frame.luminance
+    } else {
+        sum / (count as f32 * 255.)
+    }
+}
+
+// Hash the visible glass separately, so changes elsewhere do not force redraws.
 fn sample_region(frame: &mut CapturedBackdrop, r: RectF) {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let x0 = (r.x.floor().max(0.0) as usize).min(w);
@@ -61,6 +98,54 @@ fn sample_region(frame: &mut CapturedBackdrop, r: RectF) {
 mod tests {
     use super::*;
     use wisland_core::theme::ThemeState;
+
+    #[test]
+    fn title_strip_does_not_flip_theme_on_hover_or_focus() {
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let mut frame = CapturedBackdrop {
+                width: 128,
+                height: 128,
+                rgba: vec![0; 128 * 128 * 4],
+                luminance: 0.,
+                signature: 0,
+            };
+            for y in 0..128 {
+                for x in 0..128 {
+                    let depth = match edge {
+                        Edge::Top => y,
+                        Edge::Bottom => 127 - y,
+                        Edge::Left => x,
+                        Edge::Right => 127 - x,
+                    };
+                    if depth < 10 {
+                        frame.rgba[(128 * y + x) * 4..(128 * y + x) * 4 + 3].fill(255);
+                    }
+                }
+            }
+            for depth in [2.5, 9., 100.] {
+                let rect = if edge.is_horizontal() {
+                    RectF {
+                        x: 27.,
+                        y: if edge == Edge::Top { 0. } else { 128. - depth },
+                        w: 74.,
+                        h: depth,
+                    }
+                } else {
+                    RectF {
+                        x: if edge == Edge::Left { 0. } else { 128. - depth },
+                        y: 27.,
+                        w: depth,
+                        h: 74.,
+                    }
+                };
+                let value = anchor_luminance(&frame, rect, edge, 0.25, 0.25);
+                assert!(value < 0.44);
+                let mut light = frame.clone();
+                light.rgba.iter_mut().for_each(|b| *b = 255 - *b);
+                assert!(anchor_luminance(&light, rect, edge, 0.25, 0.25) > 0.58);
+            }
+        }
+    }
 
     #[test]
     fn sample_region_measures_pill_footprint_and_drives_auto_theme() {

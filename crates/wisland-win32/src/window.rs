@@ -294,6 +294,29 @@ impl IslandWindow {
         (rect.right as u32, rect.bottom as u32)
     }
 
+    pub fn resize_viewport(&self, width: f32, height: f32) -> bool {
+        let _dpi = PhysicalDpiContext::enter();
+        let scale = self.dpi_scale();
+        let (Ok(w), Ok(h)) = (
+            physical_extent(width, scale),
+            physical_extent(height, scale),
+        ) else {
+            return false;
+        };
+        unsafe {
+            SetWindowPos(
+                self.state.hwnd.get(),
+                None,
+                0,
+                0,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+            )
+            .is_ok()
+        }
+    }
+
     pub fn set_position(&self, screen_x: i32, screen_y: i32) {
         let _dpi = PhysicalDpiContext::enter();
         let _ = unsafe {
@@ -502,6 +525,12 @@ impl IslandWindow {
             w: (rect.right - rect.left) as f32 / scale,
             h: (rect.bottom - rect.top) as f32 / scale,
         }
+    }
+
+    /// Wake immediately on input even if the island has no pending animation.
+    pub fn wait_for_input(timeout_ms: u32) {
+        use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, QS_ALLINPUT, MWMO_INPUTAVAILABLE};
+        unsafe { MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
 
     /// Drains the calling thread's message queue and returns this window's events.

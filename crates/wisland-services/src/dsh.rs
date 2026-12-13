@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,17 +33,30 @@ pub fn decode_zstd_jsonl(bytes: &[u8]) -> Result<Vec<Value>, DshError> {
 
 fn decode_jsonl(reader: impl BufRead) -> Result<Vec<Value>, DshError> {
     let mut records = Vec::new();
-    for (index, line) in reader.lines().enumerate() {
-        let line = line?;
-        let text = line.trim_start_matches('\u{feff}').trim();
+    visit_jsonl(reader, |_, record| records.push(record))?;
+    Ok(records)
+}
+
+fn visit_jsonl(
+    mut reader: impl BufRead,
+    mut visit: impl FnMut(usize, Value),
+) -> Result<(), DshError> {
+    let mut buffer = String::new();
+    let mut index = 0;
+    for line in 1.. {
+        buffer.clear();
+        if reader.read_line(&mut buffer)? == 0 {
+            break;
+        }
+        let text = buffer.trim_start_matches('\u{feff}').trim();
         if !text.is_empty() {
-            records.push(serde_json::from_str(text).map_err(|source| DshError::Json {
-                line: index + 1,
-                source,
-            })?);
+            let record =
+                serde_json::from_str(text).map_err(|source| DshError::Json { line, source })?;
+            visit(index, record);
+            index += 1;
         }
     }
-    Ok(records)
+    Ok(())
 }
 
 pub fn extract_latest_assistant_reply(records: &[Value], max_chars: usize) -> Option<String> {
@@ -97,7 +111,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 struct FileState {
     modified: SystemTime,
     size: u64,
-    last_reply: Option<(usize, Value)>,
+    last_reply: Option<(usize, u64)>,
 }
 
 /// Polls a sessions directory recursively. The first scan of each file emits only
@@ -150,71 +164,78 @@ impl DshWatcher {
         if old.is_some_and(|state| state.modified == modified && state.size == size) {
             return Ok(());
         }
-        let bytes = fs::read(path)?;
-        let records = if path.extension().is_some_and(|ext| ext == "jsonl") {
-            decode_jsonl(BufReader::new(bytes.as_slice()))?
+        let file = fs::File::open(path)?;
+        let reader: Box<dyn BufRead> = if path.extension().is_some_and(|ext| ext == "jsonl") {
+            Box::new(BufReader::new(file))
         } else {
-            decode_zstd_jsonl(&bytes)?
+            Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
         };
-        let replies: Vec<_> = records
-            .iter()
-            .enumerate()
-            .filter_map(|(index, record)| assistant_text(record).map(|text| (index, text)))
-            .collect();
-        let start = match old {
-            Some(FileState {
-                last_reply: None, ..
-            }) => 0,
-            Some(FileState {
-                last_reply: Some((index, record)),
-                ..
-            }) if records.get(*index) == Some(record) => {
-                replies.partition_point(|(reply_index, _)| reply_index <= index)
+        // Keep only the latest reply until we match the previous scan. A truncated
+        // or replaced log then has the same behavior as a newly opened session.
+        let checkpoint = old.and_then(|f| f.last_reply);
+        let mut following = old.is_some() && checkpoint.is_none();
+        let mut pending = Vec::new();
+        let mut last_reply = None;
+        let mut header = None;
+        let mut newest_title = None;
+        let modified_s = modified
+            .duration_since(UNIX_EPOCH)
+            .map_or(0., |d| d.as_secs_f64());
+        visit_jsonl(reader, |index, record| {
+            if header.is_none() && record["type"] == "session" {
+                header = Some((
+                    non_empty(&record["id"]).map(str::to_owned),
+                    non_empty(&record["title"]).map(str::to_owned),
+                ));
             }
-            _ => replies.len().saturating_sub(1),
-        };
-        if start < replies.len() {
-            let header = records.iter().find(|record| record["type"] == "session");
-            let session_id = header
-                .and_then(|record| non_empty(&record["id"]))
-                .or_else(|| {
-                    path.parent()
-                        .and_then(Path::file_name)
-                        .and_then(|name| name.to_str())
-                        .filter(|name| name.starts_with("session-"))
-                })
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default()
-                });
-            let title = records
-                .iter()
-                .rev()
-                .filter(|record| record["type"] == "session/title")
-                .find_map(|record| non_empty(&record["data"]["title"]))
-                .or_else(|| header.and_then(|record| non_empty(&record["title"])))
-                .unwrap_or("DeepSeek");
-            let modified_s = modified
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-            notifications.extend(replies[start..].iter().map(|(index, text)| {
-                let record = &records[*index];
-                DshNotification {
-                    session_id: session_id.to_owned(),
-                    title: title.to_owned(),
-                    body: truncate(text, self.max_chars),
-                    timestamp: record["time"]
-                        .as_f64()
-                        .map(|millis| millis / 1000.0)
-                        .or_else(|| record["timestamp"].as_f64())
-                        .unwrap_or(modified_s),
+            if record["type"] == "session/title"
+                && let Some(t) = non_empty(&record["data"]["title"])
+            {
+                newest_title = Some(t.to_owned());
+            }
+            if let Some(text) = assistant_text(&record) {
+                let mut hash = DefaultHasher::new();
+                record.hash(&mut hash);
+                last_reply = Some((index, hash.finish()));
+                if !following {
+                    pending.clear();
                 }
-            }));
-        }
-        let last_reply = replies
-            .last()
-            .map(|(index, _)| (*index, records[*index].clone()));
+                if checkpoint == last_reply {
+                    following = true;
+                    return;
+                }
+                let timestamp = record["time"]
+                    .as_f64()
+                    .map(|ms| ms / 1000.)
+                    .or_else(|| record["timestamp"].as_f64())
+                    .unwrap_or(modified_s);
+                pending.push((truncate(&text, self.max_chars), timestamp));
+            }
+        })?;
+        let (id, title) = header.unwrap_or_default();
+        let session_id = id
+            .as_deref()
+            .or_else(|| {
+                path.parent()?
+                    .file_name()?
+                    .to_str()
+                    .filter(|name| name.starts_with("session-"))
+            })
+            .or_else(|| path.file_stem()?.to_str())
+            .unwrap_or_default();
+        let title = newest_title
+            .or(title)
+            .unwrap_or_else(|| "DeepSeek".to_owned());
+        notifications.extend(
+            pending
+                .into_iter()
+                .map(|(body, timestamp)| DshNotification {
+                    session_id: session_id.to_owned(),
+                    title: title.clone(),
+                    body,
+                    timestamp,
+                }),
+        );
         self.files.insert(
             path.to_owned(),
             FileState {
@@ -358,5 +379,25 @@ mod tests {
         assert_eq!(notifications[1].body, "初次回答");
         assert_eq!(notifications[1].timestamp, 4.0);
         assert!(watcher.scan().unwrap().is_empty());
+
+        // Two appended records must survive a malformed partial write and
+        // a subsequent valid retry. Replacement logs emit only the latest reply.
+        let plain = root.join("plain.jsonl");
+        let previous = fs::read_to_string(&plain).unwrap();
+        let appended = format!(
+            "{previous}\n{{\"role\":\"assistant\",\"content\":\"B\"}}\n{{\"role\":\"assistant\",\"content\":\"C\"}}"
+        );
+        fs::write(&plain, &appended[..appended.len() - 1]).unwrap();
+        assert!(watcher.scan().unwrap().is_empty());
+        fs::write(&plain, appended).unwrap();
+        let added = watcher.scan().unwrap();
+        assert_eq!(
+            added.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["B", "C"]
+        );
+        fs::write(&plain,"{\"role\":\"assistant\",\"content\":\"D\"}\n{\"role\":\"assistant\",\"content\":\"E\"}").unwrap();
+        let replaced = watcher.scan().unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].body, "E");
     }
 }

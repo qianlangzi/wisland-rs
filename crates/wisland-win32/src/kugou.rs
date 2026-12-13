@@ -3,16 +3,35 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationRangeValuePattern, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId, UIA_SliderControlTypeId,
+    UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId,
+    UIA_SliderControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsIconic, IsWindowVisible};
 use windows::core::{BSTR, PCWSTR, VARIANT, w};
 
 pub fn matches(app: &str) -> bool {
     app.to_ascii_lowercase().contains("kugou")
 }
 
-fn slider() -> windows::core::Result<IUIAutomationRangeValuePattern> {
+// Finding a control in every hidden tool window can block the media worker
+// for hundreds of milliseconds. Check cheap window state before invoking UIA.
+fn visible_player() -> Option<HWND> {
+    let mut child = HWND::default();
+    unsafe {
+        loop {
+            child = FindWindowExW(HWND::default(), child, w!("kugou_ui"), PCWSTR::null()).ok()?;
+            if IsWindowVisible(child).as_bool()
+                && !IsIconic(child).as_bool()
+                && crate::notify::exe_name_of_hwnd(child.0 as isize)
+                    .eq_ignore_ascii_case("kugou.exe")
+            {
+                return Some(child);
+            }
+        }
+    }
+}
+
+fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeValuePattern> {
     unsafe {
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
@@ -22,23 +41,30 @@ fn slider() -> windows::core::Result<IUIAutomationRangeValuePattern> {
             UIA_ControlTypePropertyId,
             &VARIANT::from(UIA_SliderControlTypeId.0),
         )?;
-        let name = automation.CreatePropertyCondition(
-            UIA_NamePropertyId,
-            &VARIANT::from(BSTR::from("进度")),
-        )?;
+        let name = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from("进度")))?;
         let condition = automation.CreateAndCondition(&kind, &name)?;
-        let mut child = HWND::default();
-        loop {
-            child = FindWindowExW(HWND::default(), child, w!("kugou_ui"), PCWSTR::null())?;
-            if !crate::notify::exe_name_of_hwnd(child.0 as isize).eq_ignore_ascii_case("kugou.exe")
-            {
-                continue;
-            }
-            if let Ok(pattern) = automation
+        let find = |child| {
+            automation
                 .ElementFromHandle(child)
                 .and_then(|root| root.FindFirst(TreeScope_Descendants, &condition))
                 .and_then(|element| element.GetCurrentPatternAs(UIA_RangeValuePatternId))
+        };
+        if let Some(hwnd) = preferred
+            && let Ok(pattern) = find(hwnd)
+        {
+            return Ok(pattern);
+        }
+        let mut child = HWND::default();
+        loop {
+            child = FindWindowExW(HWND::default(), child, w!("kugou_ui"), PCWSTR::null())?;
+            if Some(child) == preferred
+                || !crate::notify::exe_name_of_hwnd(child.0 as isize)
+                    .eq_ignore_ascii_case("kugou.exe")
             {
+                continue;
+            }
+            if let Ok(pattern) = find(child) {
                 return Ok(pattern);
             }
         }
@@ -48,19 +74,57 @@ fn slider() -> windows::core::Result<IUIAutomationRangeValuePattern> {
 #[derive(Default)]
 pub struct Timeline {
     cached: Option<IUIAutomationRangeValuePattern>,
-    retry_at: Option<Instant>,
+    search: Search,
+}
+
+#[derive(Default)]
+struct Search {
+    last: Option<Instant>,
+    playing: bool,
+    window: Option<HWND>,
+    failures: u8,
+}
+
+impl Search {
+    fn due(&mut self, now: Instant, playing: bool, window: Option<HWND>) -> bool {
+        if playing != self.playing || self.window != window {
+            *self = Self {
+                playing,
+                window,
+                ..Default::default()
+            };
+        }
+        if window.is_none() && !playing && self.last.is_some() {
+            return false;
+        }
+        let seconds =
+            (1u64 << self.failures.saturating_sub(1).min(5)).min(if playing { 4 } else { 30 });
+        self.last
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(seconds))
+    }
 }
 impl Timeline {
-    pub fn sample(&mut self) -> Option<(f64, f64, bool)> {
-        if self.cached.is_none() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
-            self.cached = slider().ok();
-            self.retry_at = Some(Instant::now() + Duration::from_secs(1));
-        }
-        let sample = read_slider(self.cached.as_ref()?);
-        if sample.is_none() {
+    pub fn sample(&mut self, playing: bool) -> Option<(f64, f64, bool)> {
+        if let Some(cached) = &self.cached {
+            if let Some(sample) = read_slider(cached) {
+                return Some(sample);
+            }
             self.cached = None;
+            self.search = Search::default();
         }
-        sample
+        let window = visible_player();
+        if !self.search.due(Instant::now(), playing, window) {
+            return None;
+        }
+        if let Ok(pattern) = slider(window)
+            && let Some(sample) = read_slider(&pattern)
+        {
+            self.cached = Some(pattern);
+            return Some(sample);
+        }
+        self.search.last = Some(Instant::now());
+        self.search.failures = self.search.failures.saturating_add(1);
+        None
     }
 }
 fn read_slider(slider: &IUIAutomationRangeValuePattern) -> Option<(f64, f64, bool)> {
@@ -68,14 +132,43 @@ fn read_slider(slider: &IUIAutomationRangeValuePattern) -> Option<(f64, f64, boo
         let duration = slider.CurrentMaximum().ok()? / 100.0;
         let position = slider.CurrentValue().ok()? / 100.0;
         (duration.is_finite() && duration > 0.0 && position.is_finite()).then(|| {
-            (position.clamp(0.0, duration), duration, slider.CurrentIsReadOnly().is_ok_and(|v| !v.as_bool()))
+            (
+                position.clamp(0.0, duration),
+                duration,
+                slider.CurrentIsReadOnly().is_ok_and(|v| !v.as_bool()),
+            )
         })
     }
 }
 
 pub fn seek(ratio: f64) -> bool {
-    slider().is_ok_and(|slider| unsafe {
-        slider.CurrentIsReadOnly().is_ok_and(|value| !value.as_bool())
-            && slider.CurrentMaximum().is_ok_and(|max| max > 0.0 && slider.SetValue(max * ratio).is_ok())
+    slider(visible_player()).is_ok_and(|slider| unsafe {
+        slider
+            .CurrentIsReadOnly()
+            .is_ok_and(|value| !value.as_bool())
+            && slider
+                .CurrentMaximum()
+                .is_ok_and(|max| max > 0.0 && slider.SetValue(max * ratio).is_ok())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_hidden_search_sleeps_until_resume_or_window_restore() {
+        let now = Instant::now();
+        let mut s = Search::default();
+        assert!(s.due(now, false, None));
+        s.last = Some(now);
+        s.failures = 1;
+        assert!(!s.due(now + Duration::from_secs(90), false, None));
+        assert!(s.due(now, true, None));
+        s.last = Some(now);
+        s.failures = 5;
+        assert!(!s.due(now + Duration::from_secs(3), true, None));
+        assert!(s.due(now + Duration::from_secs(4), true, None));
+        assert!(s.due(now, true, Some(HWND::default())));
+    }
 }

@@ -193,9 +193,8 @@ fn main() {
     let mut isl_cfg = config.island();
 
     let scale = (isl_cfg.scale as f32).clamp(0.5, 2.5);
-    let win_w = WIN_W * scale;
-    let win_h = WIN_H * scale;
     let edge = isl_cfg.edge;
+    let (mut win_w, mut win_h) = viewport_size(edge, scale, isl_cfg.expand_mode == "always");
     let pos_frac = (isl_cfg.pos as f32).clamp(0.0, 1.0);
 
     let window =
@@ -503,7 +502,7 @@ fn main() {
         })
         .ok();
     if let Some(store) = &clip_store {
-        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
+        sync_clipboard_views(store, &clip_path, &mut expanded);
     }
 
     let knowledge_dir = PathBuf::from("data/knowledge");
@@ -555,6 +554,7 @@ fn main() {
     let mut base_view = compact.mode;
     let mut last_tick = Instant::now();
     let mut last_capture = Instant::now() - Duration::from_secs(10);
+    let mut last_background_change = Instant::now();
     let mut last_service_poll = Instant::now();
     let mut last_cycle = Instant::now();
     let mut last_sig: u64 = 0;
@@ -591,7 +591,7 @@ fn main() {
     let mut weather_add_busy = false;
     let mut weather_status_until = None;
     let mut previous_tab = expanded.active_tab;
-    let mut nav_spring = wisland_core::spring::Spring::new(1.0, 380.0, 0.72, 0.003);
+    let mut nav_spring = wisland_core::spring::Spring::new(1.0, 340.0, 0.64, 0.003);
     let mut prev_stock_subtab = expanded.m4.stock_subtab;
     let mut stock_subtab_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
     let mut stock_subtab_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
@@ -602,6 +602,8 @@ fn main() {
     let mut prev_clash_mode_idx = 0usize;
     let mut clash_mode_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
     let mut wheel_remainder = 0.0_f32;
+    let mut stock_wheel_remainder = 0.0_f32;
+    let mut market_wheel_remainder = 0.0_f32;
     let mut compact_switch_at = None;
     let mut suppress_media_auto_show = false;
     let mut resume_until: Option<Instant> = None;
@@ -637,9 +639,12 @@ fn main() {
                         && view.edge == geom.edge
                     {
                         // Hysteresis needs repeated samples even when no pixels have changed.
-                        dirty |=
-                            theme.feed_luminance(bd.luminance, t_start.elapsed().as_secs_f64());
+                        if geom.mode == IslandMode::Anchored {
+                            dirty |=
+                                theme.feed_luminance(bd.luminance, t_start.elapsed().as_secs_f64());
+                        }
                         if bd.signature != last_sig || !has_initial_backdrop {
+                            last_background_change = now;
                             last_sig = bd.signature;
                             renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
                             has_initial_backdrop = true;
@@ -1317,6 +1322,42 @@ fn main() {
                 }
                 WinEvent::MouseWheel { delta, logical } if geom.expanded => {
                     let body = body_bounds(&placement.to_client(&geom));
+                    if expanded.active_tab == PageKey::Stocks {
+                        let zones = layout_expanded_hit_zones(body, &expanded);
+                        if let Some(layout) = zones.stocks_layout.as_ref()
+                            && on_tab_strip(&layout.subtabs, logical)
+                        {
+                            wheel_remainder = 0.0;
+                            market_wheel_remainder = 0.0;
+                            let steps = wheel_steps(&mut stock_wheel_remainder, delta);
+                            if let Some(next) =
+                                wheel_index(layout.subtabs.len(), expanded.m4.stock_subtab, steps)
+                            {
+                                expanded.m4.stock_subtab = next;
+                                dirty = true;
+                            }
+                            continue;
+                        }
+                        if let Some(tabs) = zones
+                            .stocks_layout
+                            .as_ref()
+                            .and_then(|layout| layout.market_tabs.as_ref())
+                            && on_tab_strip(tabs, logical)
+                        {
+                            wheel_remainder = 0.0;
+                            stock_wheel_remainder = 0.0;
+                            let steps = wheel_steps(&mut market_wheel_remainder, delta);
+                            if let Some(next) =
+                                wheel_index(tabs.len(), expanded.m4.stock_market, steps)
+                            {
+                                select_market(&mut expanded.m4, next);
+                                dirty = true;
+                            }
+                            continue;
+                        }
+                    }
+                    stock_wheel_remainder = 0.0;
+                    market_wheel_remainder = 0.0;
                     if expanded.active_tab == PageKey::Home {
                         let zones = layout_expanded_hit_zones(body, &expanded);
                         if let Some(home) = zones.home
@@ -1335,14 +1376,9 @@ fn main() {
                         }
                     }
                     if logical.y >= body.y && logical.y <= body.y + PAD - 2.0 + NAV_H + 8.0 {
-                        if wheel_remainder.signum() != delta.signum() {
-                            wheel_remainder = 0.0;
-                        }
-                        wheel_remainder += delta;
-                        let steps = wheel_remainder.trunc();
-                        wheel_remainder -= steps;
+                        let steps = wheel_steps(&mut wheel_remainder, delta);
                         if let Some(next) =
-                            wheel_tab(&expanded.visible_tabs, expanded.active_tab, steps as isize)
+                            wheel_tab(&expanded.visible_tabs, expanded.active_tab, steps)
                         {
                             expanded.active_tab = next;
                             if next == PageKey::Knowledge
@@ -1371,7 +1407,7 @@ fn main() {
                     let (offset, count) = match expanded.active_tab {
                         PageKey::Knowledge => (
                             &mut expanded.knowledge_offset,
-                            expanded.knowledge_cards.len(),
+                            expanded.knowledge_total,
                         ),
                         _ => continue,
                     };
@@ -1381,9 +1417,14 @@ fn main() {
                     } else {
                         offset
                             .saturating_add(2)
-                            .min(count.saturating_sub(1) / 2 * 2)
+                            .min(count.saturating_sub(6).div_ceil(2) * 2)
                     };
-                    dirty |= old != *offset;
+                    if old != *offset
+                        && let Some(store) = &knowledge_store
+                    {
+                        sync_knowledge_views(store, &mut expanded);
+                        dirty = true;
+                    }
                 }
                 WinEvent::MouseUp {
                     button: MouseButton::Right,
@@ -1506,7 +1547,7 @@ fn main() {
                         if let Err(error) = store.save(&clip_path) {
                             warn!(%error, "could not save clipboard history");
                         }
-                        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
+                        sync_clipboard_views(store, &clip_path, &mut expanded);
                         dirty = true;
                     } else if geom.expanded
                         && let Some(id) = zones.hit_knowledge_card(logical)
@@ -2012,11 +2053,7 @@ fn main() {
                                         expanded.m4.stock_subtab = sub;
                                     }
                                     StocksAction::Market(m) => {
-                                        expanded.m4.stock_market = m;
-                                        expanded.m4.stock_selected = None;
-                                        expanded.m4.stock_minute_points.clear();
-                                        expanded.m4.stock_minute_loading = false;
-                                        expanded.m4.stock_status.clear();
+                                        select_market(&mut expanded.m4, m);
                                     }
                                     StocksAction::SelectStock(code) => {
                                         if expanded
@@ -2500,7 +2537,6 @@ fn main() {
                                                     store,
                                                     &clip_path,
                                                     &mut expanded,
-                                                    &mut renderer,
                                                 );
                                                 dirty = true;
                                             }
@@ -2510,12 +2546,7 @@ fn main() {
                                             if let Err(error) = store.save(&clip_path) {
                                                 warn!(%error, "could not save clipboard history");
                                             }
-                                            sync_clipboard_views(
-                                                store,
-                                                &clip_path,
-                                                &mut expanded,
-                                                &mut renderer,
-                                            );
+                                            sync_clipboard_views(store, &clip_path, &mut expanded);
                                             dirty = true;
                                         }
                                         ClipboardTarget::Delete(clip_id) => {
@@ -2523,12 +2554,7 @@ fn main() {
                                             if let Err(error) = store.save(&clip_path) {
                                                 warn!(%error, "could not save clipboard history");
                                             }
-                                            sync_clipboard_views(
-                                                store,
-                                                &clip_path,
-                                                &mut expanded,
-                                                &mut renderer,
-                                            );
+                                            sync_clipboard_views(store, &clip_path, &mut expanded);
                                             dirty = true;
                                         }
                                         ClipboardTarget::Copy(clip_id) => {
@@ -2999,7 +3025,7 @@ fn main() {
         }
 
         if expanded.active_tab != previous_tab {
-            expanded.nav_from = previous_tab;
+            expanded.retarget_nav(previous_tab, geom.w.x);
             previous_tab = expanded.active_tab;
             nav_spring.snap(if geom.motion_mode == MotionMode::Quiet {
                 1.0
@@ -3015,6 +3041,14 @@ fn main() {
             nav_spring.step(dt);
         }
         let nav_val = nav_spring.x.clamp(-0.12, 1.12);
+        if nav_spring.is_at_rest() {
+            expanded.nav_origin = None;
+        }
+        expanded.nav_velocity = if geom.motion_mode == MotionMode::Full {
+            nav_spring.v
+        } else {
+            0.
+        };
         if expanded.nav_progress != nav_val && nav_val.is_finite() {
             expanded.nav_progress = nav_val;
             dirty = true;
@@ -3093,6 +3127,12 @@ fn main() {
                 dirty = true;
             }
         }
+
+        expanded.m4.stock_subtab_velocity = if geom.motion_mode == MotionMode::Full {
+            stock_subtab_spring.v
+        } else {
+            0.
+        };
 
         // A non-activating island can miss button-up after the pointer leaves its window.
         // Wait 1.5s before polling GetAsyncKeyState so fast normal clicks are never wiped
@@ -3211,6 +3251,7 @@ fn main() {
                             geom.set_expanded(false, page_content_height(&expanded) * scale);
                         }
                         window.hide();
+                        renderer.trim_unused_surfaces();
                     } else if !fg.is_fullscreen && fs_hidden {
                         fs_hidden = false;
                         window.show();
@@ -3288,7 +3329,7 @@ fn main() {
                         if let Err(error) = store.save(&clip_path) {
                             warn!(%error, "could not save clipboard history");
                         }
-                        sync_clipboard_views(store, &clip_path, &mut expanded, &mut renderer);
+                        sync_clipboard_views(store, &clip_path, &mut expanded);
                         dirty = true;
                     }
                 }
@@ -3445,7 +3486,12 @@ fn main() {
         }
         dirty |= lyric_changed || mode_changed;
 
-        let peak_now = if compact.media_playing {
+        let animate_media = !fs_hidden
+            && !mini_active
+            && ((!geom.expanded
+                && matches!(compact.mode, CompactViewMode::Media | CompactViewMode::Pet))
+                || (geom.expanded && expanded.active_tab == PageKey::Home));
+        let peak_now = if compact.media_playing && animate_media {
             let p = meter.sample();
             compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
             compact.audio_peak
@@ -3454,8 +3500,11 @@ fn main() {
             0.0
         };
         compact.advance_bars(dt);
-        geom.music_wave=(compact.mode==CompactViewMode::Media && compact.media_playing)
-            .then_some((peak_now,compact.anim_time_s));
+        geom.music_wave = (animate_media
+            && !geom.expanded
+            && compact.mode == CompactViewMode::Media
+            && compact.media_playing)
+            .then_some((peak_now, compact.anim_time_s));
         if mini_active && geom.motion_mode != MotionMode::Quiet {
             dirty = true;
         }
@@ -3468,8 +3517,10 @@ fn main() {
         {
             dirty = true;
         }
-        let pet_active = (geom.expanded && expanded.active_tab == PageKey::Home)
-            || (!geom.expanded && compact.mode == CompactViewMode::Pet);
+        let pet_active = !fs_hidden
+            && !mini_active
+            && ((geom.expanded && expanded.active_tab == PageKey::Home)
+                || (!geom.expanded && compact.mode == CompactViewMode::Pet));
         if pet_active {
             let local_geom = placement.to_client(&geom);
             let bb = body_bounds(&local_geom);
@@ -3539,12 +3590,46 @@ fn main() {
         }
         let previous_mode = geom.mode;
         let animating = geom.step(dt);
-        let capture_interval = if geom.mode != IslandMode::Anchored || animating {
+        // Use fixed backing sizes rather than allocating a new surface on each
+        // spring step. Dragging also needs room for the liquid bridge and drip.
+        let small = viewport_size(geom.edge, scale, false);
+        let viewport = if geom.mode != IslandMode::Anchored {
+            (WIN_W * scale, WIN_H * scale)
+        } else if geom.expanded || (animating && win_w > small.0 && win_h > small.1) {
+            viewport_size(geom.edge, scale, true)
+        } else {
+            small
+        };
+        let resized = !fs_hidden
+            && viewport != (win_w, win_h)
+            && window.resize_viewport(viewport.0, viewport.1);
+        if resized {
+            (win_w, win_h) = viewport;
+            last_input_rgn = RectF::default();
+            dirty = true;
+        }
+        let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode);
+        if redraw {
+            let moved =
+                placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
+            if moved || resized {
+                backdrop_needs_refresh = true;
+                last_sig = 0;
+                let (pw, ph) = window.physical_size();
+                renderer.resize(pw, ph, window.dpi_scale());
+            }
+        }
+        // Never start a capture for the previous location after resize or drag.
+        let capture_interval = if geom.mode != IslandMode::Anchored {
             Duration::from_millis(33).min(blur_interval)
+        } else if !animating && now.duration_since(last_background_change) > Duration::from_secs(2)
+        {
+            blur_interval.max(Duration::from_millis(260))
         } else {
             blur_interval
         };
-        if !capturing
+        if !fs_hidden
+            && !capturing
             && (backdrop_needs_refresh || now.duration_since(last_capture) >= capture_interval)
         {
             backdrop_needs_refresh = false;
@@ -3564,15 +3649,7 @@ fn main() {
                 let _ = tx.send(AsyncMsg::Backdrop(view, view.read(body, dpi)));
             });
         }
-        if animating || dirty || previous_mode != geom.mode {
-            let moved =
-                placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
-            if moved {
-                backdrop_needs_refresh = true;
-                last_sig = 0;
-                let (pw, ph) = window.physical_size();
-                renderer.resize(pw, ph, window.dpi_scale());
-            }
+        if redraw {
             let local = placement.to_client(&geom);
             if let Ok(mut guard) = hit_geom.lock() {
                 *guard = local.clone();
@@ -3635,11 +3712,40 @@ fn main() {
                 warn!(%err, "render_frame error");
             }
             dirty = false;
-            std::thread::sleep(Duration::from_millis(8));
+            // Prioritize gestures and springs. Steady animations use elapsed time.
+            let interactive = animating
+                || popups_animating
+                || pointer_press.is_some()
+                || compact_switch_at.is_some()
+                || !nav_spring.is_at_rest()
+                || !stock_subtab_spring.is_at_rest()
+                || !stock_market_spring.is_at_rest()
+                || !research_sec_spring.is_at_rest()
+                || !clash_mode_spring.is_at_rest()
+                || !cover_hover.is_at_rest();
+            if interactive {
+                std::thread::sleep(Duration::from_millis(8));
+            } else {
+                let period = if mini_active { 32 } else { 16 };
+                let wait = Duration::from_millis(period).saturating_sub(now.elapsed());
+                if !wait.is_zero() {
+                    IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+                }
+            }
         } else if popups_animating {
             std::thread::sleep(Duration::from_millis(8));
         } else {
-            std::thread::sleep(Duration::from_millis(16));
+            let wait = if hover_enter_at.is_some()
+                || hover_leave_at.is_some()
+                || pointer_press.is_some()
+            {
+                16
+            } else if fs_hidden {
+                80
+            } else {
+                40
+            };
+            IslandWindow::wait_for_input(wait);
         }
     }
 
@@ -3820,6 +3926,57 @@ impl PointerPress {
 #[cfg(test)]
 mod pointer_tests {
     use super::*;
+
+    #[test]
+    fn wheel_tracks_fractional_input_and_stops_at_stock_boundaries() {
+        let mut fraction = 0.;
+        assert_eq!(wheel_steps(&mut fraction, -0.5), 0);
+        assert_eq!(wheel_index(5, 0, wheel_steps(&mut fraction, -0.5)), Some(1));
+        assert_eq!(wheel_index(5, 4, -1), None);
+        assert_eq!(wheel_index(5, 0, 1), None);
+        assert_eq!(wheel_index(5, 3, 2), Some(1));
+        assert_eq!(wheel_index(0, 0, -1), None);
+        assert_eq!(wheel_steps(&mut fraction, 0.75), 0);
+        assert_eq!(wheel_steps(&mut fraction, -1.), -1);
+    }
+
+    #[test]
+    fn compact_viewports_fit_media_with_badges_on_each_edge() {
+        let state = CompactRenderState {
+            mode: CompactViewMode::Media,
+            media_playing: true,
+            lyric_line: Some("lyrics".into()),
+            label_width: 1000.,
+            badges: vec!["mail".into(); 6],
+            ..Default::default()
+        };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let (width, height) = viewport_size(edge, 1., false);
+            let (w, h) = state.size_hint_for_edge(edge);
+            assert!(width >= w + 36. && height >= h + 36.);
+            for scale in [0.5, 1., 1.5, 2.5] {
+                let (w, h) = viewport_size(edge, scale, true);
+                let bounds = RectF {
+                    x: 0.,
+                    y: 0.,
+                    w: 3000.,
+                    h: 3000.,
+                };
+                let mut shape =
+                    IslandGeometry::new(bounds, edge, 0.5, MINI_LENGTH * scale, MINI_DEPTH * scale);
+                shape.set_layout_scale(scale);
+                shape.set_expanded(true, 400. * scale);
+                for _ in 0..160 {
+                    shape.step(1. / 120.);
+                    let outer = shape.build_paths().bounds(body_bounds(&shape));
+                    assert!(
+                        outer.w + 16. <= w && outer.h + 16. <= h,
+                        "{edge:?} {scale} {outer:?} in {w}x{h}"
+                    );
+                }
+            }
+        }
+    }
 
     fn press(play: Option<PlayTarget>) -> PointerPress {
         PointerPress {
@@ -4237,11 +4394,9 @@ fn sync_clipboard_views(
     store: &ClipboardStore,
     clip_path: &std::path::Path,
     expanded: &mut ExpandedRenderState,
-    renderer: &mut LiquidGlassRenderer,
 ) {
     let mut items: Vec<_> = store.items().iter().collect();
     items.sort_by_key(|item| !item.pinned);
-    let mut image_paths = Vec::new();
     expanded.clipboard_cards = items
         .into_iter()
         .map(|item| {
@@ -4253,15 +4408,11 @@ fn sync_clipboard_views(
                     .zip(orig.file_name())
                     .map(|(p, name)| p.join("clips").join(name))
                     .filter(|p| p.is_file());
-                let resolved = local
+                local
                     .as_deref()
                     .unwrap_or(orig)
                     .to_string_lossy()
-                    .into_owned();
-                if !resolved.is_empty() {
-                    image_paths.push(resolved.clone());
-                }
-                resolved
+                    .into_owned()
             } else {
                 String::new()
             };
@@ -4289,7 +4440,6 @@ fn sync_clipboard_views(
             }
         })
         .collect();
-    renderer.set_clipboard_images(&image_paths);
 }
 
 fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderState) {
@@ -4302,23 +4452,21 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
         _ => None,
     };
     let removed = expanded.knowledge_filter == "回收站";
-    let query = Some(expanded.knowledge_query.as_str());
-    let rows = if removed {
-        store.list_removed(query)
-    } else {
-        store.list_active(query, kind_filter)
-    };
-    let tasks = match rows {
+    let page = match store.card_page(
+        &expanded.knowledge_query,
+        kind_filter,
+        removed,
+        expanded.knowledge_offset,
+    ) {
         Ok(tasks) => tasks,
         Err(error) => {
             warn!(%error, "could not query knowledge cards");
             return;
         }
     };
-    expanded.knowledge_offset = expanded
-        .knowledge_offset
-        .min(tasks.len().saturating_sub(1) / 2 * 2);
-    expanded.knowledge_cards = tasks
+    expanded.knowledge_offset = page.offset;
+    expanded.knowledge_total = page.total;
+    expanded.knowledge_cards = page.cards
         .into_iter()
         .map(|t| {
             let state = t.state;
@@ -4328,32 +4476,28 @@ fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderSta
                 TaskState::Failed | TaskState::Conflict => CardTone::Danger,
                 _ => CardTone::Neutral,
             };
-            let result: serde_json::Value = serde_json::from_str(&t.result).unwrap_or_default();
-            let preview_src = t
-                .edited_body
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or_else(|| result["summary"].as_str())
-                .or_else(|| result["warning"].as_str())
-                .unwrap_or(&t.body);
-            let preview_src = if !t.error.is_empty() { &t.error } else { preview_src };
+            let preview_src = if !t.error.is_empty() { &t.error } else { &t.preview };
             let mut tags = t.user_tags;
-            for tag in result["tags"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).take(5) {
-                if !tags.iter().any(|t| t == tag) {
-                    tags.push(tag.to_owned());
+            for tag in t.ai_tags.into_iter().take(5) {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
                 }
             }
             KnowledgeCardView {
                 id: t.id,
-                title: if let Some(title) = result["title"].as_str().filter(|s| !s.trim().is_empty()) {
-                    title.to_owned()
+                image_path: (t.kind == "image").then(|| t.path.to_string_lossy().into_owned()),
+                title: if let Some(title) = t.title.filter(|s| !s.trim().is_empty()) {
+                    title
+                } else if t.kind == "image" && t.name.split('.').next().is_some_and(|s|
+                    s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    "图片素材".into()
                 } else if t.name.is_empty() {
                     "未命名材料".into()
                 } else {
                     t.name
                 },
                 preview: preview_src.chars().take(44).collect(),
-                kind_label: t.kind,
+                kind_label: if t.kind == "image" { "图片".into() } else { t.kind },
                 state_label: if removed {
                     "右键恢复"
                 } else if t.disposition == "local" && t.cancel_pending {
@@ -4392,12 +4536,52 @@ async fn check_knowledge_health(config: &Config) -> String {
     }
 }
 
-fn wheel_tab(tabs: &[PageKey], current: PageKey, steps: isize) -> Option<PageKey> {
-    let index = tabs.iter().position(|tab| *tab == current)?;
+fn viewport_size(edge: Edge, scale: f32, large: bool) -> (f32, f32) {
+    // Fixed margins cover the shadow and both edge fillets, even at half scale.
+    // Leave space for the overshoot of a spring opening from the mini state.
+    if large {
+        ((EXP_W + 66.) * scale + 56., (400. + 60.) * scale + 110.)
+    } else if edge.is_horizontal() {
+        (632. * scale + 56., (86. * scale + 32.).max(128.))
+    } else {
+        ((100. * scale + 36.).max(128.), 264. * scale + 56.)
+    }
+}
+
+fn select_market(data: &mut wisland_render::M4PagesData, market: usize) {
+    data.stock_market = market;
+    data.stock_selected = None;
+    data.stock_minute_points.clear();
+    data.stock_minute_loading = false;
+    data.stock_status.clear();
+}
+
+fn on_tab_strip(tabs: &[RectF], point: PointF) -> bool {
+    let (Some(first), Some(last)) = (tabs.first(), tabs.last()) else { return false };
+    (first.x..=last.x + last.w).contains(&point.x)
+        && (first.y..=first.y + first.h).contains(&point.y)
+}
+
+fn wheel_steps(remainder: &mut f32, delta: f32) -> isize {
+    if remainder.signum() != delta.signum() {
+        *remainder = 0.0;
+    }
+    *remainder += delta;
+    let steps = remainder.trunc();
+    *remainder -= steps;
+    steps as isize
+}
+
+fn wheel_index(count: usize, index: usize, steps: isize) -> Option<usize> {
     let next = index
         .saturating_add_signed(steps.saturating_neg())
-        .min(tabs.len() - 1);
-    (next != index).then_some(tabs[next])
+        .min(count.checked_sub(1)?);
+    (next != index).then_some(next)
+}
+
+fn wheel_tab(tabs: &[PageKey], current: PageKey, steps: isize) -> Option<PageKey> {
+    let index = tabs.iter().position(|tab| *tab == current)?;
+    Some(tabs[wheel_index(tabs.len(), index, steps)?])
 }
 
 fn compact_view(value: &str) -> CompactViewMode {

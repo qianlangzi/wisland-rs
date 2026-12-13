@@ -1,0 +1,133 @@
+//! Repeatable Direct2D workload. Run with cargo run -p wisland-app --example gpu_cost.
+//! Uses a hidden window and synthetic data only. Each line reports working set in MiB.
+use wisland_core::{
+    shape::{Edge, RectF, anchored_path},
+    state::IslandPaths,
+    theme::{ThemeMode, ThemeState},
+};
+use wisland_render::{
+    CompactRenderState, CompactViewMode, GlassFrame, GpuPreference, LiquidGlassRenderer,
+};
+use wisland_win32::{DirectCompositionHost, IslandWindow, process_working_set_mb};
+fn main() {
+    wisland_win32::enable_per_monitor_dpi();
+    let window = IslandWindow::new(660., 128., "GPU cost").unwrap();
+    let host = DirectCompositionHost::new(window.hwnd()).unwrap();
+    let (w, h) = window.physical_size();
+    let mut renderer = unsafe {
+        LiquidGlassRenderer::new_for_composition_visual(
+            host.visual_ptr(),
+            w,
+            h,
+            GpuPreference::LowPower,
+            "",
+        )
+    }
+    .unwrap();
+    let rect = RectF {
+        x: 160.,
+        y: 0.,
+        w: 340.,
+        h: 36.,
+    };
+    let paths = IslandPaths {
+        body: anchored_path(rect, Edge::Top, 12., 18.),
+        neck: None,
+        drip: None,
+    };
+    let empty = IslandPaths::default();
+    let palette = *ThemeState::new(ThemeMode::Dark).palette();
+    let mut compact = CompactRenderState {
+        mode: CompactViewMode::Media,
+        media_title: "Song".into(),
+        media_playing: true,
+        can_play_pause: true,
+        bars: [0.25, 0.85, 0.42, 0.73],
+        ..Default::default()
+    };
+    let mut data = vec![255; 165 * 32 * 4];
+    renderer.upload_backdrop(165, 32, &data);
+    host.commit().unwrap();
+    for (stage, label) in [
+        "clear",
+        "glass",
+        "caption",
+        "music",
+        "blur",
+        "updated backdrop",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let start = std::time::Instant::now();
+        for i in 0..180 {
+            if stage == 5 && i % 8 == 0 {
+                data[2] = i as u8;
+                renderer.upload_backdrop(165, 32, &data);
+            }
+            compact.anim_time_s = i as f32 / 60.;
+            compact.media_playing = stage >= 3;
+            renderer
+                .render_frame(&GlassFrame {
+                    viewport_logical: (660., 128.),
+                    dpi_scale: window.dpi_scale(),
+                    body_rect: rect,
+                    paths: if stage == 0 { &empty } else { &paths },
+                    palette,
+                    edge: Edge::Top,
+                    breath_color: palette.text,
+                    breath_alpha: 0.,
+                    breath_band_px: 0.,
+                    use_backdrop: stage >= 4,
+                    compact: if stage >= 2 { Some(&compact) } else { None },
+                    compact_alpha: 1.,
+                    mini_blend: 0.,
+                    expanded: None,
+                    expanded_alpha: 0.,
+                })
+                .unwrap();
+            if i % 60 == 0 {
+                print!(" {:.1}", process_working_set_mb());
+            }
+            window.pump_events();
+        }
+        println!(
+            " {label} end {:.1} MiB elapsed {:?}",
+            process_working_set_mb(),
+            start.elapsed()
+        );
+    }
+    // Exercise the separate driver pool used for resizing the swap chain.
+    let dpi = window.dpi_scale();
+    let large = (900., 680.);
+    for i in 1..=12 {
+        for viewport in [large, (660., 128.)] {
+            renderer.resize(
+                (viewport.0 * dpi).round() as u32,
+                (viewport.1 * dpi).round() as u32,
+                dpi,
+            );
+            renderer
+                .render_frame(&GlassFrame {
+                    viewport_logical: viewport,
+                    dpi_scale: dpi,
+                    body_rect: rect,
+                    paths: &paths,
+                    palette,
+                    edge: Edge::Top,
+                    breath_color: palette.text,
+                    breath_alpha: 0.,
+                    breath_band_px: 0.,
+                    use_backdrop: true,
+                    compact: Some(&compact),
+                    compact_alpha: 1.,
+                    mini_blend: 0.,
+                    expanded: None,
+                    expanded_alpha: 0.,
+                })
+                .unwrap();
+            window.pump_events();
+        }
+        println!("resize cycle {i}: {:.1} MiB", process_working_set_mb());
+    }
+}

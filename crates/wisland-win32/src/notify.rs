@@ -31,6 +31,7 @@ pub struct WpnDbPoller {
     apps: BTreeMap<String, ToastApp>,
     last_order: Option<i64>,
     last_id: Option<u64>,
+    last_snapshot: Option<(DatabaseStamp, std::time::Instant)>,
 }
 
 impl WpnDbPoller {
@@ -51,11 +52,24 @@ impl WpnDbPoller {
                 .collect(),
             last_order: None,
             last_id: None,
+            last_snapshot: None,
         }
     }
 
     pub fn poll(&mut self) -> Vec<NotificationItem> {
-        self.read().unwrap_or_default()
+        let stamp = database_stamp(&self.path).ok();
+        if let Some((previous, at)) = &self.last_snapshot
+            && stamp.as_ref() == Some(previous)
+            && at.elapsed() < std::time::Duration::from_secs(20)
+        {
+            return Vec::new();
+        }
+        let Some(notes) = self.read() else {
+            self.last_snapshot = None;
+            return Vec::new();
+        };
+        self.last_snapshot = stamp.map(|s| (s, std::time::Instant::now()));
+        notes
     }
 
     fn read(&mut self) -> Option<Vec<NotificationItem>> {
@@ -208,16 +222,42 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+fn stamp(path: &Path) -> io::Result<Option<(u64, SystemTime)>> {
+    match fs::metadata(path) {
+        Ok(info) => Ok(Some((info.len(), info.modified()?))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(PartialEq)]
+struct DatabaseStamp {
+    db: Option<(u64, SystemTime)>,
+    wal: Option<(u64, SystemTime)>,
+    header: [u8; 48],
+}
+
+fn database_stamp(source: &Path) -> io::Result<DatabaseStamp> {
+    // Windows can defer mtimes while the writer holds the WAL open. SQLite
+    // also updates the wal-index header on commit, including for reused pages.
+    use std::io::Read;
+    let wal = stamp(&sidecar(source, "-wal"))?;
+    let mut header = [0; 48];
+    let path = if wal.is_some() {
+        sidecar(source, "-shm")
+    } else {
+        source.to_owned()
+    };
+    File::open(path)?.read_exact(&mut header)?;
+    Ok(DatabaseStamp {
+        db: stamp(source)?,
+        wal,
+        header,
+    })
+}
+
 /// Copies the main file and WAL with shared file handles, without opening the live DB in SQLite.
 fn copy_snapshot(source: &Path, target: &Path) -> io::Result<()> {
-    fn stamp(path: &Path) -> io::Result<Option<(u64, SystemTime)>> {
-        match fs::metadata(path) {
-            Ok(info) => Ok(Some((info.len(), info.modified()?))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     let wal = sidecar(source, "-wal");
     let journal = sidecar(source, "-journal");
     let before = (stamp(source)?, stamp(&wal)?);

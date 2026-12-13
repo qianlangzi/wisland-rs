@@ -358,6 +358,7 @@ pub(crate) fn paint_weather_page(
             );
             let (offset, length) = range_bar(day.min, day.max, lo, hi, w);
             fill_rr_linear_grad(
+                f,
                 ctx,
                 rect(x + offset, y, length, 5.0),
                 2.5,
