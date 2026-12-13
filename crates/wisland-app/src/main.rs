@@ -555,6 +555,7 @@ fn main() {
     let mut last_tick = Instant::now();
     let mut last_capture = Instant::now() - Duration::from_secs(10);
     let mut last_background_change = Instant::now();
+    let mut trim_after_collapse = None;
     let mut last_service_poll = Instant::now();
     let mut last_cycle = Instant::now();
     let mut last_sig: u64 = 0;
@@ -3509,6 +3510,7 @@ fn main() {
             dirty = true;
         }
         if compact.mode == CompactViewMode::Media
+            && !mini_active
             && !geom.expanded
             && (compact.media_playing
                 || (!compact.quiet
@@ -3597,6 +3599,15 @@ fn main() {
             (WIN_W * scale, WIN_H * scale)
         } else if geom.expanded || (animating && win_w > small.0 && win_h > small.1) {
             viewport_size(geom.edge, scale, true)
+        } else if mini_active && !animating {
+            // Preserve the full theme sampling patch while the 44 x 10 bar rests.
+            // Restore the normal viewport before the first spring frame.
+            let length = (MINI_LENGTH * scale + 56.).max(200.);
+            if geom.edge.is_horizontal() {
+                (length, small.1)
+            } else {
+                (small.0, length)
+            }
         } else {
             small
         };
@@ -3604,9 +3615,17 @@ fn main() {
             && viewport != (win_w, win_h)
             && window.resize_viewport(viewport.0, viewport.1);
         if resized {
+            trim_after_collapse = (viewport.0 * viewport.1 < win_w * win_h)
+                .then_some(now + Duration::from_secs(2));
             (win_w, win_h) = viewport;
             last_input_rgn = RectF::default();
             dirty = true;
+        }
+        // The compositor can retain old buffers past ResizeBuffers. Reclaim
+        // retired layers once after the last collapse has actually settled.
+        if !geom.expanded && !animating && trim_after_collapse.is_some_and(|t| now >= t) {
+            trim_after_collapse = None;
+            renderer.trim_unused_surfaces();
         }
         let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode);
         if redraw {
@@ -3624,7 +3643,7 @@ fn main() {
             Duration::from_millis(33).min(blur_interval)
         } else if !animating && now.duration_since(last_background_change) > Duration::from_secs(2)
         {
-            blur_interval.max(Duration::from_millis(260))
+            blur_interval.max(Duration::from_millis(if mini_active { 500 } else { 350 }))
         } else {
             blur_interval
         };
@@ -3726,7 +3745,14 @@ fn main() {
             if interactive {
                 std::thread::sleep(Duration::from_millis(8));
             } else {
-                let period = if mini_active { 32 } else { 16 };
+                // The mini bar travels just 5 DIP over 1.57 s. Sample its
+                // original sine curve more sparsely near the turning points.
+                let period = if mini_active {
+                    let speed = (compact.anim_time_s * 2.).cos().abs();
+                    (85. - 40. * speed) as u64
+                } else {
+                    16
+                };
                 let wait = Duration::from_millis(period).saturating_sub(now.elapsed());
                 if !wait.is_zero() {
                     IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
@@ -4121,8 +4147,9 @@ fn run_media_worker(
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
+    let mut poll_interval = Duration::from_millis(180);
     loop {
-        match commands.recv_timeout(Duration::from_millis(180)) {
+        match commands.recv_timeout(poll_interval) {
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
                 let _ = media.seek(&priority, &app, &title, ratio);
@@ -4140,6 +4167,9 @@ fn run_media_worker(
             Err(RecvTimeoutError::Timeout) => {}
         }
         let state = media.poll_state(&priority).unwrap_or_default();
+        // Keep active playback and direct transport commands responsive.
+        // Idle SMTC scans also enumerate every WASAPI audio session.
+        poll_interval = Duration::from_millis(if state.playing { 180 } else { 360 });
         if changes.send(AsyncMsg::Media(state)).is_err() {
             return;
         }

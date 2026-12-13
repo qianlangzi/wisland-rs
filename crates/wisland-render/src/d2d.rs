@@ -283,6 +283,9 @@ impl LiquidGlassRenderer {
             )?
         };
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
+        // Bound Direct2D's reusable texture pool separately from live swap-chain
+        // buffers. A temporary expanded view should not set the idle budget.
+        unsafe { d2d_device.SetMaximumTextureMemory(8 * 1024 * 1024) };
         let d2d_ctx = unsafe { d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
         unsafe {
             d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -409,6 +412,7 @@ impl LiquidGlassRenderer {
 
     pub fn trim_unused_surfaces(&self) {
         use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+        unsafe { self._d2d_device.ClearResources(0) };
         if let Ok(device) = self._d3d_device.cast::<IDXGIDevice3>() {
             unsafe {
                 device.Trim();
@@ -892,7 +896,9 @@ impl LiquidGlassRenderer {
         }
 
         // 4. CompactView / Expanded content layer clipped to unified contour
-        let clip_geom = geoms.first();
+        let clip_geom = geoms.first().filter(|_| {
+            frame.expanded.is_some() || (frame.compact.is_some() && frame.compact_alpha > 0.01)
+        });
         let mut pushed_clip = false;
         let mut mask_slot: Option<
             std::mem::ManuallyDrop<Option<windows::Win32::Graphics::Direct2D::ID2D1Geometry>>,
