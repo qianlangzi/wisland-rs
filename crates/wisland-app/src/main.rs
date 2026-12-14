@@ -534,7 +534,7 @@ fn main() {
     let mut retry_lyrics = Instant::now();
     let mut line_index = None;
     let (media_tx, media_rx) = std::sync::mpsc::channel();
-    let mut timeline_visible = false;
+    let mut timeline_visible = true;
     let media_worker = {
         let priority = extract_string_list(&config, "media.priority");
         let tx = tx.clone();
@@ -1073,8 +1073,7 @@ fn main() {
                         compact.media_label.clear();
                         dirty = true;
                     }
-                    if timeline_visible
-                        && lyrics_track.is_none()
+                    if lyrics_track.is_none()
                         && lyrics_job.is_none()
                         && now >= retry_lyrics
                         && m.supports_lyrics()
@@ -1088,11 +1087,14 @@ fn main() {
                             let _ = tx.send(AsyncMsg::Lyrics(generation, track));
                         }));
                     }
+                    let new_pos = media_timeline.current_position(now);
                     if expanded.home.duration != media_timeline.duration()
                         || expanded.home.can_seek != media_timeline.can_seek()
+                        || expanded.home.position != new_pos
                     {
                         expanded.home.duration = media_timeline.duration();
                         expanded.home.can_seek = media_timeline.can_seek();
+                        expanded.home.position = new_pos;
                         dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
                     }
                     if m.title != compact.media_title
@@ -3669,8 +3671,10 @@ fn main() {
             && ((!geom.expanded
                 && matches!(compact.mode, CompactViewMode::Media | CompactViewMode::Pet))
                 || (geom.expanded && expanded.active_tab == PageKey::Home));
-        let need_timeline =
-            animate_media && (geom.expanded || compact.mode == CompactViewMode::Media);
+        // Always keep timeline active while media is playing so KuGou duration,
+        // progress bar, and synced lyrics are immediately ready in every mode.
+        let need_timeline = compact.media_playing
+            || (animate_media && (geom.expanded || compact.mode == CompactViewMode::Media));
         if timeline_visible != need_timeline {
             timeline_visible = need_timeline;
             let _ = media_tx.send(MediaCommand::Timeline(need_timeline));
@@ -4464,7 +4468,7 @@ fn run_media_worker(
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
     let mut poll_interval = Duration::from_millis(180);
-    let mut timeline_visible = false;
+    let mut timeline_visible = true;
     loop {
         match commands.recv_timeout(poll_interval) {
             Ok(MediaCommand::Timeline(visible)) => timeline_visible = visible,
@@ -4489,11 +4493,7 @@ fn run_media_worker(
             .unwrap_or_default();
         // Keep active playback and direct transport commands responsive.
         // Idle SMTC scans also enumerate every WASAPI audio session.
-        poll_interval = Duration::from_millis(if state.playing && timeline_visible {
-            250
-        } else {
-            650
-        });
+        poll_interval = Duration::from_millis(if state.playing { 250 } else { 650 });
         if changes.send(AsyncMsg::Media(state)).is_err() {
             return;
         }

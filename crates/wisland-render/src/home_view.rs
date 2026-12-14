@@ -429,7 +429,7 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
     let path = |cmds: &[PathCmd], ex, ey, color: D2D1_COLOR_F, stroke: f32| {
         if let Some(geometry) = factory.as_ref().and_then(|f| build_d2d_path(f, cmds, (ex, ey))) {
             unsafe {
-                if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
+                if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
                     if stroke > 0.0 {
                         let style = factory.as_ref().and_then(|f| {
                             f.CreateStrokeStyle(
@@ -546,7 +546,7 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
         if blush * a > 0.02 {
             unsafe {
                 let color = d2d_color(Rgba::new(255, 124, 162, 150), alpha * blush * a);
-                if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
+                if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
                     ctx.FillEllipse(&D2D1_ELLIPSE {
                         point: point(ex + side * 7.5 * s, y + 8.25 * s), radiusX: 4.4 * s, radiusY: 2.4 * s,
                     }, &brush);
@@ -563,7 +563,7 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
         Squint => path(&[MoveTo(p(-3.0 * s, -s)), CubicTo(p(-s, 2.0 * s), p(s, 2.0 * s), p(3.0 * s, -s))],
             x, mouth_y, ink, 1.8 * s),
         Star | Surprise => unsafe {
-            if let Ok(brush) = ctx.CreateSolidColorBrush(&ink, None) {
+            if let Some(brush) = crate::d2d::solid_brush(ctx, &ink) {
                 ctx.DrawEllipse(&D2D1_ELLIPSE { point: point(x, mouth_y + s), radiusX: 2.4 * s,
                     radiusY: 2.8 * s }, &brush, 1.8 * s, None);
             }

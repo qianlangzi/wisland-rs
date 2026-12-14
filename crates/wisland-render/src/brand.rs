@@ -279,10 +279,10 @@ pub fn paint_kind_icon(
             bottom: rect.y + rect.h - inset,
         };
         unsafe {
-            if let Ok(b) = ctx.CreateSolidColorBrush(&bg, None) {
+            if let Some(b) = crate::d2d::solid_brush(ctx, &bg) {
                 ctx.FillRoundedRectangle(&rr, &b);
             }
-            if let Ok(b) = ctx.CreateSolidColorBrush(&border, None) {
+            if let Some(b) = crate::d2d::solid_brush(ctx, &border) {
                 ctx.DrawRoundedRectangle(&rr, &b, 1.0, None);
             }
             ctx.DrawBitmap(
@@ -307,7 +307,7 @@ pub fn paint_kind_icon(
         radiusY: rect.h * 0.28,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&col, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &col) {
             ctx.FillEllipse(&ellipse, &b);
         }
     }
