@@ -544,6 +544,7 @@ fn main() {
     let mut desktop_popups = notifications::DesktopPopups::configured(&config, work, target_dpi);
     let mut notify_worker = spawn_notifications(&rt, &config, &tx);
     let mut controls_visible = false;
+    let mut controls_since: Option<Instant> = None;
 
     let clip_path = PathBuf::from("data/clipboard.json");
     let mut clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
@@ -611,6 +612,8 @@ fn main() {
     let mut last_motion_frame = false;
     let mut last_capture = Instant::now() - Duration::from_secs(10);
     let mut last_background_change = Instant::now();
+    let mut last_gpu_trim = Instant::now();
+    let mut needs_gpu_trim = false;
     let mut last_service_poll = Instant::now();
     let mut last_blocker_scan = None;
     let mut last_cycle = Instant::now();
@@ -3363,8 +3366,14 @@ fn main() {
             }
         }
 
-        let controls_active =
-            !fs_hidden && geom.expanded && expanded.active_tab == PageKey::Controls;
+        // Brief 160ms dwell prevents fast wheel sweeps across Controls from
+        // spawning PowerShell (brightness) or WinRT radio queries.
+        let controls_active = if !fs_hidden && geom.expanded && expanded.active_tab == PageKey::Controls {
+            now.duration_since(*controls_since.get_or_insert(now)) >= Duration::from_millis(160)
+        } else {
+            controls_since = None;
+            false
+        };
         if controls_active != controls_visible {
             controls_visible = controls_active;
             let _ = ctrl_tx.send(ControlCommand::Visible(controls_active));
@@ -3802,6 +3811,13 @@ fn main() {
             || !nav_spring.is_at_rest() || tab_drag.as_ref().is_some_and(|d| d.active)
             || !stock_subtab_spring.is_at_rest() || !stock_market_spring.is_at_rest()
             || !research_sec_spring.is_at_rest() || !clash_mode_spring.is_at_rest();
+        if motion_frame {
+            needs_gpu_trim = true;
+            last_gpu_trim = now;
+        } else if needs_gpu_trim && now.duration_since(last_gpu_trim) >= Duration::from_secs(4) {
+            needs_gpu_trim = false;
+            renderer.trim_idle_driver_memory();
+        }
         let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode
             || final_geometry_frame || last_motion_frame != motion_frame);
         if redraw {
@@ -4071,6 +4087,7 @@ fn run_controls_worker(
     use std::sync::mpsc::RecvTimeoutError;
     let mut clash = ClashClient::new();
     let mut visible = false;
+    let mut last_brightness_query: Option<Instant> = None;
     loop {
         let event = if visible {
             commands.recv_timeout(Duration::from_millis(1200))
@@ -4087,7 +4104,12 @@ fn run_controls_worker(
                 if !visible {
                     continue;
                 }
-                let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
+                if last_brightness_query
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    last_brightness_query = Some(Instant::now());
+                    let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
+                }
                 let _ = changes.send(AsyncMsg::Radios(query_radios()));
             }
             Ok(ControlCommand::SetBrightness(pct)) => {

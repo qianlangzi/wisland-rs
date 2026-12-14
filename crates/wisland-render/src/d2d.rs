@@ -494,6 +494,7 @@ impl LiquidGlassRenderer {
         unsafe {
             self.d2d_ctx.SetTarget(None);
             *target_bitmap = None;
+            let previous_area = u64::from(self.phys_width) * u64::from(self.phys_height);
             if swap_chain
                 .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())
                 .is_ok()
@@ -501,6 +502,9 @@ impl LiquidGlassRenderer {
                 self.phys_width = w;
                 self.phys_height = h;
                 self.contours = None;
+            }
+            if u64::from(w) * u64::from(h) <= previous_area / 2 {
+                self.trim_unused_surfaces();
             }
             if let Err(err) = self.bind_swapchain_target(96.0 * dpi_scale.max(0.5)) {
                 tracing::warn!(%err, "could not rebind resized render target");
@@ -514,6 +518,20 @@ impl LiquidGlassRenderer {
             return;
         };
         unsafe { d2d.ClearResources(0) };
+        if let Ok(device) = d3d.cast::<IDXGIDevice3>() {
+            unsafe {
+                device.Trim();
+            }
+        }
+    }
+
+    /// Reclaim stale D2D/DXGI driver pools when idle without evicting active glyph caches.
+    pub fn trim_idle_driver_memory(&self) {
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+        let Surface::Gpu { d3d, d2d, .. } = &self.surface else {
+            return;
+        };
+        unsafe { d2d.ClearResources(3000) };
         if let Ok(device) = d3d.cast::<IDXGIDevice3>() {
             unsafe {
                 device.Trim();
