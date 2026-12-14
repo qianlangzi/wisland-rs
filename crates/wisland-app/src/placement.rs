@@ -14,80 +14,101 @@ pub struct Placement {
     pub dpi: f32,
     origin: (i32, i32),
     display_name: Option<String>,
+    pending_avoidance: Option<f32>,
 }
 
 impl Placement {
-    pub fn update_work_area(&mut self, work: RectF, geometry: &mut IslandGeometry) -> bool {
+    pub fn update_work_area(
+        &mut self,
+        work: RectF,
+        geometry: &mut IslandGeometry,
+        fraction: f32,
+    ) -> bool {
         if self.work == work {
             return false;
         }
         self.work = work;
-        geometry.change_work_area(work, PointF::new(geometry.cx.x, geometry.cy.x));
-        geometry.snap_to(geometry.edge);
+        self.pending_avoidance = None;
+        geometry.update_anchored_bounds(work, fraction.clamp(0., 1.));
         true
     }
 
     pub fn adjust_for_blockers(
-        &self,
+        &mut self,
         window: &IslandWindow,
         geometry: &mut IslandGeometry,
         fraction: f32,
         avoid: bool,
     ) -> bool {
-        let body = RectF {
-            x: geometry.cx.x - geometry.w.x / 2.0,
-            y: geometry.cy.x - geometry.h.x / 2.0,
-            w: geometry.w.x,
-            h: geometry.h.x,
-        };
-        let (start, span, half, target) = if geometry.edge.is_horizontal() {
-            (
-                self.work.x,
-                self.work.w,
-                geometry.w.target / 2.0 + 19.0,
-                geometry.cx.target,
-            )
-        } else {
-            (
-                self.work.y,
-                self.work.h,
-                geometry.h.target / 2.0 + 19.0,
-                geometry.cy.target,
-            )
-        };
-        let preferred = start + span * fraction.clamp(0.0, 1.0);
-        let rects = if avoid {
+        let obstacles = if avoid {
             wisland_win32::foreign_topmost_blockers(window.hwnd(), self.dpi)
         } else {
             Vec::new()
         };
-        let spans: Vec<_> = rects
-            .into_iter()
-            .filter_map(|blocker| {
-                if geometry.edge.is_horizontal() {
-                    (blocker.y < body.y + body.h && blocker.y + blocker.h > body.y)
-                        .then_some((blocker.x, blocker.x + blocker.w))
-                } else {
-                    (blocker.x < body.x + body.w && blocker.x + blocker.w > body.x)
-                        .then_some((blocker.y, blocker.y + blocker.h))
-                }
+        self.apply_obstacles(geometry, fraction, &obstacles, avoid)
+    }
+
+    fn apply_obstacles(
+        &mut self,
+        geometry: &mut IslandGeometry,
+        fraction: f32,
+        obstacles: &[RectF],
+        debounce: bool,
+    ) -> bool {
+        let work = self.work;
+        let horizontal = geometry.edge.is_horizontal();
+        let (start, span, length) = if horizontal {
+            (work.x, work.w, geometry.w.target)
+        } else {
+            (work.y, work.h, geometry.h.target)
+        };
+        let preferred = start + span * fraction.clamp(0., 1.);
+        let spans: Vec<_> = obstacles
+            .iter()
+            .filter_map(|r| {
+                // Only edge overlays compete for this anchor. A tooltip or a
+                // floating panel deep inside an expanded page must not move it.
+                let on_edge = match geometry.edge {
+                    Edge::Top => r.y < work.y + 10. && r.y + r.h > work.y,
+                    Edge::Bottom => r.y + r.h > work.y + work.h - 10. && r.y < work.y + work.h,
+                    Edge::Left => r.x < work.x + 10. && r.x + r.w > work.x,
+                    Edge::Right => r.x + r.w > work.x + work.w - 10. && r.x < work.x + work.w,
+                };
+                let (from, size) = if horizontal { (r.x, r.w) } else { (r.y, r.h) };
+                (on_edge && size < span * 0.8).then_some((from, from + size))
             })
             .collect();
-        if let Some(center) =
-            wisland_win32::nearest_free_center(preferred, half, start, start + span, &spans, 8.0)
-            && (center - target).abs() >= 3.0
-        {
-            geometry.slide_to(center);
-            return true;
+        let half = length / 2. + wisland_core::state::FILLET + wisland_core::state::EDGE_MARGIN;
+        let center = if spans.is_empty() {
+            preferred
+        } else {
+            wisland_win32::nearest_free_center(preferred, half, start, start + span, &spans, 8.)
+                .unwrap_or(preferred)
+        };
+        if (center - geometry.anchor_target()).abs() < 1. {
+            self.pending_avoidance = None;
+            return false;
         }
-        false
+        if debounce
+            && self
+                .pending_avoidance
+                .is_none_or(|last| (last - center).abs() >= 2.)
+        {
+            self.pending_avoidance = Some(center);
+            return false;
+        }
+        self.pending_avoidance = None;
+        geometry.slide_to(center);
+        true
     }
+
     pub fn new(work: RectF, dpi: f32) -> Self {
         Self {
             work,
             dpi,
             origin: (0, 0),
             display_name: None,
+            pending_avoidance: None,
         }
     }
 
@@ -103,6 +124,20 @@ impl Placement {
             point.x + self.origin.0 as f32 / self.dpi,
             point.y + self.origin.1 as f32 / self.dpi,
         )
+    }
+
+    pub fn resize_window(
+        &mut self,
+        window: &IslandWindow,
+        center: PointF,
+        (width, height): (f32, f32),
+    ) -> bool {
+        let origin = window_origin(self.work, center, width, height, self.dpi);
+        if !window.place_viewport(origin, width, height) {
+            return false;
+        }
+        self.origin = window.screen_origin();
+        true
     }
 
     pub fn position_window(
@@ -165,7 +200,8 @@ impl Placement {
         )
     }
 
-    pub fn finish_drag(&self, geometry: &mut IslandGeometry, config: &mut Config, path: &Path) {
+    pub fn finish_drag(&mut self, geometry: &mut IslandGeometry, config: &mut Config, path: &Path) {
+        self.pending_avoidance = None;
         geometry.end_drag();
         let (edge, start, extent, target) = match geometry.edge {
             Edge::Top => ("top", self.work.x, self.work.w, geometry.cx.target),
@@ -202,6 +238,111 @@ fn window_origin(work: RectF, center: PointF, width: f32, height: f32, dpi: f32)
 mod tests {
     use super::*;
     use wisland_core::{state::IslandMode, theme::MotionMode};
+
+    fn settle(geometry: &mut IslandGeometry) {
+        for _ in 0..180 {
+            geometry.step(1. / 60.);
+        }
+        assert_eq!(geometry.mode, IslandMode::Anchored);
+    }
+
+    #[test]
+    fn compact_anchor_survives_clamping_and_repeated_page_resizes() {
+        let work = RectF {
+            x: -1536.,
+            y: -192.,
+            w: 1536.,
+            h: 960.,
+        };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            for fraction in [0.12, 0.5, 0.88] {
+                let mut geometry = IslandGeometry::new(work, edge, fraction, 160., 36.);
+                let along = |g: &IslandGeometry| if edge.is_horizontal() { g.cx.x } else { g.cy.x };
+                let start = along(&geometry);
+                let small = crate::viewport_size(edge, 1., false);
+                let large = crate::viewport_size(edge, 1., true);
+                if edge.is_horizontal() {
+                    assert_eq!(small.0, large.0);
+                } else {
+                    assert_eq!(small.1, large.1);
+                }
+                for _ in 0..8 {
+                    for height in [240., 400., 150., 318.] {
+                        geometry.set_expanded(true, height);
+                        for _ in 0..9 {
+                            geometry.step(1. / 60.);
+                            if fraction == 0.5 {
+                                assert!((along(&geometry) - start).abs() < 0.01);
+                            }
+                        }
+                    }
+                    geometry.set_expanded(false, 0.);
+                    geometry.set_compact_size(44., 10.);
+                    settle(&mut geometry);
+                    assert!((along(&geometry) - start).abs() < 0.01);
+                    geometry.set_compact_size(160., 36.);
+                    settle(&mut geometry);
+                    assert!((along(&geometry) - start).abs() < 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn avoidance_ignores_transient_windows_and_never_leaves_mini_mode() {
+        let work = RectF {
+            x: 0.,
+            y: 0.,
+            w: 1536.,
+            h: 960.,
+        };
+        let mut placement = Placement::new(work, 2.);
+        let mut geometry = IslandGeometry::new(work, Edge::Top, 0.5, 44., 10.);
+        let blocker = RectF {
+            x: 700.,
+            y: 0.,
+            w: 136.,
+            h: 32.,
+        };
+        let below = RectF { y: 50., ..blocker };
+        for obstacles in [&[below][..], &[blocker], &[], &[blocker]] {
+            assert!(!placement.apply_obstacles(&mut geometry, 0.5, obstacles, true));
+            assert_eq!(geometry.cx.x, 768.);
+        }
+        assert!(placement.apply_obstacles(&mut geometry, 0.5, &[blocker], true));
+        assert_eq!(geometry.mode, IslandMode::Anchored);
+        settle(&mut geometry);
+        assert!(geometry.cx.x < 700.);
+        assert!(!placement.apply_obstacles(&mut geometry, 0.5, &[], true));
+        assert!(placement.apply_obstacles(&mut geometry, 0.5, &[], true));
+        settle(&mut geometry);
+        assert_eq!(geometry.cx.x, 768.);
+        assert_eq!((geometry.w.x, geometry.h.x), (44., 10.));
+    }
+
+    #[test]
+    fn drag_release_near_center_snaps_then_tracks_display_changes() {
+        let work = RectF {
+            x: -1440.,
+            y: 0.,
+            w: 1440.,
+            h: 900.,
+        };
+        let mut placement = Placement::new(work, 1.5);
+        let mut geometry = IslandGeometry::new(work, Edge::Top, 0.25, 150., 34.);
+        geometry.begin_drag();
+        geometry.drag_to(PointF::new(-712., 40.));
+        geometry.end_drag();
+        settle(&mut geometry);
+        assert_eq!(geometry.cx.x, -720.);
+        let wider = RectF {
+            x: -1600.,
+            w: 1600.,
+            ..work
+        };
+        assert!(placement.update_work_area(wider, &mut geometry, 0.5));
+        assert_eq!(geometry.cx.x, -800.);
+    }
 
     #[test]
     fn former_host_edge_does_not_attract_or_clip_the_island() {

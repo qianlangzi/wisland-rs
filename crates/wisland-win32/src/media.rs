@@ -163,9 +163,12 @@ fn read_cover(properties: &Properties) -> Option<Arc<[u8]>> {
     if loaded != size as usize {
         return None;
     }
-    let mut bytes = vec![0; loaded];
-    reader.ReadBytes(&mut bytes).ok()?;
-    Some(bytes.into())
+    // Allocate the shared slice once. Large covers previously occupied both
+    // a Vec and an Arc allocation during every metadata refresh.
+    // SAFETY: all-zero bytes are valid u8 values.
+    let mut bytes = unsafe { Arc::<[u8]>::new_zeroed_slice(loaded).assume_init() };
+    reader.ReadBytes(Arc::get_mut(&mut bytes)?).ok()?;
+    Some(bytes)
 }
 
 impl MediaController {
@@ -175,6 +178,12 @@ impl MediaController {
 
     /// Waits for SMTC on a background apartment; call from a service worker.
     pub fn poll_state(&self, priority: &[String]) -> Option<MediaState> {
+        self.poll_for_display(priority, true)
+    }
+
+    /// Keep playback detection live when the island is hidden or minimized.
+    /// Only the media and Home views need the native KuGou progress slider.
+    pub fn poll_for_display(&self, priority: &[String], need_timeline: bool) -> Option<MediaState> {
         use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
         crate::ensure_winrt_mta();
         let selected=if self
@@ -187,7 +196,17 @@ impl MediaController {
             .is_none()
         {
             let cache = &self.cover;
-            crate::on_winrt(||Self::sample(priority,cache,&mut kugou::Timeline::default(),None,&mut None)).flatten()
+            crate::on_winrt(|| {
+                Self::sample(
+                    priority,
+                    cache,
+                    &mut kugou::Timeline::default(),
+                    None,
+                    &mut None,
+                    need_timeline,
+                )
+            })
+            .flatten()
         } else {
             Self::sample(
                 priority,
@@ -195,6 +214,7 @@ impl MediaController {
                 &mut self.timeline.borrow_mut(),
                 self.published.borrow().as_ref(),
                 &mut self.manager.borrow_mut(),
+                need_timeline,
             )
         };
         if selected.as_ref().is_some_and(|(_, state)| state.playing) {
@@ -221,6 +241,7 @@ impl MediaController {
         native: &mut kugou::Timeline,
         previous: Option<&Session>,
         manager: &mut Option<Manager>,
+        need_timeline: bool,
     ) -> Option<(Session, MediaState)> {
         let (session, properties) = selected_session(priority, previous, manager)?;
         let mut state = MediaState {
@@ -279,7 +300,9 @@ impl MediaController {
                 state.position_s = state.position_s.min(state.duration_s);
             }
         }
-        if kugou::matches(&state.app_id)
+        if need_timeline
+            && kugou::matches(&state.app_id)
+            && !(state.position_known && state.can_seek && state.duration_s > 0.)
             && let Some((position, duration, seekable)) = native.sample(state.playing)
         {
             state.position_s = position;

@@ -207,6 +207,17 @@ pub struct PetFrame {
 }
 
 impl PetFrame {
+    pub fn visibly_differs(self, home: &HomeView) -> bool {
+        self.mood != home.pet_mood
+            || (self.expression - home.pet_expression).abs() >= 0.002
+            || (self.look.0 - home.pet_look.0).abs() >= 0.005
+            || (self.look.1 - home.pet_look.1).abs() >= 0.005
+            || (self.blink - home.pet_blink).abs() >= 0.002
+            || (self.tired - home.pet_tired).abs() >= 0.005
+            || (self.bounce - home.pet_bounce).abs() >= 0.04
+            || (self.mood == PetMood::Love && (self.pulse - home.pet_pulse).abs() >= 0.01)
+    }
+
     pub fn apply_home(self, home: &mut HomeView) {
         home.pet_mood = self.mood;
         home.pet_expression = self.expression;

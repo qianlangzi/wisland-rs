@@ -49,6 +49,9 @@ fn shell_class(hwnd: HWND) -> bool {
             | "shellhandwritingcanvas"
             | "foregroundstaging"
             | "tasklistthumbnailwnd"
+            | "tooltips_class32"
+            | "#32768"
+            | "sysshadow"
     )
 }
 
@@ -136,10 +139,13 @@ pub fn foreign_topmost_blockers(self_hwnd: isize, dpi_scale: f32) -> Vec<RectF> 
     unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> BOOL {
         unsafe {
             let scan = &mut *(context.0 as *mut Scan);
-            if hwnd.0 as isize == scan.self_hwnd
-                || !IsWindowVisible(hwnd).as_bool()
-                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0
+            if hwnd.0 as isize == scan.self_hwnd || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
             {
+                return true.into();
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if style & WS_EX_TOPMOST.0 == 0 || style & WS_EX_TRANSPARENT.0 != 0 {
                 return true.into();
             }
             let pid = window_pid(hwnd);

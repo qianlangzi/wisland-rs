@@ -45,23 +45,27 @@ pub fn run_capture_worker(
     requests: mpsc::Receiver<CaptureRequest>,
     report: impl Fn(String, bool),
 ) {
-    let mut store = KnowledgeStore::open_queue(&root);
+    let mut queue = None;
     for request in requests {
+        let store = match &mut queue {
+            Some(store) => store,
+            None => match KnowledgeStore::open_queue(&root) {
+                Ok(store) => queue.insert(store),
+                Err(error) => {
+                    report(format!("无法打开知识库队列：{error}"), false);
+                    continue;
+                }
+            },
+        };
         let mut saved = 0;
         let mut duplicates = 0;
         let mut failures = Vec::new();
         for material in request.materials {
-            let result = match (&mut store, material) {
-                (Ok(store), Material::File(path)) => store.capture_file(&path, request.options),
-                (Ok(store), Material::Text(text)) => {
-                    store.capture_text(&text, None, &[], "", request.options)
-                }
-                (Ok(store), Material::Image(extension, bytes)) => {
+            let result = match material {
+                Material::File(path) => store.capture_file(&path, request.options),
+                Material::Text(text) => store.capture_text(&text, None, &[], "", request.options),
+                Material::Image(extension, bytes) => {
                     store.capture_image(extension, &bytes, request.options)
-                }
-                (Err(error), _) => {
-                    failures.push(error.to_string());
-                    continue;
                 }
             };
             match result {
@@ -88,17 +92,6 @@ pub fn run_capture_worker(
 }
 
 pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
-    let Some(mut store) = KnowledgeStore::open_queue(&root)
-        .inspect_err(|error| tracing::warn!(%error, "could not open knowledge sync queue"))
-        .ok()
-    else {
-        return;
-    };
-    store.set_organizer_enabled(
-        config
-            .get_bool("knowledge.organizer_enabled")
-            .unwrap_or(true),
-    );
     let get = |key| config.get_str(key).unwrap_or_default().trim();
     let url = endpoint(&config);
     let token = get("knowledge.token");
@@ -137,6 +130,17 @@ pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
     if client.is_none() && vault.is_none() {
         return;
     }
+    let Some(mut store) = KnowledgeStore::open_queue(&root)
+        .inspect_err(|error| tracing::warn!(%error, "could not open knowledge sync queue"))
+        .ok()
+    else {
+        return;
+    };
+    store.set_organizer_enabled(
+        config
+            .get_bool("knowledge.organizer_enabled")
+            .unwrap_or(true),
+    );
     let mut tunnel = SshTunnel::new();
     let mut reconnect_at = Instant::now();
     let mut interval = tokio::time::interval(Duration::from_millis(2500));

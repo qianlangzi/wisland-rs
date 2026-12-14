@@ -70,6 +70,93 @@ fn desktop_popup_uses_the_existing_gpu_device() {
 }
 
 #[test]
+fn layered_window_resizes_and_draws_every_page_and_secondary_surface() {
+    use wisland_core::shape::anchored_path;
+    use wisland_core::state::IslandPaths;
+    use wisland_render::{CompactRenderState, GlassFrame};
+
+    let window = IslandWindow::new_layered(460., 128., "Wisland layered", false).unwrap();
+    let (w, h) = window.physical_size();
+    let mut renderer = LiquidGlassRenderer::new_layered(window.hwnd(), w, h, "").unwrap();
+    let palette = *ThemeState::new(ThemeMode::Dark).palette();
+    let compact = CompactRenderState {
+        time_text: "08:30".into(),
+        badges: vec!["wechat".into()],
+        ..Default::default()
+    };
+    let mut expanded = ExpandedRenderState::default();
+    for page in PageKey::ALL {
+        expanded.active_tab = page;
+        for open in [true, false] {
+            let (width, height) = if open { (800., 560.) } else { (460., 128.) };
+            assert!(window.resize_viewport(width, height));
+            let (w, h) = window.physical_size();
+            renderer.resize(w, h, window.dpi_scale());
+            renderer.upload_backdrop(32, 16, &[210; 32 * 16 * 4]);
+            let body = RectF {
+                x: 40.,
+                y: 0.,
+                w: if open { 640. } else { 240. },
+                h: if open { 430. } else { 36. },
+            };
+            let paths = IslandPaths {
+                body: anchored_path(body, Edge::Top, 12., 18.),
+                ..Default::default()
+            };
+            renderer
+                .render_frame(&GlassFrame {
+                    viewport_logical: (width, height),
+                    dpi_scale: window.dpi_scale(),
+                    body_rect: body,
+                    paths: &paths,
+                    palette,
+                    edge: Edge::Top,
+                    breath_color: palette.text,
+                    breath_alpha: 0.,
+                    breath_band_px: 0.,
+                    use_backdrop: true,
+                    compact: (!open).then_some(&compact),
+                    compact_alpha: if open { 0. } else { 1. },
+                    mini_blend: 0.,
+                    expanded: open.then_some(&expanded),
+                    expanded_alpha: if open { 1. } else { 0. },
+                })
+                .unwrap();
+            assert_eq!(window.physical_size(), (w, h));
+        }
+    }
+    for panel in [false, true] {
+        let rect = RectF {
+            w: if panel { 980. } else { 360. },
+            h: if panel { 690. } else { 84. },
+            ..Default::default()
+        };
+        let child = IslandWindow::new_layered(rect.w, rect.h, "Wisland secondary", panel).unwrap();
+        let (w, h) = child.physical_size();
+        let surface = renderer.layered_popup(child.hwnd(), w, h).unwrap();
+        if panel {
+            surface
+                .render_settings(
+                    rect,
+                    child.dpi_scale(),
+                    &palette,
+                    &SettingsViewState::default(),
+                )
+                .unwrap();
+        } else {
+            let item = PopupItem {
+                age_s: 0.5,
+                enter: 1.,
+                ..PopupItem::new("mail".into(), "本地测试".into(), "测试通知".into())
+            };
+            surface
+                .render_popup(rect, child.dpi_scale(), &palette, &item)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn end_to_end_workspace_smoke_with_temp_storage() {
     let tmp = temp_dir("e2e");
 

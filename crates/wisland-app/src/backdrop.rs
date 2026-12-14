@@ -36,6 +36,13 @@ impl Viewport {
         // The glass texture follows the animated body. The theme follows a stable
         // patch of the underlying application, including content below its title bar.
         frame.luminance = anchor_luminance(&frame, rect, self.edge, sx, sy);
+        // Blur on the background capture thread so the UI thread only uploads pixels.
+        frame.rgba = wisland_render::blur_backdrop(
+            &frame.rgba,
+            frame.width as usize,
+            frame.height as usize,
+            dpi,
+        );
         Some(frame)
     }
 }

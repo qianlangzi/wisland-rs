@@ -1,5 +1,6 @@
 //! Repeatable Direct2D workload. Run with cargo run -p wisland-app --example gpu_cost.
-//! Uses a hidden window and synthetic data only. Each line reports working set in MiB.
+//! Pass --warp for WARP or --software for layered drawing. Uses a hidden window and synthetic data.
+//! Presentation is vsynced on the GPU only. Compare CPU time, not just wall time.
 use wisland_core::{
     shape::{Edge, RectF, anchored_path},
     state::IslandPaths,
@@ -11,17 +12,31 @@ use wisland_render::{
 use wisland_win32::{DirectCompositionHost, IslandWindow, process_working_set_mb};
 fn main() {
     wisland_win32::enable_per_monitor_dpi();
-    let window = IslandWindow::new(660., 128., "GPU cost").unwrap();
-    let host = DirectCompositionHost::new(window.hwnd()).unwrap();
+    let software = std::env::args().any(|arg| arg == "--software");
+    let window = if software {
+        IslandWindow::new_layered(660., 128., "Software cost", false)
+    } else {
+        IslandWindow::new(660., 128., "Composition cost")
+    }
+    .unwrap();
+    let host = (!software).then(|| DirectCompositionHost::new(window.hwnd()).unwrap());
     let (w, h) = window.physical_size();
-    let mut renderer = unsafe {
-        LiquidGlassRenderer::new_for_composition_visual(
-            host.visual_ptr(),
-            w,
-            h,
-            GpuPreference::LowPower,
-            "",
-        )
+    let mut renderer = if let Some(host) = &host {
+        unsafe {
+            LiquidGlassRenderer::new_for_composition_visual(
+                host.visual_ptr(),
+                w,
+                h,
+                if std::env::args().any(|arg| arg == "--warp") {
+                    GpuPreference::Software
+                } else {
+                    GpuPreference::LowPower
+                },
+                "",
+            )
+        }
+    } else {
+        LiquidGlassRenderer::new_layered(window.hwnd(), w, h, "")
     }
     .unwrap();
     let rect = RectF {
@@ -47,7 +62,9 @@ fn main() {
     };
     let mut data = vec![255; 165 * 32 * 4];
     renderer.upload_backdrop(165, 32, &data);
-    host.commit().unwrap();
+    if let Some(host) = &host {
+        host.commit().unwrap();
+    }
     for (stage, label) in [
         "clear",
         "glass",
@@ -60,6 +77,7 @@ fn main() {
     .enumerate()
     {
         let start = std::time::Instant::now();
+        let before = wisland_win32::window::process_usage().unwrap();
         for i in 0..180 {
             if stage == 5 && i % 8 == 0 {
                 data[2] = i as u8;
@@ -91,9 +109,12 @@ fn main() {
             }
             window.pump_events();
         }
+        let after = wisland_win32::window::process_usage().unwrap();
         println!(
-            " {label} end {:.1} MiB elapsed {:?}",
-            process_working_set_mb(),
+            " {label} end {:.1} MiB private {:.1} MiB CPU {:.3} ms/frame elapsed {:?}",
+            after.working_set,
+            after.private_working_set,
+            (after.cpu_seconds - before.cpu_seconds) * 1000. / 180.,
             start.elapsed()
         );
     }
@@ -128,6 +149,10 @@ fn main() {
                 .unwrap();
             window.pump_events();
         }
-        println!("resize cycle {i}: {:.1} MiB", process_working_set_mb());
+        let after = wisland_win32::window::process_usage().unwrap();
+        println!(
+            "resize cycle {i}: {:.1} MiB private {:.1} MiB",
+            after.working_set, after.private_working_set
+        );
     }
 }

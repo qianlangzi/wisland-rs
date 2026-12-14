@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -112,6 +112,7 @@ struct FileState {
     modified: SystemTime,
     size: u64,
     last_reply: Option<(usize, u64)>,
+    primed: bool,
 }
 
 /// Polls a sessions directory recursively. The first scan of each file emits only
@@ -129,6 +130,29 @@ impl DshWatcher {
             max_chars,
             files: HashMap::new(),
         }
+    }
+
+    /// The desktop discards historical notifications. Record file boundaries
+    /// without decompressing any old logs until one of them actually changes.
+    pub fn prime(&mut self) -> Result<(), DshError> {
+        let mut paths = Vec::new();
+        session_files(&self.sessions_dir, &mut paths)?;
+        for path in paths {
+            if let Ok(metadata) = path.metadata()
+                && let Ok(modified) = metadata.modified()
+            {
+                self.files.insert(
+                    path,
+                    FileState {
+                        modified,
+                        size: metadata.len(),
+                        last_reply: None,
+                        primed: true,
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn scan(&mut self) -> Result<Vec<DshNotification>, DshError> {
@@ -164,16 +188,28 @@ impl DshWatcher {
         if old.is_some_and(|state| state.modified == modified && state.size == size) {
             return Ok(());
         }
-        let file = fs::File::open(path)?;
-        let reader: Box<dyn BufRead> = if path.extension().is_some_and(|ext| ext == "jsonl") {
-            Box::new(BufReader::new(file))
-        } else {
-            Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
+        let reader = session_reader(path, size)?;
+        // Recover the pre-start checkpoint only for an appended file. A
+        // truncated, replaced or initially incomplete log emits its latest reply.
+        let previous = match old {
+            Some(state) if !state.primed => Some(state.last_reply),
+            Some(state) if size > state.size => {
+                let mut last = None;
+                session_reader(path, state.size)
+                    .and_then(|reader| {
+                        visit_jsonl(reader, |index, record| {
+                            if assistant_text(&record).is_some() {
+                                last = Some(reply_key(index, &record));
+                            }
+                        })
+                    })
+                    .ok()
+                    .map(|_| last)
+            }
+            _ => None,
         };
-        // Keep only the latest reply until we match the previous scan. A truncated
-        // or replaced log then has the same behavior as a newly opened session.
-        let checkpoint = old.and_then(|f| f.last_reply);
-        let mut following = old.is_some() && checkpoint.is_none();
+        let checkpoint = previous.flatten();
+        let mut following = previous == Some(None);
         let mut pending = Vec::new();
         let mut last_reply = None;
         let mut header = None;
@@ -194,9 +230,7 @@ impl DshWatcher {
                 newest_title = Some(t.to_owned());
             }
             if let Some(text) = assistant_text(&record) {
-                let mut hash = DefaultHasher::new();
-                record.hash(&mut hash);
-                last_reply = Some((index, hash.finish()));
+                last_reply = Some(reply_key(index, &record));
                 if !following {
                     pending.clear();
                 }
@@ -242,10 +276,28 @@ impl DshWatcher {
                 modified,
                 size,
                 last_reply,
+                primed: false,
             },
         );
         Ok(())
     }
+}
+
+fn session_reader(path: &Path, size: u64) -> Result<Box<dyn BufRead>, DshError> {
+    let file = fs::File::open(path)?.take(size);
+    if path.extension().is_some_and(|ext| ext == "jsonl") {
+        Ok(Box::new(BufReader::new(file)))
+    } else {
+        Ok(Box::new(BufReader::new(zstd::stream::read::Decoder::new(
+            file,
+        )?)))
+    }
+}
+
+fn reply_key(index: usize, record: &Value) -> (usize, u64) {
+    let mut hash = DefaultHasher::new();
+    record.hash(&mut hash);
+    (index, hash.finish())
 }
 
 fn session_files(dir: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -362,6 +414,9 @@ mod tests {
             1,
         )
         .unwrap();
+        let mut desktop = DshWatcher::new(&root, 4);
+        desktop.prime().unwrap();
+        assert!(desktop.scan().unwrap().is_empty());
         let original_size = bytes.len();
         bytes.extend(&update);
         fs::write(&log, &bytes[..original_size + 5]).unwrap();
@@ -373,6 +428,7 @@ mod tests {
         )
         .unwrap();
         let notifications = watcher.scan().unwrap();
+        assert_eq!(desktop.scan().unwrap(), notifications);
         assert_eq!(notifications.len(), 2);
         assert_eq!(notifications[0].session_id, "plain");
         assert_eq!(notifications[0].body, "Hell");
@@ -384,6 +440,8 @@ mod tests {
         // a subsequent valid retry. Replacement logs emit only the latest reply.
         let plain = root.join("plain.jsonl");
         let previous = fs::read_to_string(&plain).unwrap();
+        let mut desktop = DshWatcher::new(&root, 4);
+        desktop.prime().unwrap();
         let appended = format!(
             "{previous}\n{{\"role\":\"assistant\",\"content\":\"B\"}}\n{{\"role\":\"assistant\",\"content\":\"C\"}}"
         );
@@ -391,6 +449,7 @@ mod tests {
         assert!(watcher.scan().unwrap().is_empty());
         fs::write(&plain, appended).unwrap();
         let added = watcher.scan().unwrap();
+        assert_eq!(desktop.scan().unwrap(), added);
         assert_eq!(
             added.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
             ["B", "C"]

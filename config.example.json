@@ -17,6 +17,7 @@
     "collapse_delay_ms": 320,
     "exclude_from_capture": false,
     "blur_fps": 8,
+    "renderer": "auto",
     "scale": 1.0,
     "default_tab": "home",
     "hidden_tabs": [],

@@ -18,7 +18,29 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::PCWSTR;
 use wisland_core::theme::Rgba;
 
-use crate::brand::{bitmap_from_source, load_image};
+use crate::brand::{bitmap_from_pbgra, bitmap_from_source, decode_source_pbgra, load_image};
+
+pub struct DecodedIcon {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Decode launcher icons off the UI thread so first expand never stalls on shell/WIC I/O.
+pub fn decode_launcher_icons(keys: &[(String, String)]) -> Vec<((String, String), Option<DecodedIcon>)> {
+    let mut out = Vec::with_capacity(keys.len());
+    let _ = with_wic(|factory| {
+        for (path, icon) in keys {
+            let decoded = (!icon.is_empty())
+                .then(|| decode_file_icon(factory, icon))
+                .flatten()
+                .or_else(|| decode_file_icon(factory, path));
+            out.push(((path.clone(), icon.clone()), decoded));
+        }
+        Some(())
+    });
+    out
+}
 
 #[derive(Default)]
 pub(crate) struct HomeImages {
@@ -39,7 +61,7 @@ impl HomeImages {
         }
         self.cover = bytes
             .as_ref()
-            .and_then(|bytes| with_wic(|factory| load_image(ctx, factory, bytes)));
+            .and_then(|bytes| with_wic(|factory| load_image(ctx, factory, bytes, 256)));
         self.cover_source = bytes;
         true
     }
@@ -55,6 +77,18 @@ impl HomeImages {
             }
             Some(())
         });
+    }
+
+    pub fn apply_launchers(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        decoded: Vec<((String, String), Option<DecodedIcon>)>,
+    ) {
+        self.launchers.clear();
+        for (key, icon) in decoded {
+            let bmp = icon.and_then(|d| bitmap_from_pbgra(ctx, d.width, d.height, &d.bgra));
+            self.launchers.insert(key, bmp);
+        }
     }
 
     pub fn set_clipboard_images(&mut self, ctx: &ID2D1DeviceContext, paths: &[String]) {
@@ -95,11 +129,11 @@ fn clip_image_bitmap(
             )
             .ok()?;
         let frame = decoder.GetFrame(0).ok()?;
-        bitmap_from_source(ctx, factory, &IWICBitmapSource::from(frame)).map(|(bmp, _)| bmp)
+        bitmap_from_source(ctx, factory, &IWICBitmapSource::from(frame), 256).map(|(bmp, _)| bmp)
     }
 }
 
-fn with_wic<T>(load: impl FnOnce(&IWICImagingFactory) -> Option<T>) -> Option<T> {
+pub(crate) fn with_wic<T>(load: impl FnOnce(&IWICImagingFactory) -> Option<T>) -> Option<T> {
     struct Apartment(bool);
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -119,12 +153,13 @@ fn with_wic<T>(load: impl FnOnce(&IWICImagingFactory) -> Option<T>) -> Option<T>
     }
 }
 
-fn file_bitmap(ctx: &ID2D1DeviceContext, factory: &IWICImagingFactory, path: &str) -> Option<ID2D1Bitmap1> {
+fn decode_file_icon(factory: &IWICImagingFactory, path: &str) -> Option<DecodedIcon> {
     if path.is_empty() || path.contains('\0') {
         return None;
     }
     let path = path.strip_prefix("appx:").map_or_else(
-        || path.to_owned(), |id| format!("shell:AppsFolder\\{id}"),
+        || path.to_owned(),
+        |id| format!("shell:AppsFolder\\{id}"),
     );
     let path = if path.starts_with("shell:") || path.contains("://") {
         path
@@ -132,24 +167,30 @@ fn file_bitmap(ctx: &ID2D1DeviceContext, factory: &IWICImagingFactory, path: &st
         path.replace('/', "\\")
     };
     let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    let ext = Path::new(&path).extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let ext = Path::new(&path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
     unsafe {
-        if matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "ico" | "bmp" | "webp")
-            && let Ok(decoder) = factory.CreateDecoderFromFilename(
-                PCWSTR(wide.as_ptr()),
-                None,
-                GENERIC_ACCESS_RIGHTS(0x8000_0000),
-                WICDecodeMetadataCacheOnLoad,
-            )
-            && let Ok(frame) = decoder.GetFrame(0)
-            && let Some((bitmap, _)) = bitmap_from_source(ctx, factory, &IWICBitmapSource::from(frame))
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "ico" | "bmp" | "webp"
+        ) && let Ok(decoder) = factory.CreateDecoderFromFilename(
+            PCWSTR(wide.as_ptr()),
+            None,
+            GENERIC_ACCESS_RIGHTS(0x8000_0000),
+            WICDecodeMetadataCacheOnLoad,
+        ) && let Ok(frame) = decoder.GetFrame(0)
+            && let Some((width, height, bgra)) =
+                decode_source_pbgra(factory, &IWICBitmapSource::from(frame), 96)
         {
-            return Some(bitmap);
+            return Some(DecodedIcon { width, height, bgra });
         }
         let mut info = SHFILEINFOW::default();
         let args = SHGFI_ICON | SHGFI_LARGEICON;
         let size = std::mem::size_of_val(&info) as u32;
-        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+        if let Ok(item) =
+            SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
             && let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH)
         {
             SHGetFileInfoW(PCWSTR(name.0), Default::default(), Some(&mut info), size, args);
@@ -164,6 +205,12 @@ fn file_bitmap(ctx: &ID2D1DeviceContext, factory: &IWICImagingFactory, path: &st
         let source = factory.CreateBitmapFromHICON(info.hIcon);
         let _ = DestroyIcon(info.hIcon);
         let source: IWICBitmapSource = source.ok()?.into();
-        bitmap_from_source(ctx, factory, &source).map(|(bitmap, _)| bitmap)
+        let (width, height, bgra) = decode_source_pbgra(factory, &source, 96)?;
+        Some(DecodedIcon { width, height, bgra })
     }
+}
+
+fn file_bitmap(ctx: &ID2D1DeviceContext, factory: &IWICImagingFactory, path: &str) -> Option<ID2D1Bitmap1> {
+    let icon = decode_file_icon(factory, path)?;
+    bitmap_from_pbgra(ctx, icon.width, icon.height, &icon.bgra)
 }

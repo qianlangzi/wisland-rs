@@ -85,6 +85,16 @@ const LOOK: &[Field] = &[
             ("quiet", "简约（省电低耗）"),
         ]),
     ),
+    (
+        "island.renderer",
+        "渲染器（重启生效）",
+        Choice(&[
+            ("auto", "自动（优先 GPU）"),
+            ("warp", "低内存（WARP）"),
+            ("software", "兼容（分层窗口）"),
+            ("gpu", "GPU 加速"),
+        ]),
+    ),
     ("island.font_family", "字体", Text),
     ("island.exclude_from_capture", "防截屏", Bool),
     ("island.blur_fps", "背景刷新率（帧/秒）", Integer(2, 30)),
@@ -461,7 +471,7 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
     if selected == "about" {
         view.rows = vec![
             row("", "版本", view.version_label.clone(), false),
-            row("", "当前渲染显卡", view.gpu_label.clone(), false),
+            row("", "当前渲染器", view.gpu_label.clone(), false),
             row(
                 "",
                 "定制版更新保护",
@@ -559,6 +569,9 @@ fn description(key: &str) -> &'static str {
         "island.avoid_other_islands" => "遇到同一屏幕边缘的其他置顶浮窗时沿边让位。",
         "island.theme" => "跟随背景自动切换，或固定使用一套配色。",
         "island.motion" => "灵动保留完整动效；标准保留基础弹性；简约减少动效。",
+        "island.renderer" => {
+            "所有模式均按原生分辨率绘制。自动模式优先 GPU 加速，低内存模式在高分屏上可能掉帧。"
+        }
         "island.font_family" => "可选常用字体，也可以填写已安装的字体名称。",
         "island.blur_fps" => "背景变化的采样频率。",
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",

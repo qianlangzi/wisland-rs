@@ -3,6 +3,7 @@ pub mod compact;
 pub mod d2d;
 pub mod expanded;
 mod home_images;
+mod layered;
 mod home_view;
 pub mod pages_m4;
 pub mod popup;
@@ -10,7 +11,10 @@ pub mod settings_view;
 mod weather_view;
 
 pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
-pub use d2d::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, probe_adapter_name};
+pub use d2d::{
+    GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, blur_backdrop, probe_adapter_name,
+};
+pub use home_images::{DecodedIcon, decode_launcher_icons};
 pub use expanded::{
     CardTone, ClipboardCardView, ClipboardTarget, ExpandedHitZones, ExpandedRenderState,
     KnowledgeCardView, PageKey, TranslatePageView, layout_expanded_hit_zones,

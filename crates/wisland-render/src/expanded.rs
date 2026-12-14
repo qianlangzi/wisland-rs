@@ -427,6 +427,24 @@ pub struct NavOrigin {
 }
 
 impl ExpandedRenderState {
+    fn content_slide(&self) -> f32 {
+        let index = |tab| self.visible_tabs.iter().position(|key| *key == tab).unwrap_or(0);
+        let direction = match index(self.active_tab).cmp(&index(self.nav_from)) {
+            std::cmp::Ordering::Greater => 1.,
+            std::cmp::Ordering::Less => -1.,
+            std::cmp::Ordering::Equal => 0.,
+        };
+        direction * (1. - self.nav_progress).clamp(-0.12, 1.) * 26.
+    }
+
+    /// Map the painted page back to its layout, without translating navigation.
+    pub fn layout_point(&self, body: RectF, mut point: PointF) -> PointF {
+        if point.y >= body.y + PAD - 2. + NAV_H + 8. {
+            point.x -= self.content_slide();
+        }
+        point
+    }
+
     pub fn retarget_nav(&mut self, previous: PageKey, width: f32) {
         // A second wheel tick can arrive while the pill is still in flight.
         // Keep both label positions and the current stretch across that tick.
@@ -1005,26 +1023,7 @@ pub(crate) fn paint_expanded(
     };
 
     let progress = state.nav_progress.clamp(0.0, 1.0);
-    let dir = {
-        let from_i = state
-            .visible_tabs
-            .iter()
-            .position(|&k| k == state.nav_from)
-            .unwrap_or(0);
-        let to_i = state
-            .visible_tabs
-            .iter()
-            .position(|&k| k == state.active_tab)
-            .unwrap_or(0);
-        if to_i > from_i {
-            1.0_f32
-        } else if to_i < from_i {
-            -1.0_f32
-        } else {
-            0.0_f32
-        }
-    };
-    let slide_dx = dir * (1.0 - state.nav_progress).clamp(-0.12, 1.0) * 26.0;
+    let slide_dx = state.content_slide();
     let clip = D2D_RECT_F {
         left: content.x,
         top: content.y,
@@ -1037,7 +1036,7 @@ pub(crate) fn paint_expanded(
             &clip,
             windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         );
-        if slide_dx.abs() > 0.05 {
+        if slide_dx != 0. {
             ctx.SetTransform(&Matrix3x2::translation(slide_dx, 0.0));
         }
     }
@@ -1062,7 +1061,7 @@ pub(crate) fn paint_expanded(
         PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
     }
     unsafe {
-        if slide_dx.abs() > 0.05 {
+        if slide_dx != 0. {
             ctx.SetTransform(&Matrix3x2::identity());
         }
         ctx.PopAxisAlignedClip();
@@ -1087,6 +1086,27 @@ fn visible_images(state: &ExpandedRenderState, zones: &ExpandedHitZones) -> Vec<
 #[cfg(test)]
 mod motion_and_preview_tests {
     use super::*;
+
+    #[test]
+    fn page_clicks_follow_the_slide_but_tabs_stay_in_window_coordinates() {
+        let body = RectF { x: 80., y: 12., w: 640., h: 380. };
+        let mut state = ExpandedRenderState {
+            active_tab: PageKey::Translate,
+            nav_from: PageKey::Home,
+            nav_progress: 0.25,
+            ..Default::default()
+        };
+        for progress in [0., 0.25, 0.8, 1.05, 1.] {
+            state.nav_progress = progress;
+            let zones = layout_expanded_hit_zones(body, &state);
+            let button = zones.translate_source.unwrap();
+            let mut painted = button.center();
+            painted.x += state.content_slide();
+            assert_eq!(state.layout_point(body, painted), button.center());
+            let tab = zones.tabs[0].1.center();
+            assert_eq!(state.layout_point(body, tab), tab);
+        }
+    }
 
     #[test]
     fn interrupted_wheel_motion_continues_from_the_visible_pill() {

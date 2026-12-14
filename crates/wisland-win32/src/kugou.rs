@@ -94,11 +94,17 @@ impl Search {
                 ..Default::default()
             };
         }
-        if window.is_none() && !playing && self.last.is_some() {
-            return false;
+        // Hidden KuGou helpers can number in the dozens. A failed full tree
+        // walk takes up to a second and blocks transport commands. Keep a
+        // working slider across minimization, but back off after a failed
+        // probe. Restoring the window or resuming playback resets the delay.
+        if window.is_none() {
+            return playing
+                && self
+                    .last
+                    .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(60));
         }
-        let seconds =
-            (1u64 << self.failures.saturating_sub(1).min(5)).min(if playing { 4 } else { 30 });
+        let seconds = (1u64 << self.failures.saturating_sub(1).min(5)).min(30);
         self.last
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(seconds))
     }
@@ -160,7 +166,7 @@ mod tests {
     fn failed_hidden_search_sleeps_until_resume_or_window_restore() {
         let now = Instant::now();
         let mut s = Search::default();
-        assert!(s.due(now, false, None));
+        assert!(!s.due(now, false, None));
         s.last = Some(now);
         s.failures = 1;
         assert!(!s.due(now + Duration::from_secs(90), false, None));
@@ -168,7 +174,13 @@ mod tests {
         s.last = Some(now);
         s.failures = 5;
         assert!(!s.due(now + Duration::from_secs(3), true, None));
-        assert!(s.due(now + Duration::from_secs(4), true, None));
-        assert!(s.due(now, true, Some(HWND::default())));
+        assert!(!s.due(now + Duration::from_secs(59), true, None));
+        assert!(s.due(now + Duration::from_secs(60), true, None));
+        let visible = Some(HWND::default());
+        assert!(s.due(now, true, visible));
+        s.last = Some(now);
+        s.failures = 5;
+        assert!(!s.due(now + Duration::from_secs(4), true, visible));
+        assert!(s.due(now + Duration::from_secs(16), true, visible));
     }
 }

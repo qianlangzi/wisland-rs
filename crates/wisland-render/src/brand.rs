@@ -1,6 +1,5 @@
-use std::collections::HashMap;
+use std::{cell::OnceCell, rc::Rc};
 
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -10,13 +9,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
-    IWICBitmapSource, WICBitmapInterpolationModeFant, WICBitmapInterpolationModeCubic,
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
-};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeCubic, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnLoad,
 };
 use wisland_core::shape::RectF;
 use wisland_core::theme::kind_color;
@@ -35,44 +30,29 @@ const KIND_IMAGES: &[(&str, &[u8])] = &[
 
 #[derive(Clone, Default)]
 pub struct BrandIcons {
-    bitmaps: HashMap<&'static str, ID2D1Bitmap1>,
+    // Share on a single GPU device. Each software window gets its own cache.
+    ctx: Option<ID2D1DeviceContext>,
+    bitmaps: Rc<[OnceCell<Option<ID2D1Bitmap1>>; KIND_IMAGES.len()]>,
 }
 
 impl BrandIcons {
     pub fn load(ctx: &ID2D1DeviceContext) -> Self {
-        struct Apartment(bool);
-        impl Drop for Apartment {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe { CoUninitialize() };
-                }
-            }
+        Self {
+            ctx: Some(ctx.clone()),
+            ..Default::default()
         }
-        let mut bitmaps = HashMap::new();
-        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if result.is_err() && result != RPC_E_CHANGED_MODE {
-            return Self { bitmaps };
-        }
-        let _apartment = Apartment(result.is_ok());
-        let Ok(factory) = (unsafe {
-            CoCreateInstance::<_, IWICImagingFactory>(
-                &CLSID_WICImagingFactory,
-                None,
-                CLSCTX_INPROC_SERVER,
-            )
-        }) else {
-            return Self { bitmaps };
-        };
-        for &(kind, bytes) in KIND_IMAGES {
-            if let Some(bitmap) = load_image(ctx, &factory, bytes).map(|(bitmap, _)| bitmap) {
-                bitmaps.insert(kind, bitmap);
-            }
-        }
-        Self { bitmaps }
     }
 
     pub fn get(&self, kind: &str) -> Option<&ID2D1Bitmap1> {
-        self.bitmaps.get(kind)
+        let ctx = self.ctx.as_ref()?;
+        let index = KIND_IMAGES.iter().position(|(name, _)| *name == kind)?;
+        self.bitmaps[index]
+            .get_or_init(|| {
+                crate::home_images::with_wic(|factory| {
+                    load_image(ctx, factory, KIND_IMAGES[index].1, 96).map(|(bitmap, _)| bitmap)
+                })
+            })
+            .as_ref()
     }
 }
 
@@ -80,6 +60,7 @@ pub(crate) fn load_image(
     ctx: &ID2D1DeviceContext,
     factory: &IWICImagingFactory,
     bytes: &[u8],
+    limit: u32,
 ) -> Option<(ID2D1Bitmap1, wisland_core::theme::Rgba)> {
     unsafe {
         let stream = factory.CreateStream().ok()?;
@@ -88,15 +69,15 @@ pub(crate) fn load_image(
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
             .ok()?;
         let frame: IWICBitmapSource = decoder.GetFrame(0).ok()?.into();
-        bitmap_from_source(ctx, factory, &frame)
+        bitmap_from_source(ctx, factory, &frame, limit)
     }
 }
 
-pub(crate) fn bitmap_from_source(
-    ctx: &ID2D1DeviceContext,
+pub(crate) fn decode_source_pbgra(
     factory: &IWICImagingFactory,
     source: &IWICBitmapSource,
-) -> Option<(ID2D1Bitmap1, wisland_core::theme::Rgba)> {
+    limit: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let (mut width, mut height) = (0u32, 0u32);
         source.GetSize(&mut width, &mut height).ok()?;
@@ -105,16 +86,25 @@ pub(crate) fn bitmap_from_source(
             return None;
         }
         let converter = factory.CreateFormatConverter().ok()?;
-        converter.Initialize(
-            source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
-            None, 0.0, WICBitmapPaletteTypeCustom,
-        ).ok()?;
+        converter
+            .Initialize(
+                source,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
         let scaler = factory.CreateBitmapScaler().ok()?;
-        let decoded: &IWICBitmapSource = if largest > 256 {
-            width = (width * 256 / largest).max(1);
-            height = (height * 256 / largest).max(1);
-            scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeFant)
-                .or_else(|_| scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeCubic))
+        let decoded: &IWICBitmapSource = if largest > limit {
+            width = (width * limit / largest).max(1);
+            height = (height * limit / largest).max(1);
+            scaler
+                .Initialize(&converter, width, height, WICBitmapInterpolationModeFant)
+                .or_else(|_| {
+                    scaler.Initialize(&converter, width, height, WICBitmapInterpolationModeCubic)
+                })
                 .ok()?;
             &scaler
         } else {
@@ -123,25 +113,50 @@ pub(crate) fn bitmap_from_source(
         let stride = width * 4;
         let mut buf = vec![0u8; (stride * height) as usize];
         decoded.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
-        let tint = cover_color(&buf);
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        let bitmap = ctx.CreateBitmap(
+        Some((width, height, buf))
+    }
+}
+
+pub(crate) fn bitmap_from_pbgra(
+    ctx: &ID2D1DeviceContext,
+    width: u32,
+    height: u32,
+    buf: &[u8],
+) -> Option<ID2D1Bitmap1> {
+    let stride = width.checked_mul(4)?;
+    if buf.len() < (stride as usize).checked_mul(height as usize)? {
+        return None;
+    }
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    unsafe {
+        ctx.CreateBitmap(
             D2D_SIZE_U { width, height },
             Some(buf.as_ptr().cast()),
             stride,
             &props,
         )
-        .ok()?;
-        Some((bitmap, tint))
+        .ok()
     }
+}
+
+pub(crate) fn bitmap_from_source(
+    ctx: &ID2D1DeviceContext,
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    limit: u32,
+) -> Option<(ID2D1Bitmap1, wisland_core::theme::Rgba)> {
+    let (width, height, buf) = decode_source_pbgra(factory, source, limit)?;
+    let tint = cover_color(&buf);
+    let bitmap = bitmap_from_pbgra(ctx, width, height, &buf)?;
+    Some((bitmap, tint))
 }
 
 fn cover_color(bgra: &[u8]) -> wisland_core::theme::Rgba {

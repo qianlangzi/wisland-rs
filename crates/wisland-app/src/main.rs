@@ -120,6 +120,7 @@ const DRAG_SLOP: f32 = 8.0;
 
 enum AsyncMsg {
     Backdrop(backdrop::Viewport, Option<wisland_win32::CapturedBackdrop>),
+    LauncherIcons(Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
     Stocks(
         Vec<StockRowView>,
         Vec<wisland_services::stocks::StockAlert>,
@@ -140,17 +141,39 @@ enum AsyncMsg {
     Media(wisland_win32::MediaState),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
+    ActivationDone(String, bool),
     FundQuote(u64, Result<PublishedNav, String>),
     FundSimulation(u64, String, Vec<String>),
     ResearchProgress(String, u8),
     ResearchDone(Result<research::ResearchReportView, String>),
 }
 
+fn secondary_surface(
+    renderer: &LiquidGlassRenderer,
+    window: &IslandWindow,
+) -> Result<(LiquidGlassRenderer, Option<DirectCompositionHost>), Box<dyn std::error::Error>> {
+    let (width, height) = window.physical_size();
+    if renderer.is_layered() {
+        return Ok((renderer.layered_popup(window.hwnd(), width, height)?, None));
+    }
+    let host = DirectCompositionHost::new(window.hwnd())?;
+    let surface = unsafe { renderer.popup_surface(host.visual_ptr(), width, height)? };
+    host.commit()?;
+    Ok((surface, Some(host)))
+}
+
 fn main() {
     let t_start = Instant::now();
     enable_per_monitor_dpi();
     let benchmark_mode = std::env::args().any(|a| a == "--benchmark");
-    if benchmark_mode {
+    let profile_time = std::env::args().find_map(|arg| {
+        let seconds = arg
+            .strip_prefix("--profile-seconds=")?
+            .parse::<u64>()
+            .ok()?;
+        (seconds > 0).then(|| Duration::from_secs(seconds))
+    });
+    if benchmark_mode || profile_time.is_some() {
         attach_parent_console();
     }
 
@@ -194,15 +217,12 @@ fn main() {
 
     let scale = (isl_cfg.scale as f32).clamp(0.5, 2.5);
     let edge = isl_cfg.edge;
-    let (mut win_w, mut win_h) = viewport_size(edge, scale, isl_cfg.expand_mode == "always");
+    let (mut win_w, mut win_h) = if use_composition_default(&config) {
+        (WIN_W * scale, WIN_H * scale)
+    } else {
+        viewport_size(edge, scale, isl_cfg.expand_mode == "always")
+    };
     let pos_frac = (isl_cfg.pos as f32).clamp(0.0, 1.0);
-
-    let window =
-        IslandWindow::new(win_w, win_h, &window_title).expect("failed to create Win32 window");
-    window.set_keep_on_top(isl_cfg.keep_on_top);
-    window.set_passthrough(isl_cfg.passthrough);
-    let mut excluded = window.set_exclude_from_capture(isl_cfg.exclude_from_capture)
-        && isl_cfg.exclude_from_capture;
 
     let (work, target_dpi) = IslandWindow::monitor_work_rect(
         isl_cfg.screen as usize,
@@ -228,31 +248,61 @@ fn main() {
             work.y + work.h * pos_frac,
         )
     };
-    placement.position_window(&window, PointF::new(initial_x, initial_y), win_w, win_h);
-    let dpi = window.dpi_scale();
-
-    let dcomp = DirectCompositionHost::new(window.hwnd()).expect("DirectComposition init failed");
-    let (phys_w, phys_h) = window.physical_size();
-
-    let gpu_pref = if isl_cfg
+    let high_performance = isl_cfg
         .gpu_preference
-        .eq_ignore_ascii_case("high_performance")
-    {
+        .eq_ignore_ascii_case("high_performance");
+    let preference = config.get_str("island.renderer").unwrap_or("auto");
+    let force_gpu = std::env::args().any(|arg| arg == "--gpu");
+    let gpu_pref = if preference == "warp" && !force_gpu {
+        GpuPreference::Software
+    } else if high_performance {
         GpuPreference::HighPerformance
     } else {
         GpuPreference::LowPower
     };
-    let mut renderer = unsafe {
-        LiquidGlassRenderer::new_for_composition_visual(
-            dcomp.visual_ptr(),
-            phys_w,
-            phys_h,
-            gpu_pref,
-            &isl_cfg.font_family,
-        )
+    let mut create = |composition: bool| -> Result<_, Box<dyn std::error::Error>> {
+        let window = if composition {
+            IslandWindow::new(win_w, win_h, &window_title)?
+        } else {
+            IslandWindow::new_layered(win_w, win_h, &window_title, false)?
+        };
+        window.set_keep_on_top(isl_cfg.keep_on_top);
+        window.set_passthrough(isl_cfg.passthrough);
+        placement.position_window(&window, PointF::new(initial_x, initial_y), win_w, win_h);
+        let (w, h) = window.physical_size();
+        let (host, renderer) = if composition {
+            let host = DirectCompositionHost::new(window.hwnd())?;
+            let renderer = unsafe {
+                LiquidGlassRenderer::new_for_composition_visual(
+                    host.visual_ptr(),
+                    w,
+                    h,
+                    gpu_pref,
+                    &isl_cfg.font_family,
+                )?
+            };
+            host.commit()?;
+            (Some(host), renderer)
+        } else {
+            let renderer =
+                LiquidGlassRenderer::new_layered(window.hwnd(), w, h, &isl_cfg.font_family)?;
+            (None, renderer)
+        };
+        Ok((window, host, renderer))
+    };
+    let use_composition = force_gpu || preference != "software";
+    let (window, _composition, mut renderer) = match create(use_composition) {
+        Err(error) if !force_gpu && preference == "auto" => {
+            warn!(%error, "default renderer unavailable, trying alternate backend");
+            create(false)
+        }
+        result => result,
     }
-    .expect("Direct2D/DirectComposition renderer init failed");
-    dcomp.commit().expect("DirectComposition commit failed");
+    .expect("failed to initialize island window and renderer");
+    let mut excluded = window.set_exclude_from_capture(isl_cfg.exclude_from_capture)
+        && isl_cfg.exclude_from_capture;
+    let dpi = window.dpi_scale();
+    let (phys_w, phys_h) = window.physical_size();
 
     // Capture initial screen backdrop BEFORE showing the window so frosted glass works out-of-the-box
     // even when exclude_from_capture == false (zero flicker).
@@ -294,7 +344,7 @@ fn main() {
     expanded.home.launcher = home_state::extract_home_launchers(&config);
     expanded.home.pinned = isl_cfg.expand_mode == "always";
     expanded.home.passthrough = isl_cfg.passthrough;
-    renderer.set_launcher_icons(&home_state::launcher_icon_keys(&expanded.home.launcher));
+    let mut launcher_icons_pending = true;
 
     let clash_config_dir = config
         .get_str("clash.config_dir")
@@ -314,7 +364,7 @@ fn main() {
             edge,
         };
         if let Some(bd) = initial.read(body_bounds(&placement.to_client(&geom)), dpi) {
-            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+            renderer.upload_preblurred_backdrop(bd.width, bd.height, &bd.rgba, dpi);
             if isl_cfg.theme == ThemeMode::Auto && bd.luminance > 0.56 {
                 theme = ThemeState::new(ThemeMode::Light);
                 theme.set_mode(ThemeMode::Auto);
@@ -361,8 +411,9 @@ fn main() {
     let paths = initial_geometry.build_paths();
     let initial_body = body_bounds(&initial_geometry);
     let mut last_input_rgn = paths.bounds(initial_body);
-    window.set_input_region(last_input_rgn);
-    window.show();
+    if !renderer.is_layered() {
+        window.set_input_region(last_input_rgn);
+    }
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
         dpi_scale: dpi,
@@ -383,6 +434,7 @@ fn main() {
     renderer
         .render_frame(&first_frame)
         .expect("first frame render failed");
+    window.show();
 
     let cold_start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     let rss_mb = process_working_set_mb();
@@ -481,18 +533,16 @@ fn main() {
     let mut retry_lyrics = Instant::now();
     let mut line_index = None;
     let (media_tx, media_rx) = std::sync::mpsc::channel();
+    let mut timeline_visible = false;
     let media_worker = {
         let priority = extract_string_list(&config, "media.priority");
         let tx = tx.clone();
         std::thread::spawn(move || run_media_worker(priority, media_rx, &tx))
     };
+    let mut activations = notifications::Activations::default();
     let mut desktop_popups = notifications::DesktopPopups::configured(&config, work, target_dpi);
     let mut notify_worker = spawn_notifications(&rt, &config, &tx);
-    let radios = query_radios();
-    expanded.m4.wifi_available = radios.wifi.is_some();
-    expanded.m4.bt_available = radios.bluetooth.is_some();
-    expanded.m4.wifi_on = radios.wifi.unwrap_or(false);
-    expanded.m4.bt_on = radios.bluetooth.unwrap_or(false);
+    let mut controls_visible = false;
 
     let clip_path = PathBuf::from("data/clipboard.json");
     let mut clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
@@ -552,11 +602,15 @@ fn main() {
     let mut running = true;
     let mut passthrough = isl_cfg.passthrough;
     let mut base_view = compact.mode;
+    let mut interaction_period = animation_period(window.refresh_hz());
     let mut last_tick = Instant::now();
+    let mut previous_animation = false;
+    let mut geometry_in_motion = false;
+    let mut last_motion_frame = false;
     let mut last_capture = Instant::now() - Duration::from_secs(10);
     let mut last_background_change = Instant::now();
-    let mut trim_after_collapse = None;
     let mut last_service_poll = Instant::now();
+    let mut last_blocker_scan = None;
     let mut last_cycle = Instant::now();
     let mut last_sig: u64 = 0;
     let mut last_clip_sequence = clipboard_sequence();
@@ -622,9 +676,44 @@ fn main() {
         last_vol_key = Some((expanded.volume_pct, vol.muted));
     }
 
+    let mut sample_at = Instant::now();
+    let mut sample_cpu = profile_time.and_then(|_| wisland_win32::window::process_usage());
+    let (mut loops, mut frames, mut captures) = (0_u64, 0_u64, 0_u64);
     while running {
         let now = Instant::now();
-        let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.05);
+        if let Some(limit) = profile_time {
+            let elapsed = now.duration_since(sample_at);
+            let finished = now.duration_since(t_start) >= limit;
+            if elapsed >= Duration::from_secs(1) || finished {
+                if let Some(usage) = wisland_win32::window::process_usage() {
+                    let cpu = sample_cpu.map_or(0., |last| {
+                        (usage.cpu_seconds - last.cpu_seconds) * 1000.
+                            / elapsed.as_secs_f64().max(0.001)
+                    });
+                    println!(
+                        "PROFILE t={:.2} ws_mib={:.2} private_ws_mib={:.2} commit_mib={:.2} cpu_ms_s={cpu:.2} loops={loops} frames={frames} captures={captures} mode={:?} expanded={} tab={:?}",
+                        t_start.elapsed().as_secs_f64(),
+                        usage.working_set,
+                        usage.private_working_set,
+                        usage.private_commit,
+                        compact.mode,
+                        geom.expanded, expanded.active_tab,
+                    );
+                    sample_cpu = Some(usage);
+                }
+                sample_at = now;
+                (loops, frames, captures) = (0, 0, 0);
+            }
+            if finished {
+                break;
+            }
+            loops += 1;
+        }
+        // The time spent waiting on a static screen predates the input that
+        // starts a new animation. Do not skip its first 50 ms on wake.
+        let dt = (now - last_tick)
+            .as_secs_f32()
+            .clamp(0.001, if previous_animation { 0.05 } else { 1. / 60. });
         last_tick = now;
         compact.anim_time_s = t_start.elapsed().as_secs_f32();
 
@@ -647,11 +736,20 @@ fn main() {
                         if bd.signature != last_sig || !has_initial_backdrop {
                             last_background_change = now;
                             last_sig = bd.signature;
-                            renderer.upload_backdrop(bd.width, bd.height, &bd.rgba);
+                            renderer.upload_preblurred_backdrop(
+                                bd.width,
+                                bd.height,
+                                &bd.rgba,
+                                window.dpi_scale(),
+                            );
                             has_initial_backdrop = true;
                             dirty = true;
                         }
                     }
+                }
+                AsyncMsg::LauncherIcons(decoded) => {
+                    renderer.apply_launcher_icons(decoded);
+                    dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
                 }
                 AsyncMsg::Stocks(rows, alerts, statuses) => {
                     expanded.m4.stocks = rows;
@@ -968,7 +1066,8 @@ fn main() {
                         compact.media_label.clear();
                         dirty = true;
                     }
-                    if lyrics_track.is_none()
+                    if timeline_visible
+                        && lyrics_track.is_none()
                         && lyrics_job.is_none()
                         && now >= retry_lyrics
                         && m.supports_lyrics()
@@ -982,14 +1081,11 @@ fn main() {
                             let _ = tx.send(AsyncMsg::Lyrics(generation, track));
                         }));
                     }
-                    let new_pos = media_timeline.current_position(now);
                     if expanded.home.duration != media_timeline.duration()
                         || expanded.home.can_seek != media_timeline.can_seek()
-                        || expanded.home.position != new_pos
                     {
                         expanded.home.duration = media_timeline.duration();
                         expanded.home.can_seek = media_timeline.can_seek();
-                        expanded.home.position = new_pos;
                         dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
                     }
                     if m.title != compact.media_title
@@ -1010,6 +1106,20 @@ fn main() {
                         compact.media_artist = m.artist;
                         compact.media_playing = m.playing;
                         dirty = true;
+                    }
+                }
+                AsyncMsg::ActivationDone(kind, opened) => {
+                    let from_page = activations.finish(&kind, now);
+                    if opened {
+                        dirty |= clear_unread_kind(&mut expanded, &mut compact, &kind);
+                        if from_page && geom.expanded && !expanded.home.pinned
+                            && expanded.active_tab == PageKey::Messages
+                        {
+                            geom.set_expanded(false, page_content_height(&expanded) * scale);
+                            dirty = true;
+                        }
+                    } else {
+                        warn!(%kind, "could not confirm notification app activation");
                     }
                 }
                 AsyncMsg::Notifications(notes) => {
@@ -1323,6 +1433,7 @@ fn main() {
                 }
                 WinEvent::MouseWheel { delta, logical } if geom.expanded => {
                     let body = body_bounds(&placement.to_client(&geom));
+                    let logical = expanded.layout_point(body, logical);
                     if expanded.active_tab == PageKey::Stocks {
                         let zones = layout_expanded_hit_zones(body, &expanded);
                         if let Some(layout) = zones.stocks_layout.as_ref()
@@ -1382,13 +1493,6 @@ fn main() {
                             wheel_tab(&expanded.visible_tabs, expanded.active_tab, steps)
                         {
                             expanded.active_tab = next;
-                            if next == PageKey::Knowledge
-                                && let Some(store) = &knowledge_store
-                            {
-                                sync_knowledge_views(store, &mut expanded);
-                            } else if next == PageKey::Controls {
-                                let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
-                            }
                             dirty = true;
                         }
                         continue;
@@ -1432,10 +1536,9 @@ fn main() {
                     logical,
                     ..
                 } => {
-                    let zones = layout_expanded_hit_zones(
-                        body_bounds(&placement.to_client(&geom)),
-                        &expanded,
-                    );
+                    let body = body_bounds(&placement.to_client(&geom));
+                    let logical = expanded.layout_point(body, logical);
+                    let zones = layout_expanded_hit_zones(body, &expanded);
                     if geom.expanded
                         && let Some(HomeTarget::Launcher(index)) = zones
                             .home
@@ -1475,9 +1578,7 @@ fn main() {
                                     let _ = config.save(&config_path);
                                     expanded.home.launcher =
                                         home_state::extract_home_launchers(&config);
-                                    renderer.set_launcher_icons(&home_state::launcher_icon_keys(
-                                        &expanded.home.launcher,
-                                    ));
+                                    launcher_icons_pending = true;
                                     dirty = true;
                                 }
                             }
@@ -1486,9 +1587,7 @@ fn main() {
                                     let _ = config.save(&config_path);
                                     expanded.home.launcher =
                                         home_state::extract_home_launchers(&config);
-                                    renderer.set_launcher_icons(&home_state::launcher_icon_keys(
-                                        &expanded.home.launcher,
-                                    ));
+                                    launcher_icons_pending = true;
                                     dirty = true;
                                 }
                             }
@@ -1571,13 +1670,17 @@ fn main() {
                     screen,
                     logical,
                 } => {
-                    if geom.expanded && !expanded.pointer_down {
-                        expanded.pointer_down = true;
-                        expanded.hover_pos = Some(logical);
-                        dirty = true;
-                    }
                     let local = placement.to_client(&geom);
                     if geom.mode != IslandMode::Dragging && local.hit_test(logical) {
+                        let logical = if geom.expanded {
+                            let point = expanded.layout_point(body_bounds(&local), logical);
+                            expanded.pointer_down = true;
+                            expanded.hover_pos = Some(point);
+                            dirty = true;
+                            point
+                        } else {
+                            logical
+                        };
                         let mut nav_hit = false;
                         if geom.expanded {
                             let zones = layout_expanded_hit_zones(body_bounds(&local), &expanded);
@@ -1587,16 +1690,9 @@ fn main() {
                                     zones.tabs.iter().find(|(k, _)| *k == tab)
                                 {
                                     expanded.active_tab = tab;
-                                    if tab == PageKey::Knowledge
-                                        && let Some(store) = &knowledge_store
-                                    {
-                                        sync_knowledge_views(store, &mut expanded);
-                                    } else if tab == PageKey::Controls {
-                                        let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
-                                    }
                                     tab_drag = Some(TabDragState {
                                         key: tab,
-                                        press_x: logical.x,
+                                        press_x: screen.x,
                                         offset_x: logical.x - tab_r.x,
                                         active: false,
                                         start_order: expanded.visible_tabs.clone(),
@@ -1648,7 +1744,7 @@ fn main() {
                     }
                 }
                 WinEvent::MouseMove {
-                    logical, left_down, ..
+                    logical, screen, left_down,
                 } => {
                     hover_leave_at = None;
                     if let Some(drag) = tab_drag.as_mut() {
@@ -1664,7 +1760,7 @@ fn main() {
                             }
                             tab_drag = None;
                         } else if geom.expanded && expanded.visible_tabs.len() > 1 {
-                            if !drag.active && (logical.x - drag.press_x).abs() >= 8.0 {
+                            if !drag.active && (screen.x - drag.press_x).abs() >= DRAG_SLOP * placement.dpi {
                                 drag.active = true;
                                 window.set_mouse_capture();
                             }
@@ -1706,10 +1802,9 @@ fn main() {
                         }
                     }
                     if pointer_press.is_none() && geom.expanded {
-                        let zones = layout_expanded_hit_zones(
-                            body_bounds(&placement.to_client(&geom)),
-                            &expanded,
-                        );
+                        let body = body_bounds(&placement.to_client(&geom));
+                        let logical = expanded.layout_point(body, logical);
+                        let zones = layout_expanded_hit_zones(body, &expanded);
                         let home_hover = zones
                             .home
                             .and_then(|home| home.hit(logical, &expanded.home));
@@ -1736,11 +1831,39 @@ fn main() {
                             expanded.hover_tab = hover;
                             dirty = true;
                         }
-                        if expanded.hover_pos != Some(logical) || expanded.pointer_down != left_down
-                        {
+                        // Movement inside a single button does not change its
+                        // appearance. Invalidate only on a target boundary.
+                        if expanded.hover_pos != Some(logical) || expanded.pointer_down != left_down {
+                            let hovered = |p: PointF| (
+                                (
+                                    zones.hit_settings(p),
+                                    zones.hit_search(p),
+                                    zones.hit_message(p),
+                                    zones.hit_message_action(p),
+                                    zones.hit_knowledge_filter(p),
+                                    zones.hit_knowledge_card(p),
+                                    zones.hit_translate_source(p),
+                                    zones.hit_translate_clipboard(p),
+                                    zones.hit_translate_copy(p),
+                                ),
+                                (
+                                    zones.hit_stocks(p),
+                                    zones.hit_stock_subtab(p),
+                                    zones.hit_stock_action(p),
+                                    zones.hit_stock_research_report(p),
+                                    zones.hit_control(p, &expanded.m4),
+                                    zones.hit_volume_ratio(p).is_some(),
+                                    zones.hit_clash_mode(p),
+                                    zones.hit_media_prev(p),
+                                    zones.hit_media_play(p),
+                                    zones.hit_media_next(p),
+                                    zones.hit_media_timeline(p).is_some(),
+                                ),
+                            );
+                            dirty |= expanded.pointer_down != left_down
+                                || expanded.hover_pos.is_none_or(|old| hovered(old) != hovered(logical));
                             expanded.hover_pos = Some(logical);
                             expanded.pointer_down = left_down;
-                            dirty = true;
                         }
                     } else if pointer_press.is_none()
                         && hover_expand
@@ -1762,8 +1885,10 @@ fn main() {
                         dirty = true;
                     }
                     if let Some(drag) = tab_drag.take() {
+                        // The pressed tab has already been selected. During its spring,
+                        // a different tab can move beneath the same screen coordinate.
+                        pointer_press = None;
                         if drag.active {
-                            pointer_press = None;
                             window.release_mouse_capture();
                             expanded.drag_tab = None;
                             expanded.drag_tab_lift = 0.0;
@@ -1771,8 +1896,8 @@ fn main() {
                                 save_tab_order(&mut config, &config_path, &expanded.visible_tabs);
                             }
                             dirty = true;
-                            continue;
                         }
+                        continue;
                     }
                     let Some(press) = pointer_press.take() else {
                         continue;
@@ -1786,6 +1911,7 @@ fn main() {
                         dirty = true;
                     }
                     if geom.mode == IslandMode::Dragging {
+                        window.release_mouse_capture();
                         placement.drag_to(&mut geom, screen, press.offset);
                         placement.finish_drag(&mut geom, &mut config, &config_path);
                         dirty = true;
@@ -1799,6 +1925,11 @@ fn main() {
                     {
                         continue;
                     }
+                    let logical = if geom.expanded {
+                        expanded.layout_point(body_bounds(&local), logical)
+                    } else {
+                        logical
+                    };
                     let release = if minimized_for_maximize
                         && !show_normal_compact
                         && !geom.expanded
@@ -1842,16 +1973,9 @@ fn main() {
                                     }
                                     dirty = true;
                                 }
-                            } else if let Some(tab) = zones.hit_tab(logical) {
-                                expanded.active_tab = tab;
-                                if tab == PageKey::Knowledge {
-                                    if let Some(store) = &knowledge_store {
-                                        sync_knowledge_views(store, &mut expanded);
-                                    }
-                                } else if tab == PageKey::Controls {
-                                    let _ = ctrl_tx.send(ControlCommand::RefreshSystem);
-                                }
-                                dirty = true;
+                            } else if zones.hit_tab(logical).is_some() {
+                                // Ignore releases which started outside the navigation strip.
+                                continue;
                             } else if let Some(action) = zones.hit_weather(logical) {
                                 match action {
                                     WeatherAction::City(index) => {
@@ -1928,16 +2052,7 @@ fn main() {
                                 }
                                 dirty = true;
                             } else if let Some(kind) = zones.hit_message(logical) {
-                                if open_notification_app(&config, kind) {
-                                    clear_unread_kind(&mut expanded, &mut compact, kind);
-                                    if geom.expanded && !expanded.home.pinned {
-                                        geom.set_expanded(
-                                            false,
-                                            page_content_height(&expanded) * scale,
-                                        );
-                                    }
-                                    dirty = true;
-                                }
+                                activations.request(&rt, &tx, kind, true, now, activation_task(&config, kind));
                             } else if let Some(target) = zones
                                 .home
                                 .and_then(|home| home.hit(logical, &expanded.home))
@@ -2036,11 +2151,7 @@ fn main() {
                                             let _ = config.save(&config_path);
                                             expanded.home.launcher =
                                                 home_state::extract_home_launchers(&config);
-                                            renderer.set_launcher_icons(
-                                                &home_state::launcher_icon_keys(
-                                                    &expanded.home.launcher,
-                                                ),
-                                            );
+                                            launcher_icons_pending = true;
                                             dirty = true;
                                         }
                                     }
@@ -2606,6 +2717,7 @@ fn main() {
                     }
                 }
                 WinEvent::CancelPointer => {
+                    dirty |= std::mem::take(&mut expanded.pointer_down);
                     if let Some(drag) = tab_drag.take()
                         && drag.active
                     {
@@ -2647,6 +2759,7 @@ fn main() {
                     }
                 }
                 WinEvent::DpiChanged { scale: new_dpi } => {
+                    interaction_period = animation_period(window.refresh_hz());
                     let (pw, ph) = window.physical_size();
                     renderer.resize(pw, ph, new_dpi);
                     dirty = true;
@@ -2904,7 +3017,8 @@ fn main() {
                     &mut message_kinds,
                     &mut body_preview,
                 );
-                if changed("notify.toast_apps")
+                if changed("notify.modules")
+                    || changed("notify.toast_apps")
                     || changed("notify.flash_processes")
                     || changed("dsh")
                 {
@@ -2939,9 +3053,7 @@ fn main() {
                 })
                 .max_scroll(expanded.home.launcher.len());
                 expanded.home.launcher_scroll = expanded.home.launcher_scroll.clamp(0.0, max_scroll);
-                renderer.set_launcher_icons(&home_state::launcher_icon_keys(
-                    &expanded.home.launcher,
-                ));
+                launcher_icons_pending = true;
             }
             if changed("clipboard.max") {
                 clip_max = config.get_u64("clipboard.max").unwrap_or(10) as usize;
@@ -3026,6 +3138,15 @@ fn main() {
         }
 
         if expanded.active_tab != previous_tab {
+            if expanded.active_tab == PageKey::Knowledge && let Some(store) = &knowledge_store {
+                sync_knowledge_views(store, &mut expanded);
+            }
+            expanded.home.hover = None;
+            expanded.home.pressed = None;
+            expanded.clipboard_hover = None;
+            expanded.m4.weather_hover = None;
+            cover_hover.snap(0.);
+            expanded.home.cover_hover = 0.;
             expanded.retarget_nav(previous_tab, geom.w.x);
             previous_tab = expanded.active_tab;
             nav_spring.snap(if geom.motion_mode == MotionMode::Quiet {
@@ -3135,31 +3256,32 @@ fn main() {
             0.
         };
 
-        // A non-activating island can miss button-up after the pointer leaves its window.
-        // Wait 1.5s before polling GetAsyncKeyState so fast normal clicks are never wiped
-        // before WM_LBUTTONUP is dequeued (matching island.py:1695).
+        // A queued mouse-up may trail the physical button. Allow it to arrive,
+        // but never turn motion after release into a new drag or move a live drag.
         if let Some(press) = &pointer_press {
             let fg = IslandWindow::foreground_window();
-            let fg_changed = fg != press.foreground;
-            let stale_release = now.duration_since(press.at) > Duration::from_millis(1500)
-                && !press.is_held(IslandWindow::left_button_down(), fg);
-            if fg_changed || stale_release {
-                if std::mem::take(&mut compact.play_pressed) {
+            let held = press.is_held(IslandWindow::left_button_down(), fg);
+            if fg != press.foreground || (!held && now.duration_since(press.at) > Duration::from_millis(1500)) {
+                if compact.play_pressed || geom.mode == IslandMode::Dragging || expanded.drag_tab.is_some() {
                     window.release_mouse_capture();
-                    dirty = true;
                 }
                 if geom.mode == IslandMode::Dragging {
                     placement.finish_drag(&mut geom, &mut config, &config_path);
-                    dirty = true;
                 }
+                if let Some(drag) = tab_drag.take() && drag.active && expanded.visible_tabs != drag.start_order {
+                    save_tab_order(&mut config, &config_path, &expanded.visible_tabs);
+                }
+                expanded.drag_tab = None;
+                expanded.drag_tab_lift = 0.;
+                expanded.pointer_down = false;
+                expanded.home.pressed = None;
+                compact.play_pressed = false;
                 pointer_press = None;
                 hover_enter_at = None;
-            } else if let Some(screen) = IslandWindow::cursor_position() {
-                if !press.compact_play()
-                    && !press.no_drag
-                    && geom.mode != IslandMode::Dragging
-                    && press.moved(screen)
-                {
+                dirty = true;
+            } else if held && let Some(screen) = IslandWindow::cursor_position() {
+                if geom.mode != IslandMode::Dragging && press.can_start_drag(screen, held) {
+                    window.set_mouse_capture();
                     geom.begin_drag();
                     hover_enter_at = None;
                     hover_leave_at = None;
@@ -3201,16 +3323,31 @@ fn main() {
         if let Some(t) = hover_enter_at {
             if !geom.expanded && now.duration_since(t) >= Duration::from_millis(hover_expand_ms) {
                 hover_enter_at = None;
-                geom.set_expanded(true, page_content_height(&expanded) * scale);
-                dirty = true;
+                if !passthrough && !fs_hidden && pointer_press.is_none()
+                    && geom.mode == IslandMode::Anchored
+                    && IslandWindow::cursor_position().is_some_and(|p| {
+                        geom.hit_test(PointF::new(p.x / placement.dpi, p.y / placement.dpi))
+                    })
+                {
+                    geom.set_expanded(true, page_content_height(&expanded) * scale);
+                    dirty = true;
+                }
             }
         }
         if let Some(t) = hover_leave_at {
             if geom.mode != IslandMode::Dragging
+                && pointer_press.is_none()
                 && now.duration_since(t) >= Duration::from_millis(collapse_delay_ms)
             {
                 hover_leave_at = None;
-                if geom.expanded {
+                // A viewport change may generate WM_MOUSELEAVE even when the
+                // cursor never left the island. Check the current contour.
+                let still_inside = !passthrough && IslandWindow::cursor_position().is_some_and(|p| {
+                    geom.hit_test(PointF::new(p.x / placement.dpi, p.y / placement.dpi))
+                });
+                if still_inside {
+                    // Cursor is still inside the island; let the next real WM_MOUSELEAVE collapse it.
+                } else if geom.expanded {
                     expanded.hover_tab = None;
                     show_normal_compact = false;
                     geom.set_expanded(false, page_content_height(&expanded) * scale);
@@ -3220,6 +3357,22 @@ fn main() {
                     dirty = true;
                 }
             }
+        }
+
+        let controls_active =
+            !fs_hidden && geom.expanded && expanded.active_tab == PageKey::Controls;
+        if controls_active != controls_visible {
+            controls_visible = controls_active;
+            let _ = ctrl_tx.send(ControlCommand::Visible(controls_active));
+        }
+        if launcher_icons_pending {
+            launcher_icons_pending = false;
+            let keys = home_state::launcher_icon_keys(&expanded.home.launcher);
+            let tx = tx.clone();
+            rt.spawn_blocking(move || {
+                let decoded = wisland_render::decode_launcher_icons(&keys);
+                let _ = tx.send(AsyncMsg::LauncherIcons(decoded));
+            });
         }
 
         // Periodic OS service polling (~4 Hz).
@@ -3279,14 +3432,24 @@ fn main() {
                     && let Some(bounds) =
                         window.display_bounds(hug && !hide_fullscreen && fg.is_fullscreen)
                 {
-                    dirty |= placement.update_work_area(bounds, &mut geom);
+                    dirty |= placement.update_work_area(
+                        bounds, &mut geom, config.get_f64("island.pos").unwrap_or(0.5) as f32,
+                    );
                 }
             }
-            if geom.mode == IslandMode::Anchored
+            if !fs_hidden
+                && !geom.expanded
+                && pointer_press.is_none()
+                && hover_enter_at.is_none()
+                && geom.mode == IslandMode::Anchored
+                && geom.w.is_at_rest() && geom.h.is_at_rest()
+                && last_blocker_scan
+                    .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
                 && config
                     .get_bool("island.avoid_other_islands")
                     .unwrap_or(true)
             {
+                last_blocker_scan = Some(now);
                 dirty |= placement.adjust_for_blockers(
                     &window,
                     &mut geom,
@@ -3407,9 +3570,9 @@ fn main() {
             dirty = true;
         }
         let live_pos = media_timeline.current_position(now);
-        if expanded.home.position != live_pos {
+        let progress_changed = expanded.home.position != live_pos;
+        if progress_changed {
             expanded.home.position = live_pos;
-            dirty |= geom.expanded && expanded.active_tab == PageKey::Home;
         }
         if !cover_hover.is_at_rest() {
             cover_hover.step(dt);
@@ -3492,6 +3655,12 @@ fn main() {
             && ((!geom.expanded
                 && matches!(compact.mode, CompactViewMode::Media | CompactViewMode::Pet))
                 || (geom.expanded && expanded.active_tab == PageKey::Home));
+        let need_timeline =
+            animate_media && (geom.expanded || compact.mode == CompactViewMode::Media);
+        if timeline_visible != need_timeline {
+            timeline_visible = need_timeline;
+            let _ = media_tx.send(MediaCommand::Timeline(need_timeline));
+        }
         let peak_now = if compact.media_playing && animate_media {
             let p = meter.sample();
             compact.audio_peak = compact.audio_peak * 0.6 + p * 0.4;
@@ -3563,16 +3732,17 @@ fn main() {
                 compact.media_playing,
                 peak_now,
             );
-            frame.apply_home(&mut expanded.home);
-            frame.apply_compact(&mut compact);
-            dirty = true;
+            let pet_changed = !geom.expanded || frame.visibly_differs(&expanded.home);
+            if pet_changed {
+                frame.apply_home(&mut expanded.home);
+                frame.apply_compact(&mut compact);
+            }
+            dirty |= pet_changed || progress_changed;
         }
 
         let popups_animating = desktop_popups.as_mut().is_some_and(|popups| {
             popups.update(theme.palette(), now, |kind| {
-                if open_notification_app(&config, kind) {
-                    clear_unread_kind(&mut expanded, &mut compact, kind);
-                }
+                activations.request(&rt, &tx, kind, false, now, activation_task(&config, kind));
             })
         });
         if settings_dark != theme.palette().dark {
@@ -3592,45 +3762,42 @@ fn main() {
         }
         let previous_mode = geom.mode;
         let animating = geom.step(dt);
-        // Use fixed backing sizes rather than allocating a new surface on each
-        // spring step. Dragging also needs room for the liquid bridge and drip.
-        let small = viewport_size(geom.edge, scale, false);
-        let viewport = if geom.mode != IslandMode::Anchored {
+        let final_geometry_frame = geometry_in_motion && !animating;
+        geometry_in_motion = animating;
+        previous_animation = animating || !nav_spring.is_at_rest() || !cover_hover.is_at_rest()
+            || !stock_subtab_spring.is_at_rest() || !stock_market_spring.is_at_rest()
+            || !research_sec_spring.is_at_rest() || !clash_mode_spring.is_at_rest()
+            || compact_switch_at.is_some() || pet_active || (animate_media && compact.media_playing);
+        // Keep GPU DirectComposition swap chains at a fixed size so expand and
+        // collapse never trigger SetWindowPos + ResizeBuffers stretch-flashes.
+        // Only the software layered backend shrinks its CPU DIB when collapsed.
+        let viewport = if !renderer.is_layered() || geom.mode != IslandMode::Anchored {
             (WIN_W * scale, WIN_H * scale)
-        } else if geom.expanded || (animating && win_w > small.0 && win_h > small.1) {
-            viewport_size(geom.edge, scale, true)
-        } else if mini_active && !animating {
-            // Preserve the full theme sampling patch while the 44 x 10 bar rests.
-            // Restore the normal viewport before the first spring frame.
-            let length = (MINI_LENGTH * scale + 56.).max(200.);
-            if geom.edge.is_horizontal() {
-                (length, small.1)
-            } else {
-                (small.0, length)
-            }
         } else {
-            small
+            let small = viewport_size(geom.edge, scale, false);
+            if geom.expanded || (animating && (win_w > small.0 || win_h > small.1)) {
+                viewport_size(geom.edge, scale, true)
+            } else {
+                small
+            }
         };
+        let center = PointF::new(geom.cx.x, geom.cy.x);
         let resized = !fs_hidden
             && viewport != (win_w, win_h)
-            && window.resize_viewport(viewport.0, viewport.1);
+            && placement.resize_window(&window, center, viewport);
         if resized {
-            trim_after_collapse = (viewport.0 * viewport.1 < win_w * win_h)
-                .then_some(now + Duration::from_secs(2));
             (win_w, win_h) = viewport;
             last_input_rgn = RectF::default();
             dirty = true;
         }
-        // The compositor can retain old buffers past ResizeBuffers. Reclaim
-        // retired layers once after the last collapse has actually settled.
-        if !geom.expanded && !animating && trim_after_collapse.is_some_and(|t| now >= t) {
-            trim_after_collapse = None;
-            renderer.trim_unused_surfaces();
-        }
-        let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode);
+        let motion_frame = animating || geom.mode != IslandMode::Anchored
+            || !nav_spring.is_at_rest() || tab_drag.as_ref().is_some_and(|d| d.active)
+            || !stock_subtab_spring.is_at_rest() || !stock_market_spring.is_at_rest()
+            || !research_sec_spring.is_at_rest() || !clash_mode_spring.is_at_rest();
+        let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode
+            || final_geometry_frame || last_motion_frame != motion_frame);
         if redraw {
-            let moved =
-                placement.position_window(&window, PointF::new(geom.cx.x, geom.cy.x), win_w, win_h);
+            let moved = !resized && placement.position_window(&window, center, win_w, win_h);
             if moved || resized {
                 backdrop_needs_refresh = true;
                 last_sig = 0;
@@ -3640,19 +3807,34 @@ fn main() {
         }
         // Never start a capture for the previous location after resize or drag.
         let capture_interval = if geom.mode != IslandMode::Anchored {
-            Duration::from_millis(33).min(blur_interval)
+            Duration::from_millis(50)
+        } else if geom.expanded && (animating || !nav_spring.is_at_rest()) {
+            blur_interval.max(Duration::from_millis(450))
         } else if !animating && now.duration_since(last_background_change) > Duration::from_secs(2)
         {
-            blur_interval.max(Duration::from_millis(if mini_active { 500 } else { 350 }))
+            // A foreground switch, drag or resize bypasses the idle delay.
+            let stable = now.duration_since(last_background_change) > Duration::from_secs(6);
+            blur_interval.max(Duration::from_millis(if stable { 1250 } else { 500 }))
+        } else if geom.expanded {
+            blur_interval.max(Duration::from_millis(350))
+        } else if mini_active {
+            blur_interval.max(Duration::from_millis(500))
         } else {
             blur_interval
         };
+        // Pause backdrop capture during anchored spring/tab animations so
+        // SetWindowDisplayAffinity + DwmFlush never interferes with smooth motion.
+        let anim_pause_capture =
+            geom.mode == IslandMode::Anchored && (animating || !nav_spring.is_at_rest());
         if !fs_hidden
             && !capturing
-            && (backdrop_needs_refresh || now.duration_since(last_capture) >= capture_interval)
+            && !anim_pause_capture
+            && ((backdrop_needs_refresh && (geom.mode == IslandMode::Anchored || resized))
+                || now.duration_since(last_capture) >= capture_interval)
         {
             backdrop_needs_refresh = false;
             last_capture = now;
+            captures += 1;
             capturing = true;
             let view = backdrop::Viewport {
                 hwnd: window.hwnd(),
@@ -3690,17 +3872,24 @@ fn main() {
             };
             let (cw, _) = compact.size_hint_for_edge(geom.edge);
             let exp_t =
-                ((geom.w.x - cw * scale) / ((EXP_W - cw).max(40.0) * scale)).clamp(0.0, 1.0);
+                ((geom.w.x - cw * scale) / ((EXP_W - cw).max(1.0) * scale)).clamp(0.0, 1.0);
             let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0) * (1.0 - mini_blend);
             let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
             let region = paths.bounds(bb);
-            // SetWindowRgn already includes a 20 DIP margin. A travelling wave
-            // only needs a new hit contour, not a native window resize per frame.
-            if [region.x-last_input_rgn.x,region.y-last_input_rgn.y,region.w-last_input_rgn.w,region.h-last_input_rgn.h]
-                .iter().any(|change|change.abs()>3.) {
-                window.set_input_region(region);
-                last_input_rgn = region;
+            // Avoid repeated SetWindowRgn calls during spring animation; clear
+            // once while moving (WM_NCHITTEST still enforces exact contour) and
+            // tighten once when settled.
+            if !renderer.is_layered() {
+                if animating {
+                    if last_input_rgn.w > 0.0 || last_input_rgn.h > 0.0 {
+                        window.clear_input_region();
+                        last_input_rgn = RectF::default();
+                    }
+                } else if needs_region_update(last_input_rgn, region, false) {
+                    window.set_input_region(region);
+                    last_input_rgn = region;
+                }
             }
             let frame = GlassFrame {
                 viewport_logical: (win_w, win_h),
@@ -3727,10 +3916,14 @@ fn main() {
                 },
                 expanded_alpha,
             };
-            if let Err(err) = renderer.render_frame(&frame) {
+            frames += 1;
+            last_motion_frame = motion_frame;
+            if let Err(err) = renderer.render_update(&frame, motion_frame, None) {
                 warn!(%err, "render_frame error");
+                dirty = true;
+            } else {
+                dirty = false;
             }
-            dirty = false;
             // Prioritize gestures and springs. Steady animations use elapsed time.
             let interactive = animating
                 || popups_animating
@@ -3742,21 +3935,38 @@ fn main() {
                 || !research_sec_spring.is_at_rest()
                 || !clash_mode_spring.is_at_rest()
                 || !cover_hover.is_at_rest();
-            if interactive {
-                std::thread::sleep(Duration::from_millis(8));
-            } else {
-                // The mini bar travels just 5 DIP over 1.57 s. Sample its
-                // original sine curve more sparsely near the turning points.
-                let period = if mini_active {
+            // GPU swap chains already block to hardware VSync in Present(1).
+            // Never follow Present(1) with std::thread::sleep (15.6 ms Windows
+            // timer granularity halves frame rate and introduces spring jitter).
+            let elapsed = now.elapsed();
+            if renderer.is_layered() {
+                let period = if interactive {
+                    interaction_period
+                } else if mini_active {
                     let speed = (compact.anim_time_s * 2.).cos().abs();
-                    (85. - 40. * speed) as u64
+                    Duration::from_millis((62. - 30. * speed) as u64)
+                } else if geom.expanded {
+                    Duration::from_secs_f64(1. / 30.)
                 } else {
-                    16
+                    Duration::from_secs_f64(1. / 60.)
                 };
-                let wait = Duration::from_millis(period).saturating_sub(now.elapsed());
+                let wait = period.saturating_sub(elapsed);
                 if !wait.is_zero() {
                     IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
                 }
+            } else if interactive {
+                if elapsed < Duration::from_millis(2) {
+                    IslandWindow::wait_for_input(4);
+                }
+            } else if mini_active {
+                let speed = (compact.anim_time_s * 2.).cos().abs();
+                let period = Duration::from_millis((62. - 30. * speed) as u64);
+                let wait = period.saturating_sub(elapsed);
+                if !wait.is_zero() {
+                    IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+                }
+            } else if elapsed < Duration::from_millis(4) {
+                IslandWindow::wait_for_input(8);
             }
         } else if popups_animating {
             std::thread::sleep(Duration::from_millis(8));
@@ -3767,9 +3977,16 @@ fn main() {
             {
                 16
             } else if fs_hidden {
-                80
-            } else {
+                125
+            } else if pet_active {
+                24
+            } else if capturing
+                || geom.expanded
+                || desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+            {
                 40
+            } else {
+                85
             };
             IslandWindow::wait_for_input(wait);
         }
@@ -3802,7 +4019,7 @@ fn query_fund(
 
 enum ControlCommand {
     SetConfigDir(PathBuf),
-    RefreshSystem,
+    Visible(bool),
     SetBrightness(u32),
     SetWifi(bool),
     SetBluetooth(bool),
@@ -3845,16 +4062,23 @@ fn run_controls_worker(
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut clash = ClashClient::new();
-    let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
-    let _ = changes.send(AsyncMsg::Radios(query_radios()));
-    let _ = changes.send(AsyncMsg::Clash(clash.poll(&config_dir)));
+    let mut visible = false;
     loop {
-        match commands.recv_timeout(Duration::from_millis(1200)) {
+        let event = if visible {
+            commands.recv_timeout(Duration::from_millis(1200))
+        } else {
+            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match event {
             Ok(ControlCommand::SetConfigDir(dir)) => {
                 config_dir = dir;
                 clash = ClashClient::new();
             }
-            Ok(ControlCommand::RefreshSystem) => {
+            Ok(ControlCommand::Visible(active)) => {
+                visible = active;
+                if !visible {
+                    continue;
+                }
                 let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
                 let _ = changes.send(AsyncMsg::Radios(query_radios()));
             }
@@ -3893,7 +4117,11 @@ fn run_controls_worker(
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if changes.send(AsyncMsg::Clash(clash.poll(&config_dir))).is_err() {
+        if visible
+            && changes
+                .send(AsyncMsg::Clash(clash.poll(&config_dir)))
+                .is_err()
+        {
             return;
         }
     }
@@ -3925,6 +4153,10 @@ impl PointerPress {
 
     fn is_held(&self, button_down: bool, foreground: isize) -> bool {
         button_down && foreground == self.foreground
+    }
+
+    fn can_start_drag(&self, screen: PointF, held: bool) -> bool {
+        held && self.play.is_none() && !self.no_drag && self.moved(screen)
     }
 
     fn is_click(&self, screen: PointF, foreground: isize) -> bool {
@@ -4070,6 +4302,47 @@ mod pointer_tests {
     }
 
     #[test]
+    fn movement_after_mouse_up_cannot_start_a_drag() {
+        let screen = PointF::new(200., 400.);
+        let mut p = press(None);
+        assert!(p.can_start_drag(screen, true));
+        assert!(!p.can_start_drag(screen, false));
+        p.no_drag = true;
+        assert!(!p.can_start_drag(screen, true));
+        assert!(!press(Some(PlayTarget::Expanded)).can_start_drag(screen, true));
+    }
+
+    #[test]
+    fn interaction_frames_follow_refresh_rate() {
+        assert_eq!(animation_period(0), animation_period(60));
+        assert_eq!(animation_period(120), animation_period(240));
+        assert_eq!(animation_period(165), Duration::from_secs_f64(2. / 165.));
+        assert!(animation_period(165) < animation_period(60));
+    }
+
+    #[test]
+    fn glint_band_tracks_the_exposed_edge() {
+        let body = RectF { x: 60., y: 50., w: 220., h: 80. };
+        let top = glint_region(body, Edge::Top, false);
+        assert!(top.y < 130. && top.y + top.h >= 139. && top.y > 100.);
+        let bottom = glint_region(body, Edge::Bottom, false);
+        assert!(bottom.y <= 41. && bottom.y + bottom.h > 50.);
+        let left = glint_region(body, Edge::Left, false);
+        assert!(left.x < 280. && left.x + left.w >= 289.);
+        let right = glint_region(body, Edge::Right, false);
+        assert!(right.x <= 51. && right.x + right.w > 60.);
+    }
+
+    #[test]
+    fn clipping_region_waits_for_collapse_but_allows_growth() {
+        let old = RectF { x: 0., y: 0., w: 640., h: 466. };
+        let small = RectF { h: 240., ..old };
+        assert!(!needs_region_update(old, small, true));
+        assert!(needs_region_update(small, old, true));
+        assert!(needs_region_update(old, small, false));
+    }
+
+    #[test]
     fn playback_requires_the_same_button_and_track_at_both_ends() {
         assert!(
             press(None)
@@ -4133,6 +4406,7 @@ fn play_target(
 }
 
 enum MediaCommand {
+    Timeline(bool),
     Priority(Vec<String>),
     Seek { app: String, title: String, ratio: f64 },
     Previous { app: String, title: String },
@@ -4148,8 +4422,10 @@ fn run_media_worker(
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
     let mut poll_interval = Duration::from_millis(180);
+    let mut timeline_visible = false;
     loop {
         match commands.recv_timeout(poll_interval) {
+            Ok(MediaCommand::Timeline(visible)) => timeline_visible = visible,
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
                 let _ = media.seek(&priority, &app, &title, ratio);
@@ -4166,10 +4442,16 @@ fn run_media_worker(
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let state = media.poll_state(&priority).unwrap_or_default();
+        let state = media
+            .poll_for_display(&priority, timeline_visible)
+            .unwrap_or_default();
         // Keep active playback and direct transport commands responsive.
         // Idle SMTC scans also enumerate every WASAPI audio session.
-        poll_interval = Duration::from_millis(if state.playing { 180 } else { 360 });
+        poll_interval = Duration::from_millis(if state.playing && timeline_visible {
+            250
+        } else {
+            650
+        });
         if changes.send(AsyncMsg::Media(state)).is_err() {
             return;
         }
@@ -4233,27 +4515,33 @@ fn spawn_notifications(
     config: &Config,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
 ) -> tokio::task::JoinHandle<()> {
-    let notify_apps = extract_toast_apps(&config);
-    let flash_apps = extract_flash_processes(&config);
-    let dsh = config
-        .get_bool("dsh.enabled")
-        .unwrap_or(true)
-        .then(|| {
-            let path = notifications::dsh_sessions_dir(&config)?;
-            let length = config
-                .get_u64("dsh.body_chars")
-                .unwrap_or(120)
-                .clamp(1, 2000);
-            Some(wisland_services::dsh::DshWatcher::new(
-                path,
-                length as usize,
-            ))
-        })
-        .flatten();
+    let modules = extract_string_list(config, "notify.modules");
+    let mut notify_apps = extract_toast_apps(config);
+    notify_apps.retain(|_, app| modules.contains(&app.kind));
+    let mut flash_apps = extract_flash_processes(config);
+    flash_apps.retain(|_, app| modules.contains(&app.kind));
+    let flash_apps = Arc::new(flash_apps);
+    let dsh = (config.get_bool("dsh.enabled").unwrap_or(true)
+        && modules.iter().any(|kind| kind == "dsh"))
+    .then(|| {
+        let path = notifications::dsh_sessions_dir(config)?;
+        let length = config
+            .get_u64("dsh.body_chars")
+            .unwrap_or(120)
+            .clamp(1, 2000);
+        Some(wisland_services::dsh::DshWatcher::new(
+            path,
+            length as usize,
+        ))
+    })
+    .flatten();
     {
         let tx = tx.clone();
         rt.spawn(async move {
-            let mut poller = WpnDbPoller::new(notify_apps);
+            let mut poller = (!notify_apps.is_empty()).then(|| WpnDbPoller::new(notify_apps));
+            if poller.is_none() && dsh.is_none() && flash_apps.is_empty() {
+                return;
+            }
             let mut dsh = dsh;
             let mut first_scan = true;
             let mut visible_popups: std::collections::HashSet<isize> =
@@ -4261,14 +4549,18 @@ fn spawn_notifications(
             let mut popup_last: BTreeMap<String, Instant> = BTreeMap::new();
             loop {
                 let flash_map = flash_apps.clone();
-                let prev_popups = visible_popups.clone();
+                let prev_popups = visible_popups;
                 let Ok((returned, watcher, mut notes, cur_popups)) =
                     tokio::task::spawn_blocking(move || {
-                        let mut notes = poller.poll();
-                        let cur_list = scan_notify_popups();
+                        let mut notes = poller.as_mut().map(WpnDbPoller::poll).unwrap_or_default();
+                        let cur_list = if flash_map.is_empty() {
+                            Vec::new()
+                        } else {
+                            scan_notify_popups()
+                        };
                         let cur_set: std::collections::HashSet<isize> =
                             cur_list.iter().map(|(h, _)| *h).collect();
-                        if !first_scan && !cursor_in_system_tray() {
+                        if !first_scan && !cur_list.is_empty() && !cursor_in_system_tray() {
                             let ts = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .unwrap_or_default()
@@ -4290,9 +4582,9 @@ fn spawn_notifications(
                             }
                         }
                         if let Some(watcher) = &mut dsh {
-                            if let Ok(replies) = watcher.scan()
-                                && !first_scan
-                            {
+                            if first_scan {
+                                let _ = watcher.prime();
+                            } else if let Ok(replies) = watcher.scan() {
                                 notes.extend(replies.into_iter().map(|reply| NotificationItem {
                                     id: 0,
                                     kind: "dsh".into(),
@@ -4363,10 +4655,10 @@ fn spawn_stocks(
     let settings = config.clone();
     let tx = tx.clone();
     rt.spawn(async move {
-        let Ok(svc) = StockService::new() else { return };
         if !enabled || watchlist.is_empty() {
             return;
         }
+        let Ok(svc) = StockService::new() else { return };
         let alert_path = PathBuf::from("data/stock_alerts.json");
         let mut history = stock_alerts::AlertHistory::read(&alert_path)
             .inspect_err(|error| warn!(%error, "could not read stock alerts"))
@@ -4451,9 +4743,8 @@ fn sync_clipboard_views(
             } else {
                 item.text
                     .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
+                    .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+                    .skip(1)
                     .take(400)
                     .collect()
             };
@@ -4566,15 +4857,21 @@ async fn check_knowledge_health(config: &Config) -> String {
     }
 }
 
+fn use_composition_default(config: &Config) -> bool {
+    std::env::args().any(|arg| arg == "--gpu")
+        || config.get_str("island.renderer").unwrap_or("auto") != "software"
+}
+
 fn viewport_size(edge: Edge, scale: f32, large: bool) -> (f32, f32) {
     // Fixed margins cover the shadow and both edge fillets, even at half scale.
     // Leave space for the overshoot of a spring opening from the mini state.
     if large {
         ((EXP_W + 66.) * scale + 56., (400. + 60.) * scale + 110.)
     } else if edge.is_horizontal() {
-        (632. * scale + 56., (86. * scale + 32.).max(128.))
+        // The origin along the edge stays fixed while opening and closing.
+        ((EXP_W + 66.) * scale + 56., (86. * scale + 32.).max(128.))
     } else {
-        ((100. * scale + 36.).max(128.), 264. * scale + 56.)
+        ((100. * scale + 36.).max(128.), (400. + 60.) * scale + 110.)
     }
 }
 
@@ -4741,7 +5038,8 @@ fn clear_unread_kind(
     cleared
 }
 
-fn open_notification_app(config: &Config, kind: &str) -> bool {
+fn activation_task(config: &Config, kind: &str) -> impl FnOnce() -> bool + Send + 'static {
+    // A worker receives only the launch settings, never the notification text.
     let configured = config
         .get_str(&format!("notify.open.{kind}"))
         .unwrap_or_default();
@@ -4772,7 +5070,8 @@ fn open_notification_app(config: &Config, kind: &str) -> bool {
             _ => None,
         };
     }
-    open_or_focus_app(configured, candidates, hotkey.as_deref())
+    let configured = configured.to_owned();
+    move || open_or_focus_app(&configured, candidates, hotkey.as_deref())
 }
 
 fn extract_flash_processes(config: &Config) -> BTreeMap<String, ToastApp> {
@@ -4836,6 +5135,39 @@ fn extract_toast_apps(config: &Config) -> BTreeMap<String, ToastApp> {
         }
     }
     out
+}
+
+// Target a whole number of display refreshes per interaction frame. For
+// example 165 Hz uses two refreshes, while 120 Hz uses one. Idle stays separate.
+fn animation_period(refresh_hz: u32) -> Duration {
+    let hz = if (24..=1000).contains(&refresh_hz) { refresh_hz } else { 60 };
+    Duration::from_secs_f64(f64::from(hz.div_ceil(120)) / f64::from(hz))
+}
+
+#[cfg(test)]
+fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
+    let mut r = RectF { x: body.x - 18., y: body.y - 18., w: body.w + 36., h: body.h + 36. };
+    if !mini {
+        match edge {
+            Edge::Top => { r.y = body.y + body.h - 14.; r.h = 28.; }
+            Edge::Bottom => { r.y = body.y - 14.; r.h = 28.; }
+            Edge::Left => { r.x = body.x + body.w - 14.; r.w = 28.; }
+            Edge::Right => { r.x = body.x - 14.; r.w = 28.; }
+        }
+    }
+    r
+}
+
+fn needs_region_update(old: RectF, next: RectF, moving: bool) -> bool {
+    // The native region extends 20 DIP beyond these bounds. Keep at least
+    // 10 DIP for the outer shadow, then tighten only on the settling frame.
+    let growth = [
+        old.x - next.x,
+        old.y - next.y,
+        next.x + next.w - old.x - old.w,
+        next.y + next.h - old.y - old.h,
+    ];
+    growth.into_iter().any(|d| d > 10. || (!moving && d.abs() > 3.))
 }
 
 fn body_bounds(geom: &IslandGeometry) -> RectF {

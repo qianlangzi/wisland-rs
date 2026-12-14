@@ -21,7 +21,7 @@ pub enum PanelAction {
 
 pub struct SettingsPanel {
     surface: LiquidGlassRenderer,
-    _composition: DirectCompositionHost,
+    _composition: Option<DirectCompositionHost>,
     window: IslandWindow,
     pub draft: Draft,
     view: SettingsViewState,
@@ -40,13 +40,14 @@ impl SettingsPanel {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let w = SETTINGS_W.min(work.w);
         let h = SETTINGS_H.min(work.h);
-        let window = IslandWindow::new_panel(w, h, "Wisland 设置")?;
+        let window = if renderer.is_layered() {
+            IslandWindow::new_layered(w, h, "Wisland 设置", true)?
+        } else {
+            IslandWindow::new_panel(w, h, "Wisland 设置")?
+        };
         let (x, y) = (work.x + (work.w - w) / 2.0, work.y + (work.h - h) / 2.0);
         window.set_position((x * dpi).round() as i32, (y * dpi).round() as i32);
-        let composition = DirectCompositionHost::new(window.hwnd())?;
-        let (width, height) = window.physical_size();
-        let surface = unsafe { renderer.popup_surface(composition.visual_ptr(), width, height)? };
-        composition.commit()?;
+        let (surface, composition) = crate::secondary_surface(renderer, &window)?;
         let draft = Draft::new(config);
         let mut view = SettingsViewState {
             category_idx: category,

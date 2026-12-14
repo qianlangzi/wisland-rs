@@ -131,6 +131,7 @@ struct WindowState {
     hwnd: Cell<HWND>,
     scale: Cell<f32>,
     tracking: Cell<bool>,
+    releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
     panel: bool,
     shellhook_msg: Cell<u32>,
@@ -178,11 +179,21 @@ impl Drop for IslandInstance {
 
 impl IslandWindow {
     pub fn new(logical_w: f32, logical_h: f32, title: &str) -> Result<Self, Win32Error> {
-        Self::create(logical_w, logical_h, title, false)
+        Self::create(logical_w, logical_h, title, false, false)
     }
 
     pub fn new_panel(logical_w: f32, logical_h: f32, title: &str) -> Result<Self, Win32Error> {
-        Self::create(logical_w, logical_h, title, true)
+        Self::create(logical_w, logical_h, title, true, false)
+    }
+
+    /// Per-pixel alpha supplied by UpdateLayeredWindow instead of DirectComposition.
+    pub fn new_layered(
+        logical_w: f32,
+        logical_h: f32,
+        title: &str,
+        panel: bool,
+    ) -> Result<Self, Win32Error> {
+        Self::create(logical_w, logical_h, title, panel, true)
     }
 
     fn create(
@@ -190,6 +201,7 @@ impl IslandWindow {
         logical_h: f32,
         title: &str,
         panel: bool,
+        layered: bool,
     ) -> Result<Self, Win32Error> {
         let _dpi = PhysicalDpiContext::enter();
         let scale = dpi_scale(unsafe { GetDpiForSystem() });
@@ -198,7 +210,12 @@ impl IslandWindow {
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None)? }.0);
         register_class(instance)?;
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-        let extended = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let backing = if layered {
+            WS_EX_LAYERED
+        } else {
+            WS_EX_NOREDIRECTIONBITMAP
+        };
+        let extended = backing | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         let (extended, style) = if panel {
             (extended, WS_POPUP | WS_THICKFRAME)
         } else {
@@ -295,6 +312,12 @@ impl IslandWindow {
     }
 
     pub fn resize_viewport(&self, width: f32, height: f32) -> bool {
+        self.place_viewport(self.screen_origin(), width, height)
+    }
+
+    /// Commit origin and bounds in one transaction. Copying the previous
+    /// client pixels during a resize leaves a displaced island for one frame.
+    pub fn place_viewport(&self, (x, y): (i32, i32), width: f32, height: f32) -> bool {
         let _dpi = PhysicalDpiContext::enter();
         let scale = self.dpi_scale();
         let (Ok(w), Ok(h)) = (
@@ -307,11 +330,11 @@ impl IslandWindow {
             SetWindowPos(
                 self.state.hwnd.get(),
                 None,
-                0,
-                0,
+                x,
+                y,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOZORDER,
             )
             .is_ok()
         }
@@ -361,6 +384,23 @@ impl IslandWindow {
             .iter()
             .map(|(info, _)| monitor_name(info))
             .collect()
+    }
+
+    pub fn refresh_hz(&self) -> u32 {
+        use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+        let monitor = unsafe { MonitorFromWindow(self.state.hwnd.get(), MONITOR_DEFAULTTONEAREST) };
+        let Some((info, _)) = monitor_info(monitor) else { return 60 };
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if unsafe {
+            EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode)
+        }.as_bool() {
+            mode.dmDisplayFrequency
+        } else {
+            60
+        }
     }
 
     pub fn display_bounds(&self, full: bool) -> Option<RectF> {
@@ -567,9 +607,11 @@ impl IslandWindow {
     }
 
     pub fn release_mouse_capture(&self) {
-        unsafe {
-            let _ = ReleaseCapture();
-        }
+        // ReleaseCapture sends WM_CAPTURECHANGED synchronously. Enqueuing a
+        // cancellation for our own release can cancel the next fast click.
+        self.state.releasing_capture.set(true);
+        let _ = unsafe { ReleaseCapture() };
+        self.state.releasing_capture.set(false);
     }
 
     pub(crate) fn attach_tray_menu(&self, items: Rc<[TrayMenuItem]>) -> Result<(), Win32Error> {
@@ -831,6 +873,7 @@ unsafe extern "system" fn window_proc(
             let _ = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             WinEvent::CancelPointer
         }
+        WM_CAPTURECHANGED if state.releasing_capture.get() => return LRESULT(0),
         WM_CAPTURECHANGED => WinEvent::CancelPointer,
         WM_MOUSEWHEEL => {
             let mut client = message_point(lparam);
@@ -894,7 +937,15 @@ unsafe extern "system" fn window_proc(
         }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     };
-    state.events.borrow_mut().push(event);
+    let mut events = state.events.borrow_mut();
+    // Preserve all button, wheel and drag boundaries. Intermediate hover
+    // coordinates cannot be displayed before the next render anyway.
+    if matches!(event, WinEvent::MouseMove { left_down: false, .. })
+        && matches!(events.last(), Some(WinEvent::MouseMove { left_down: false, .. }))
+    {
+        events.pop();
+    }
+    events.push(event);
     LRESULT(0)
 }
 
@@ -954,6 +1005,46 @@ impl Drop for PhysicalDpiContext {
     }
 }
 
+/// Process-wide counters in MiB. Shared DLL pages belong to the total working
+/// set, while private commit also includes pages not currently resident.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessUsage {
+    pub working_set: f64,
+    pub private_working_set: f64,
+    pub private_commit: f64,
+    pub cpu_seconds: f64,
+}
+
+pub fn process_usage() -> Option<ProcessUsage> {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::{ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2, Threading::GetProcessTimes},
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    unsafe {
+        let process = GetCurrentProcess();
+        GetProcessMemoryInfo(
+            process,
+            std::ptr::from_mut(&mut counters).cast(),
+            counters.cb,
+        )
+        .ok()?;
+        GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user).ok()?;
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    let mib = |bytes: usize| bytes as f64 / 1_048_576.;
+    Some(ProcessUsage {
+        working_set: mib(counters.WorkingSetSize),
+        private_working_set: mib(counters.PrivateWorkingSetSize),
+        private_commit: mib(counters.PrivateUsage),
+        cpu_seconds: (ticks(kernel) + ticks(user)) as f64 / 10_000_000.,
+    })
+}
+
 pub fn process_working_set_mb() -> f64 {
     let mut counters = PROCESS_MEMORY_COUNTERS {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
@@ -973,6 +1064,10 @@ mod tests {
     #[test]
     fn reads_process_working_set() {
         assert!(process_working_set_mb() > 0.0);
+        if let Some(usage) = process_usage() {
+            assert!(usage.private_working_set <= usage.working_set);
+            assert!(usage.private_commit > 0.);
+        }
     }
 
     #[test]

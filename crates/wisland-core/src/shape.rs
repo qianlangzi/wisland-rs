@@ -205,18 +205,39 @@ pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:O
             let corner = corner * corner * (3.0 - 2.0 * corner);
             depth + amplitude * gate * corner * ny * ny * ny * (u * 0.09 - time * 7.0).sin()
         };
-        let segments = (span / 4.0).ceil() as usize;
-        let step = span / segments as f32;
+        // ny <= 0.26 outside this interval, so the wave is exactly flat.
+        // A single line replaces dozens of collinear Béziers on wide pills.
+        let extent = half_depth * 3.72 + 0.2;
+        let first = start.min(center + extent);
+        let last = end.max(center - extent);
+        if first < start {
+            path.push(LineTo(map(first, depth)));
+        }
+        let segments = ((first - last) / 4.0).ceil().max(1.) as usize;
+        path.reserve(segments + 5);
+        let step = (first - last) / segments as f32;
         let slope = |u: f32| (sample(u + 0.1) - sample(u - 0.1)) / 0.2;
-        for i in 0..segments {
-            let a = start - step * i as f32;
-            let b = if i + 1 == segments { end } else { a - step };
+        let mut a = first;
+        let mut height = sample(a);
+        let mut tangent = slope(a);
+        for i in 1..=segments {
+            let b = if i == segments {
+                last
+            } else {
+                first - step * i as f32
+            };
             let d = (a - b) / 3.0;
+            let next_height = sample(b);
+            let next_tangent = slope(b);
             path.push(CubicTo(
-                map(a - d, sample(a) - d * slope(a)),
-                map(b + d, sample(b) + d * slope(b)),
-                map(b, sample(b)),
+                map(a - d, height - d * tangent),
+                map(b + d, next_height + d * next_tangent),
+                map(b, next_height),
             ));
+            (a, height, tangent) = (b, next_height, next_tangent);
+        }
+        if last > end {
+            path.push(LineTo(map(end, depth)));
         }
     } else {
         path.push(LineTo(map(end, depth)));

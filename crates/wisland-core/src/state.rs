@@ -90,6 +90,9 @@ pub struct IslandGeometry {
     pub mode: IslandMode,
     pub motion_mode: MotionMode,
     pub music_wave: Option<(f32,f32)>,
+    // Size constraints only affect the drawn position. Preserve the requested
+    // coordinate through overshoot, expansion and return to compact mode.
+    along: Spring,
     bounds: RectF,
     compact_size: (f32, f32),
     layout_scale: f32,
@@ -129,6 +132,7 @@ impl IslandGeometry {
             bounds.y
         };
         let along = along_start + along_span * clamp(position, 0.0, 1.0);
+        let requested = along;
         let along = clamp_along(bounds, edge, along, width, height);
         let depth = if edge.is_horizontal() { height } else { width };
         let center = edge.map(edge.line(bounds), along, depth / 2.0);
@@ -146,6 +150,7 @@ impl IslandGeometry {
             mode: IslandMode::Anchored,
             motion_mode: MotionMode::Full,
             music_wave: None,
+            along: Spring::new(requested, 280., 0.9, 0.1),
             bounds,
             compact_size: (width, height),
             layout_scale: 1.0,
@@ -184,6 +189,7 @@ impl IslandGeometry {
     }
 
     pub fn begin_drag(&mut self) {
+        self.along.snap(self.edge.along(self.rect().center()));
         self.mode = IslandMode::Dragging;
         self.cx.tune(900.0, 0.78);
         self.cy.tune(900.0, 0.78);
@@ -215,6 +221,8 @@ impl IslandGeometry {
         let mut local = self.clone();
         local.bounds.x -= origin.x;
         local.bounds.y -= origin.y;
+        local.along.x -= self.edge.along(origin);
+        local.along.target -= self.edge.along(origin);
         local.cx.x -= origin.x;
         local.cx.target -= origin.x;
         local.cy.x -= origin.y;
@@ -244,6 +252,17 @@ impl IslandGeometry {
             .into_iter()
             .min_by(|&lhs, &rhs| weight(lhs).total_cmp(&weight(rhs)))
             .unwrap();
+        // A small magnet makes it possible to land exactly on the midpoint
+        // even when releasing before the drag spring catches up.
+        let middle = edge.along(self.bounds.center());
+        let mut center = center;
+        if (edge.along(center) - middle).abs() <= 12.0 {
+            if edge.is_horizontal() {
+                center.x = middle;
+            } else {
+                center.y = middle;
+            }
+        }
         self.snap_to_at(edge, center);
     }
 
@@ -252,13 +271,29 @@ impl IslandGeometry {
         self.snap_to_at(edge, center);
     }
 
+    pub fn anchor_target(&self) -> f32 {
+        self.along.target
+    }
+
+    /// Keep a lateral correction anchored. Entering Snapping would disable
+    /// mini mode, change the viewport and invalidate the collision calculation.
     pub fn slide_to(&mut self, along: f32) {
-        let center = if self.edge.is_horizontal() {
-            PointF::new(along, self.cy.x)
+        if self.motion_mode == MotionMode::Quiet {
+            self.along.snap(along);
         } else {
-            PointF::new(self.cx.x, along)
+            self.along.to(along, None, None);
+        }
+    }
+
+    pub fn update_anchored_bounds(&mut self, bounds: RectF, fraction: f32) {
+        self.bounds = bounds;
+        let position = if self.edge.is_horizontal() {
+            bounds.x + bounds.w * fraction
+        } else {
+            bounds.y + bounds.h * fraction
         };
-        self.snap_to_at(self.edge, center);
+        self.along.snap(position);
+        self.align_anchored();
     }
 
     fn snap_to_at(&mut self, edge: Edge, center: PointF) {
@@ -267,6 +302,7 @@ impl IslandGeometry {
         }
         self.edge = edge;
         self.mode = IslandMode::Snapping;
+        self.along.snap(edge.along(center));
         let along = clamp_along(
             self.bounds,
             edge,
@@ -309,7 +345,13 @@ impl IslandGeometry {
             self.drip_origin = None;
         }
         match self.mode {
-            IslandMode::Anchored => self.align_anchored(),
+            IslandMode::Anchored => {
+                self.along.step(dt);
+                if self.along.is_at_rest() {
+                    self.along.snap(self.along.target);
+                }
+                self.align_anchored();
+            }
             IslandMode::Dragging => {
                 let body = self.rect();
                 if self
@@ -339,6 +381,7 @@ impl IslandGeometry {
             }
         }
         [
+            self.along,
             self.cx,
             self.cy,
             self.w,
@@ -479,7 +522,7 @@ impl IslandGeometry {
         let along = clamp_along(
             self.bounds,
             self.edge,
-            self.edge.along(body.center()),
+            self.along.x,
             body.w,
             body.h,
         );

@@ -368,7 +368,13 @@ pub fn exe_path_of_pid(pid: u32) -> Option<String> {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(handle);
         ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
@@ -569,9 +575,8 @@ fn is_multi_instance_exe(path: &str) -> bool {
     matches!(base.as_str(), "qq.exe" | "weixin.exe" | "wechat.exe")
 }
 
-/// Focuses an existing window for `candidate_exes`, wakes a tray-resident instance via
-/// `restore_hotkey` or its hidden main window (never re-launching multi-instance IMs like
-/// QQ/WeChat while already running), or launches `configured_path` when not running.
+/// Run on a blocking worker: tray hotkeys are asynchronous and may take time
+/// to produce a real window. Never join another program's input queue.
 pub fn open_or_focus_app(
     configured_path: &str,
     candidate_exes: &[&str],
@@ -591,164 +596,137 @@ pub fn open_or_focus_app(
         targets.insert(0, base);
     }
 
-    // 1. Focus an existing visible or minimized top-level app window
-    if let Some(hwnd) = find_top_window_for_exes(&targets)
-        && activate_window(hwnd)
-    {
-        return true;
+    if targets.is_empty() && cfg_expanded.is_empty() {
+        return false;
     }
 
-    // 2. Process is running (minimized to system tray)
+    // Once a visible or minimized target is found, never send a toggle
+    // hotkey as a fallback. A delayed activation could otherwise hide it again.
+    if let Some(hwnd) = find_app_window(&targets, true) {
+        return activate_window(hwnd, &targets, false);
+    }
     if let Some(running_path) = find_running_exe_path(&targets) {
-        let mut hotkey_sent = false;
-        if let Some(hk) = restore_hotkey
-            && !hk.trim().is_empty()
-            && send_hotkey_chord(hk)
+        // The window may have appeared while we were looking up the process.
+        if let Some(hwnd) = find_app_window(&targets, true) {
+            return activate_window(hwnd, &targets, false);
+        }
+        if let Some(spec) = restore_hotkey.filter(|s| !s.trim().is_empty())
+            && send_hotkey_chord(spec)
         {
-            hotkey_sent = true;
-            for _ in 0..6 {
-                std::thread::sleep(std::time::Duration::from_millis(30));
-                if let Some(hwnd) = find_top_window_for_exes(&targets) {
-                    let _ = activate_window(hwnd);
-                    return true;
+            // Let the application perform its own tray restore. Do not force
+            // a hidden Qt helper visible or launch a second client on timeout.
+            for delay in [40, 60, 90, 120, 160, 200, 240] {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if let Some(hwnd) = find_app_window(&targets, true) {
+                    return activate_window(hwnd, &targets, false);
                 }
             }
+            return false;
         }
-        // Try unhiding the app's hidden main window directly
-        if let Some(hwnd) = find_hidden_main_window(&targets)
-            && show_hidden_window(hwnd)
-        {
-            return true;
-        }
-        // Never relaunch multi-instance IM executables (QQ / WeChat) while already running,
-        // otherwise they open a duplicate login window.
         if is_multi_instance_exe(&running_path) {
-            return hotkey_sent;
+            return false;
         }
-        if crate::clash_launch::launch_app(&running_path) {
-            return true;
+        if let Some(hwnd) = find_app_window(&targets, false) {
+            return activate_window(hwnd, &targets, true);
         }
-        return hotkey_sent;
+        return crate::clash_launch::launch_app(&running_path);
     }
 
-    // 3. Process is not running: launch configured path directly
     if !cfg_expanded.is_empty() && crate::clash_launch::launch_app(&cfg_expanded) {
         return true;
     }
-
-    // 4. Fallback: try launching by candidate exe name
     targets
         .iter()
         .any(|exe| crate::clash_launch::launch_app(exe))
 }
 
-fn find_hidden_main_window(exes: &[String]) -> Option<isize> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect,
-        GetWindowTextLengthW, IsIconic, WS_EX_TOOLWINDOW,
-    };
-
-    struct Search<'a> {
-        exes: &'a [String],
-        best: Option<(isize, i64)>,
-    }
-
-    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        unsafe {
-            let state = &mut *(lparam.0 as *mut Search<'_>);
-            if GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
-                return BOOL(1);
-            }
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex & WS_EX_TOOLWINDOW.0) != 0 {
-                return BOOL(1);
-            }
-            if GetWindowTextLengthW(hwnd) <= 0 {
-                return BOOL(1);
-            }
-            let exe = exe_name_of_hwnd(hwnd.0 as isize);
-            if !state.exes.iter().any(|t| t == &exe) {
-                return BOOL(1);
-            }
-            let mut r = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut r);
-            let w = (r.right - r.left).max(0) as i64;
-            let h = (r.bottom - r.top).max(0) as i64;
-            let area = if IsIconic(hwnd).as_bool() {
-                200 * 200
-            } else {
-                w * h
-            };
-            if !IsIconic(hwnd).as_bool() && (w < 200 || h < 200) {
-                return BOOL(1);
-            }
-            if state.best.is_none_or(|(_, best_area)| area > best_area) {
-                state.best = Some((hwnd.0 as isize, area));
-            }
-            BOOL(1)
-        }
-    }
-
-    let mut search = Search { exes, best: None };
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM((&mut search as *mut Search<'_>) as isize));
-    }
-    search.best.map(|(h, _)| h)
+fn is_helper_class(class: &str) -> bool {
+    class.contains("trayicon")
+        || class.contains("messagewindow")
+        || class.contains("tooltip")
+        || matches!(class, "#32768" | "sysshadow" | "ime" | "msctfime ui")
 }
 
-fn show_hidden_window(hwnd: isize) -> bool {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SW_SHOW, ShowWindow};
-    let h = HWND(hwnd as *mut _);
-    unsafe {
-        let _ = ShowWindow(h, SW_SHOW);
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
-        }
-    }
-    activate_window(hwnd)
-}
-
-fn find_top_window_for_exes(exes: &[String]) -> Option<isize> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextLengthW, IsWindowVisible,
-        WS_EX_TOOLWINDOW,
+/// Match named application windows only. In particular, a minimized WeChat
+/// window can be just 314 x 50 while its invisible tray helper is 2304 x 1403.
+fn find_app_window(exes: &[String], visible: bool) -> Option<isize> {
+    use windows::Win32::{
+        Foundation::{BOOL, HWND, LPARAM, RECT},
+        UI::{
+            Input::KeyboardAndMouse::IsWindowEnabled,
+            WindowsAndMessaging::{
+                EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                GetWindowTextLengthW, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW,
+            },
+        },
     };
-
     struct Search<'a> {
         exes: &'a [String],
-        found: Option<isize>,
+        visible: bool,
+        best: Option<(isize, (bool, bool, i64))>,
     }
 
-    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(param.0 as *mut Search<'_>) };
         unsafe {
-            let state = &mut *(lparam.0 as *mut Search<'_>);
-            if !IsWindowVisible(hwnd).as_bool() {
-                return BOOL(1);
-            }
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex & WS_EX_TOOLWINDOW.0) != 0 {
-                return BOOL(1);
-            }
-            if GetWindowTextLengthW(hwnd) <= 0 {
-                return BOOL(1);
+            if IsWindowVisible(hwnd).as_bool() != search.visible
+                || !IsWindowEnabled(hwnd).as_bool()
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+                    & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)
+                    != 0
+            {
+                return true.into();
             }
             let exe = exe_name_of_hwnd(hwnd.0 as isize);
-            if state.exes.iter().any(|t| t == &exe) {
-                state.found = Some(hwnd.0 as isize);
-                return BOOL(0);
+            if !search.exes.contains(&exe)
+                || (!search.visible && is_multi_instance_exe(&exe))
+                || is_helper_class(&window_class_lower(hwnd))
+                || GetWindowTextLengthW(hwnd) == 0
+            {
+                return true.into();
             }
-            BOOL(1)
+            let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+            let app_window = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0 != 0;
+            // A modal dialog is the only usable target while its owner is disabled.
+            let modal = !owner.is_invalid() && !IsWindowEnabled(owner).as_bool();
+            if !owner.is_invalid() && !modal && !app_window {
+                return true.into();
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return true.into();
+            }
+            let w = i64::from(rect.right) - i64::from(rect.left);
+            let h = i64::from(rect.bottom) - i64::from(rect.top);
+            let minimized = IsIconic(hwnd).as_bool();
+            if !minimized && !modal && (w < 160 || h < 120) {
+                return true.into();
+            }
+            let score = (
+                modal,
+                app_window,
+                if minimized { 0 } else { w.saturating_mul(h) },
+            );
+            if search.best.is_none_or(|(_, previous)| score > previous) {
+                search.best = Some((hwnd.0 as isize, score));
+            }
         }
+        true.into()
     }
 
-    let mut search = Search { exes, found: None };
+    let mut search = Search {
+        exes,
+        visible,
+        best: None,
+    };
     unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM((&mut search as *mut Search<'_>) as isize));
+        let _ = EnumWindows(
+            Some(visit),
+            LPARAM(std::ptr::from_mut(&mut search) as isize),
+        );
     }
-    search.found
+    search.best.map(|(hwnd, _)| hwnd)
 }
 
 fn find_running_exe_path(exes: &[String]) -> Option<String> {
@@ -780,70 +758,98 @@ fn find_running_exe_path(exes: &[String]) -> Option<String> {
     None
 }
 
-fn activate_window(hwnd: isize) -> bool {
+fn activate_window(hwnd: isize, targets: &[String], allow_hidden: bool) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-        SW_RESTORE, SetForegroundWindow, ShowWindow,
+        GetForegroundWindow, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
+        SW_SHOW, SetForegroundWindow, ShowWindowAsync,
     };
     let h = HWND(hwnd as *mut _);
     unsafe {
-        if !IsWindow(h).as_bool() {
+        if !IsWindow(h).as_bool()
+            || !targets.contains(&exe_name_of_hwnd(hwnd))
+            || IsHungAppWindow(h).as_bool()
+            || is_helper_class(&window_class_lower(h))
+        {
             return false;
         }
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+        if !IsWindowVisible(h).as_bool() {
+            if !allow_hidden || is_multi_instance_exe(&exe_name_of_hwnd(hwnd)) {
+                return false;
+            }
+            let _ = ShowWindowAsync(h, SW_SHOW);
+        } else if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
-        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
-            return true;
+        // Activation across input queues is asynchronous. Observe completion
+        // without AttachThreadInput, synchronous ShowWindow or a second hotkey.
+        if GetForegroundWindow() != h {
+            let _ = SetForegroundWindow(h);
         }
-        let fg = GetForegroundWindow();
-        let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.is_invalid() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let tgt_tid = GetWindowThreadProcessId(h, None);
-        let mut attached = Vec::new();
-        for tid in [fg_tid, tgt_tid] {
-            if tid != 0 && tid != cur_tid && !attached.contains(&tid) {
-                if AttachThreadInput(cur_tid, tid, true).as_bool() {
-                    attached.push(tid);
-                }
+        for delay in [0, 20, 40, 80, 120, 160] {
+            if delay > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            if GetForegroundWindow() == h && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool()
+            {
+                return true;
             }
         }
-        let _ = BringWindowToTop(h);
-        let ok = SetForegroundWindow(h).as_bool();
-        for tid in attached {
-            let _ = AttachThreadInput(cur_tid, tid, false);
-        }
-        ok || GetForegroundWindow() == h
     }
+    false
+}
+
+fn restore_keys(
+    spec: &str,
+) -> Option<Vec<windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY>> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+    };
+    let mut keys = Vec::new();
+    let mut trigger = None;
+    for part in spec.split('+').map(str::trim) {
+        let key = match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => VK_CONTROL,
+            "alt" => VK_MENU,
+            "shift" => VK_SHIFT,
+            "win" => VK_LWIN,
+            token if trigger.is_none() => {
+                let (_, vk) = crate::parse_hotkey(token)?;
+                if !token.is_ascii()
+                    || token.len() > 1 && token != "space" && !(0x70..=0x87).contains(&vk)
+                {
+                    return None;
+                }
+                trigger = Some(VIRTUAL_KEY(vk.try_into().ok()?));
+                continue;
+            }
+            _ => return None,
+        };
+        if keys.contains(&key) || trigger.is_some() {
+            return None;
+        }
+        keys.push(key);
+    }
+    if keys.is_empty() {
+        return None;
+    }
+    keys.push(trigger?);
+    Some(keys)
 }
 
 fn send_hotkey_chord(spec: &str) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-        VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
-    let mut keys: Vec<VIRTUAL_KEY> = Vec::new();
-    for part in spec.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => keys.push(VK_CONTROL),
-            "alt" => keys.push(VK_MENU),
-            "shift" => keys.push(VK_SHIFT),
-            single if single.len() == 1 => {
-                let b = single.as_bytes()[0].to_ascii_uppercase();
-                if b.is_ascii_alphanumeric() {
-                    keys.push(VIRTUAL_KEY(u16::from(b)));
-                }
-            }
-            _ => {}
-        }
-    }
-    if keys.is_empty() {
+    let Some(keys) = restore_keys(spec) else {
+        return false;
+    };
+    // Never release a physical modifier held by the user.
+    if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+    {
         return false;
     }
     let make = |vk: VIRTUAL_KEY, up: bool| INPUT {
@@ -953,11 +959,121 @@ mod tests {
     }
 
     #[test]
+    fn wechat_tray_helpers_are_never_activation_targets() {
+        for name in [
+            "qt51514wxtrayiconmessagewindowclass",
+            "qt6systemtrayiconswindow",
+            "messagewindow",
+            "tooltips_class32",
+        ] {
+            assert!(is_helper_class(name));
+        }
+        for name in [
+            "qt51514qwindowicon",
+            "wechatmainwndforpc",
+            "chrome_widgetwin_1",
+        ] {
+            assert!(!is_helper_class(name));
+        }
+    }
+
+    #[test]
+    fn native_minimized_app_wins_over_a_big_tray_helper() {
+        use windows::{
+            Win32::{
+                Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+                System::LibraryLoader::GetModuleHandleW,
+                UI::WindowsAndMessaging::*,
+            },
+            core::w,
+        };
+        unsafe extern "system" fn fixture_proc(
+            hwnd: HWND,
+            msg: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        struct Fixture(HWND);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(None).unwrap() }.0);
+        let create = |class, w, h| unsafe {
+            let _ = RegisterClassW(&WNDCLASSW {
+                hInstance: instance,
+                lpfnWndProc: Some(fixture_proc),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            Fixture(
+                CreateWindowExW(
+                    WS_EX_APPWINDOW,
+                    class,
+                    w!("Wisland activation fixture"),
+                    WS_OVERLAPPEDWINDOW,
+                    -20000,
+                    -20000,
+                    w,
+                    h,
+                    None,
+                    None,
+                    instance,
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        // All HWNDs belong to the test process. No hotkeys or input to real apps.
+        let tray = create(w!("Qt51514WxTrayIconMessageWindowClass"), 2304, 1403);
+        let main = create(w!("WislandMockChatMain"), 680, 450);
+        let names = [exe_name_of_hwnd(main.0.0 as isize)];
+        assert_ne!(names[0], "");
+        assert_eq!(find_app_window(&names, false), Some(main.0.0 as isize));
+        unsafe {
+            let _ = ShowWindow(main.0, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(main.0).as_bool());
+            assert_eq!(find_app_window(&names, true), Some(main.0.0 as isize));
+            assert!(!IsWindowVisible(tray.0).as_bool());
+            // Even if the helper appears, it can never steal the click.
+            let _ = ShowWindow(tray.0, SW_SHOWNOACTIVATE);
+            assert_eq!(find_app_window(&names, true), Some(main.0.0 as isize));
+            assert!(!activate_window(tray.0.0 as isize, &names, true));
+        }
+    }
+
+    #[test]
+    fn restore_requires_one_complete_hotkey() {
+        assert_eq!(restore_keys("Ctrl + Alt + W").unwrap().len(), 3);
+        assert_eq!(restore_keys("Shift+F12").unwrap().len(), 2);
+        for invalid in [
+            "W",
+            "Ctrl+Alt",
+            "Ctrl+Alt+?",
+            "Alt+W+Z",
+            "Ctrl+Ctrl+W",
+            "Win+F99",
+        ] {
+            assert!(restore_keys(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn identifies_multi_instance_im_exes_and_tray_classes() {
-        assert!(is_multi_instance_exe(r"C:\Program Files\Tencent\QQNT\QQ.exe"));
-        assert!(is_multi_instance_exe(r"C:\Program Files\Tencent\Weixin\Weixin.exe"));
+        assert!(is_multi_instance_exe(
+            r"C:\Program Files\Tencent\QQNT\QQ.exe"
+        ));
+        assert!(is_multi_instance_exe(
+            r"C:\Program Files\Tencent\Weixin\Weixin.exe"
+        ));
         assert!(is_multi_instance_exe("WeChat.exe"));
-        assert!(!is_multi_instance_exe(r"C:\Program Files\Feishu\Feishu.exe"));
+        assert!(!is_multi_instance_exe(
+            r"C:\Program Files\Feishu\Feishu.exe"
+        ));
         assert!(!is_multi_instance_exe("DingTalk.exe"));
         assert!(is_tray_window_class("shell_traywnd"));
         assert!(is_tray_window_class("toplevelwindowforoverflowxamlisland"));
