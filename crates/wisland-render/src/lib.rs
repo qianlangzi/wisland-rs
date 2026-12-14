@@ -5,6 +5,7 @@ pub mod expanded;
 mod home_images;
 mod layered;
 mod home_view;
+pub mod pages;
 pub mod pages_m4;
 pub mod popup;
 pub mod settings_view;
