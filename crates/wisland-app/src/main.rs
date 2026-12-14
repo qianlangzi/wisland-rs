@@ -3816,7 +3816,7 @@ fn main() {
             needs_gpu_trim = true;
             last_gpu_trim = now;
         } else if (needs_gpu_trim && now.duration_since(last_gpu_trim) >= Duration::from_secs(4))
-            || (frames_since_trim >= 900 && now.duration_since(last_gpu_trim) >= Duration::from_secs(20))
+            || (frames_since_trim >= 450 && now.duration_since(last_gpu_trim) >= Duration::from_secs(15))
         {
             needs_gpu_trim = false;
             frames_since_trim = 0;
@@ -3849,7 +3849,7 @@ fn main() {
         } else if mini_active {
             blur_interval.max(Duration::from_millis(500))
         } else {
-            blur_interval
+            blur_interval.max(Duration::from_millis(250))
         };
         // Pause backdrop capture during anchored spring/tab animations so
         // SetWindowDisplayAffinity + DwmFlush never interferes with smooth motion.
@@ -3996,10 +3996,10 @@ fn main() {
                     IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
                 }
             } else {
-                // Cap steady ambient animations (media visualizer, lyrics scroll, pet)
-                // to ~60 Hz on high-refresh monitors; wait_for_input wakes immediately
-                // on any mouse/keyboard event so interactive gestures stay full refresh.
-                let wait = Duration::from_millis(16).saturating_sub(elapsed);
+                // Pace steady ambient animations (media visualizer, lyrics scroll, pet)
+                // to ~40 Hz; wait_for_input wakes immediately on any mouse/keyboard
+                // event so interactive gestures stay at full native display refresh.
+                let wait = Duration::from_millis(24).saturating_sub(elapsed);
                 if !wait.is_zero() {
                     IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
                 }

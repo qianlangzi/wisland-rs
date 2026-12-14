@@ -696,7 +696,7 @@ fn paint_compact_body(
                 };
                 let chip_bg = d2d_color(palette.card, (1.4 * alpha).min(1.0));
                 unsafe {
-                    if let Ok(b) = ctx.CreateSolidColorBrush(&chip_bg, None) {
+                    if let Some(b) = crate::d2d::solid_brush(ctx, &chip_bg) {
                         ctx.FillRoundedRectangle(&chip_r, &b);
                     }
                 }
@@ -802,11 +802,11 @@ fn paint_compact_body(
                 radiusY: 2.5,
             };
             unsafe {
-                if let Ok(tb) = ctx.CreateSolidColorBrush(&d2d_color(palette.track, alpha), None) {
+                if let Some(tb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.track, alpha)) {
                     ctx.FillRoundedRectangle(&track, &tb);
                 }
                 if fill_w > 1.0 {
-                    if let Ok(fb) = ctx.CreateSolidColorBrush(&d2d_color(palette.fill, alpha), None)
+                    if let Some(fb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.fill, alpha))
                     {
                         ctx.FillRoundedRectangle(&fill, &fb);
                     }
@@ -1062,7 +1062,7 @@ fn paint_compact_vertical(
                 track_h * state.volume.clamp(0.0, 1.0)
             };
             unsafe {
-                if let Ok(tb) = ctx.CreateSolidColorBrush(&d2d_color(palette.track, alpha), None) {
+                if let Some(tb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.track, alpha)) {
                     ctx.FillRoundedRectangle(&track, &tb);
                 }
                 if fill_h > 1.0 {
@@ -1076,7 +1076,7 @@ fn paint_compact_vertical(
                         radiusX: 2.5,
                         radiusY: 2.5,
                     };
-                    if let Ok(fb) = ctx.CreateSolidColorBrush(&d2d_color(palette.text, alpha), None)
+                    if let Some(fb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.text, alpha))
                     {
                         ctx.FillRoundedRectangle(&fill, &fb);
                     }
@@ -1232,7 +1232,7 @@ pub(crate) fn paint_pet_eyes(
     let eye_col = d2d_color(palette.text, 0.95 * alpha);
 
     unsafe {
-        if let Ok(brush) = ctx.CreateSolidColorBrush(&eye_col, None) {
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &eye_col) {
             for side in [-1.0_f32, 1.0_f32] {
                 let curious = 1.0 + 0.22 * (lx * side).max(0.0);
                 let w = base_w * (1.0 + 0.12 * wide) * (1.0 + 0.25 * b);
@@ -1265,7 +1265,7 @@ fn paint_play_control(
     if state.can_play_pause && (state.play_hover || state.play_pressed){
         let bg=d2d_color(palette.text,if state.play_pressed {0.22*alpha}else{0.12*alpha});
         unsafe{
-            if let Ok(brush)=ctx.CreateSolidColorBrush(&bg,None){
+            if let Some(brush) = crate::d2d::solid_brush(ctx, &bg) {
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT{rect,radiusX:14.,radiusY:14.},&brush);
             }
         }
