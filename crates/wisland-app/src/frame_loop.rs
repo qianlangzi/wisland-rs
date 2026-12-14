@@ -1,0 +1,1152 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use chrono::Local;
+use tokio::sync::mpsc;
+use tracing::warn;
+use wisland_core::config::Config;
+use wisland_core::shape::{PointF, RectF};
+use wisland_core::state::{
+    EXP_W, IslandGeometry, IslandMode, MINI_DEPTH, MINI_LENGTH, WIN_H, WIN_W,
+};
+use wisland_core::theme::{MotionMode, ThemeState};
+use wisland_knowledge::KnowledgeStore;
+use wisland_render::{
+    CompactRenderState, CompactViewMode, ExpandedRenderState, GlassFrame,
+    HomeLayout, LiquidGlassRenderer, PageKey, WeatherPageView, layout_expanded_hit_zones,
+};
+use wisland_services::fund_workflows::PublishedNav;
+use wisland_services::lyrics::{LyricsService, LyricsTrack, TrackKey};
+use wisland_win32::{AudioEndpoint, ClashSnapshot, ClipboardStore, HotkeyManager, IslandWindow, ToastApp, clipboard_sequence, foreground_exe_name, query_foreground_state, read_clipboard_image, read_clipboard_text};
+use crate::backdrop;
+use crate::config_sync::{
+    activation_task, body_bounds, breath_band_px, clear_unread_kind,
+    needs_region_update, save_tab_order, sync_clipboard_views, sync_knowledge_views, viewport_size,
+};
+use crate::home_state;
+use crate::input::{PointerPress, TabDragState, page_content_height};
+use crate::knowledge_capture::CaptureRequest;
+use crate::notifications;
+use crate::placement::Placement;
+use crate::settings_panel::SettingsPanel;
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand};
+
+pub(crate) struct AppState<'a> {
+    pub(crate) t_start: Instant,
+    pub(crate) profile_time: Option<Duration>,
+    pub(crate) config_path: PathBuf,
+    pub(crate) config: Config,
+    pub(crate) isl_cfg: wisland_core::config::IslandConfig,
+    pub(crate) scale: f32,
+    pub(crate) win_w: f32,
+    pub(crate) win_h: f32,
+    pub(crate) placement: Placement,
+    pub(crate) window: &'a IslandWindow,
+    pub(crate) renderer: LiquidGlassRenderer,
+    pub(crate) excluded: bool,
+    pub(crate) has_initial_backdrop: bool,
+    pub(crate) theme: ThemeState,
+    pub(crate) compact: CompactRenderState,
+    pub(crate) expanded: ExpandedRenderState,
+    pub(crate) message_kinds: Vec<String>,
+    pub(crate) body_preview: Vec<String>,
+    pub(crate) launcher_icons_pending: bool,
+    pub(crate) geom: IslandGeometry,
+    pub(crate) hit_geom: Arc<Mutex<IslandGeometry>>,
+    pub(crate) hotkeys: HotkeyManager,
+    pub(crate) last_input_rgn: RectF,
+    pub(crate) rt: tokio::runtime::Runtime,
+    pub(crate) tx: mpsc::UnboundedSender<AsyncMsg>,
+    pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,
+    pub(crate) ctrl_tx: std::sync::mpsc::Sender<ControlCommand>,
+    pub(crate) clash_snapshot: ClashSnapshot,
+    pub(crate) stocks_worker: tokio::task::JoinHandle<()>,
+    pub(crate) weather_cities: Vec<serde_json::Value>,
+    pub(crate) weather_data: Vec<Option<WeatherPageView>>,
+    pub(crate) weather_selected: usize,
+    pub(crate) weather_pending_selection: Option<serde_json::Value>,
+    pub(crate) weather_generation: u64,
+    pub(crate) weather_worker: tokio::task::JoinHandle<()>,
+    pub(crate) ledger_path: PathBuf,
+    pub(crate) fund_code: String,
+    pub(crate) fund_request_id: u64,
+    pub(crate) minute_request_id: u64,
+    pub(crate) fund_quote: Option<PublishedNav>,
+    pub(crate) simulation_request_id: u64,
+    pub(crate) research_report: Option<String>,
+    pub(crate) audio: AudioEndpoint,
+    pub(crate) meter: wisland_win32::audio::PeakMonitor,
+    pub(crate) lyrics_service: Option<Arc<LyricsService>>,
+    pub(crate) lyrics_job: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) lyrics_track: Option<Arc<LyricsTrack>>,
+    pub(crate) lyric_key: Option<TrackKey>,
+    pub(crate) lyric_generation: u64,
+    pub(crate) retry_lyrics: Instant,
+    pub(crate) line_index: Option<usize>,
+    pub(crate) media_tx: std::sync::mpsc::Sender<MediaCommand>,
+    pub(crate) timeline_visible: bool,
+    pub(crate) media_worker: std::thread::JoinHandle<()>,
+    pub(crate) activations: notifications::Activations,
+    pub(crate) desktop_popups: Option<notifications::DesktopPopups>,
+    pub(crate) notify_worker: tokio::task::JoinHandle<()>,
+    pub(crate) controls_visible: bool,
+    pub(crate) controls_since: Option<Instant>,
+    pub(crate) clip_path: PathBuf,
+    pub(crate) clip_max: usize,
+    pub(crate) clip_store: Option<ClipboardStore>,
+    pub(crate) knowledge_store: Option<KnowledgeStore>,
+    pub(crate) knowledge_sync: tokio::task::JoinHandle<()>,
+    pub(crate) capture_tx: std::sync::mpsc::Sender<CaptureRequest>,
+    pub(crate) capture_worker: std::thread::JoinHandle<()>,
+    pub(crate) minimized_for_maximize: bool,
+    pub(crate) compact_on_maximize: bool,
+    pub(crate) auto_cycle_s: u64,
+    pub(crate) media_auto_show: bool,
+    pub(crate) hover_expand: bool,
+    pub(crate) hide_fullscreen: bool,
+    pub(crate) hover_expand_ms: u64,
+    pub(crate) collapse_delay_ms: u64,
+    pub(crate) blur_interval: Duration,
+    pub(crate) running: bool,
+    pub(crate) passthrough: bool,
+    pub(crate) base_view: CompactViewMode,
+    pub(crate) display_hz: u32,
+    pub(crate) interaction_period: Duration,
+    pub(crate) last_tick: Instant,
+    pub(crate) previous_animation: bool,
+    pub(crate) geometry_in_motion: bool,
+    pub(crate) last_motion_frame: bool,
+    pub(crate) last_capture: Instant,
+    pub(crate) last_background_change: Instant,
+    pub(crate) last_gpu_trim: Instant,
+    pub(crate) needs_gpu_trim: bool,
+    pub(crate) frames_since_trim: u64,
+    pub(crate) last_service_poll: Instant,
+    pub(crate) last_blocker_scan: Option<Instant>,
+    pub(crate) last_cycle: Instant,
+    pub(crate) last_sig: u64,
+    pub(crate) last_clip_sequence: u32,
+    pub(crate) last_vol_key: Option<(u32, bool)>,
+    pub(crate) activity_until: Option<Instant>,
+    pub(crate) volume_until: Option<Instant>,
+    pub(crate) clipboard_copied_until: Option<Instant>,
+    pub(crate) hover_enter_at: Option<Instant>,
+    pub(crate) hover_leave_at: Option<Instant>,
+    pub(crate) breath_color: wisland_core::theme::Rgba,
+    pub(crate) breath_started: Option<Instant>,
+    pub(crate) breath_until: Option<Instant>,
+    pub(crate) dirty: bool,
+    pub(crate) last_compact_size: (f32, f32),
+    pub(crate) pointer_press: Option<PointerPress>,
+    pub(crate) tab_drag: Option<TabDragState>,
+    pub(crate) show_normal_compact: bool,
+    pub(crate) fs_hidden: bool,
+    pub(crate) backdrop_needs_refresh: bool,
+    pub(crate) last_foreground_hwnd: isize,
+    pub(crate) capturing: bool,
+    pub(crate) media_app_id: String,
+    pub(crate) settings_panel: Option<SettingsPanel>,
+    pub(crate) settings_request: Option<&'static str>,
+    pub(crate) last_settings_category: usize,
+    pub(crate) settings_dark: bool,
+    pub(crate) health_generation: u64,
+    pub(crate) apply_previous: Option<Config>,
+    pub(crate) weather_refresh: bool,
+    pub(crate) weather_reset_cache: bool,
+    pub(crate) weather_add_busy: bool,
+    pub(crate) weather_status_until: Option<Instant>,
+    pub(crate) previous_tab: PageKey,
+    pub(crate) nav_spring: wisland_core::spring::Spring,
+    pub(crate) prev_stock_subtab: usize,
+    pub(crate) stock_subtab_spring: wisland_core::spring::Spring,
+    pub(crate) stock_subtab_slide_spring: wisland_core::spring::Spring,
+    pub(crate) prev_stock_market: usize,
+    pub(crate) stock_market_spring: wisland_core::spring::Spring,
+    pub(crate) prev_research_sec: usize,
+    pub(crate) research_sec_spring: wisland_core::spring::Spring,
+    pub(crate) prev_clash_mode_idx: usize,
+    pub(crate) clash_mode_spring: wisland_core::spring::Spring,
+    pub(crate) wheel_remainder: f32,
+    pub(crate) stock_wheel_remainder: f32,
+    pub(crate) market_wheel_remainder: f32,
+    pub(crate) compact_switch_at: Option<Instant>,
+    pub(crate) suppress_media_auto_show: bool,
+    pub(crate) resume_until: Option<Instant>,
+    pub(crate) flash_processes: BTreeMap<String, ToastApp>,
+    pub(crate) last_flash_by_kind: BTreeMap<String, Instant>,
+    pub(crate) pet: home_state::PetController,
+    pub(crate) cover_hover: wisland_core::spring::Spring,
+    pub(crate) media_timeline: home_state::MediaTimeline,
+    pub(crate) sample_at: Instant,
+    pub(crate) sample_cpu: Option<wisland_win32::window::ProcessUsage>,
+    pub(crate) loops: u64,
+    pub(crate) frames: u64,
+    pub(crate) captures: u64,
+}
+
+impl AppState<'_> {
+    pub(crate) fn run(mut self) {
+        while self.running {
+    let now = Instant::now();
+    if let Some(limit) = self.profile_time {
+        let elapsed = now.duration_since(self.sample_at);
+        let finished = now.duration_since(self.t_start) >= limit;
+        if elapsed >= Duration::from_secs(1) || finished {
+            if let Some(usage) = wisland_win32::window::process_usage() {
+                let cpu = self.sample_cpu.map_or(0., |last| {
+                    (usage.cpu_seconds - last.cpu_seconds) * 1000.
+                        / elapsed.as_secs_f64().max(0.001)
+                });
+                let (loops, frames, captures) = (self.loops, self.frames, self.captures);
+                println!(
+                    "PROFILE t={:.2} ws_mib={:.2} private_ws_mib={:.2} commit_mib={:.2} cpu_ms_s={cpu:.2} loops={loops} frames={frames} captures={captures} mode={:?} expanded={} tab={:?}",
+                    self.t_start.elapsed().as_secs_f64(),
+                    usage.working_set,
+                    usage.private_working_set,
+                    usage.private_commit,
+                    self.compact.mode,
+                    self.geom.expanded, self.expanded.active_tab,
+                );
+                self.sample_cpu = Some(usage);
+            }
+            self.sample_at = now;
+            (self.loops, self.frames, self.captures) = (0, 0, 0);
+        }
+        if finished {
+            break;
+        }
+        self.loops += 1;
+    }
+    // The time spent waiting on a static screen predates the input that
+    // starts a new animation. Match the native display refresh step on wake.
+    let wake_dt = (1.0 / self.display_hz as f32).min(1. / 60.);
+    let dt = (now - self.last_tick)
+        .as_secs_f32()
+        .clamp(0.001, if self.previous_animation { 0.05 } else { wake_dt });
+    self.last_tick = now;
+    self.compact.anim_time_s = self.t_start.elapsed().as_secs_f32();
+
+
+            self.drain_async_messages(now);
+    let phase = self.compact.anim_time_s % 4.2;
+    self.compact.pet_blink = if phase > 4.02 {
+        ((phase - 4.02) / 0.09).min(1.0)
+    } else {
+        0.0
+    };
+    self.compact.pet_look = (
+        (self.compact.anim_time_s * 0.45).sin() * 0.65,
+        (self.compact.anim_time_s * 0.3).cos() * 0.4,
+    );
+    if self.compact.pet_surprise > 0.01 {
+        self.compact.pet_surprise = (self.compact.pet_surprise - dt * 0.5).max(0.0);
+    }
+
+
+            self.handle_window_events(now);
+            self.process_settings_and_weather(now);
+            self.tick_and_render(now, dt);
+        }
+        self.shutdown();
+    }
+
+    fn tick_and_render(&mut self, now: Instant, dt: f32) {
+    if self.expanded.active_tab != self.previous_tab {
+        if self.expanded.active_tab == PageKey::Knowledge && let Some(store) = &self.knowledge_store {
+            sync_knowledge_views(store, &mut self.expanded);
+        }
+        self.expanded.home.hover = None;
+        self.expanded.home.pressed = None;
+        self.expanded.clipboard_hover = None;
+        self.expanded.m4.weather_hover = None;
+        self.cover_hover.snap(0.);
+        self.expanded.home.cover_hover = 0.;
+        self.expanded.retarget_nav(self.previous_tab, self.geom.w.x);
+        self.previous_tab = self.expanded.active_tab;
+        self.nav_spring.snap(if self.geom.motion_mode == MotionMode::Quiet {
+            1.0
+        } else {
+            0.0
+        });
+        self.nav_spring.to(1.0, None, None);
+        self.dirty = true;
+    }
+    if self.nav_spring.is_at_rest() {
+        self.nav_spring.snap(self.nav_spring.target);
+    } else {
+        self.nav_spring.step(dt);
+    }
+    let nav_val = self.nav_spring.x.clamp(-0.12, 1.12);
+    if self.nav_spring.is_at_rest() {
+        self.expanded.nav_origin = None;
+    }
+    self.expanded.nav_velocity = if self.geom.motion_mode == MotionMode::Full {
+        self.nav_spring.v
+    } else {
+        0.
+    };
+    if self.expanded.nav_progress != nav_val && nav_val.is_finite() {
+        self.expanded.nav_progress = nav_val;
+        self.dirty = true;
+    }
+
+    // Secondary tab & pill springs (Stocks subtabs, A/HK/US market chips, Research sections, Clash modes)
+    let quiet_motion = self.geom.motion_mode == MotionMode::Quiet;
+    if self.expanded.m4.stock_subtab != self.prev_stock_subtab {
+        let dir = if self.expanded.m4.stock_subtab > self.prev_stock_subtab {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+        self.prev_stock_subtab = self.expanded.m4.stock_subtab;
+        if quiet_motion {
+            self.stock_subtab_spring.snap(self.prev_stock_subtab as f32);
+            self.stock_subtab_slide_spring.snap(0.0);
+        } else {
+            self.stock_subtab_spring.to(self.prev_stock_subtab as f32, None, None);
+            self.stock_subtab_slide_spring.snap(dir);
+            self.stock_subtab_slide_spring.to(0.0, None, None);
+        }
+        self.dirty = true;
+    }
+    if self.expanded.m4.stock_market != self.prev_stock_market {
+        self.prev_stock_market = self.expanded.m4.stock_market;
+        if quiet_motion {
+            self.stock_market_spring.snap(self.prev_stock_market as f32);
+        } else {
+            self.stock_market_spring.to(self.prev_stock_market as f32, None, None);
+        }
+        self.dirty = true;
+    }
+    if self.expanded.m4.research_active_section != self.prev_research_sec {
+        self.prev_research_sec = self.expanded.m4.research_active_section;
+        if quiet_motion {
+            self.research_sec_spring.snap(self.prev_research_sec as f32);
+        } else {
+            self.research_sec_spring.to(self.prev_research_sec as f32, None, None);
+        }
+        self.dirty = true;
+    }
+    let clash_idx = if self.expanded.m4.clash_mode.eq_ignore_ascii_case("global") {
+        1
+    } else if self.expanded.m4.clash_mode.eq_ignore_ascii_case("direct") {
+        2
+    } else {
+        0
+    };
+    if clash_idx != self.prev_clash_mode_idx {
+        self.prev_clash_mode_idx = clash_idx;
+        if quiet_motion {
+            self.clash_mode_spring.snap(clash_idx as f32);
+        } else {
+            self.clash_mode_spring.to(clash_idx as f32, None, None);
+        }
+        self.dirty = true;
+    }
+    for (spring, field) in [
+        (&mut self.stock_subtab_spring, &mut self.expanded.m4.stock_subtab_anim),
+        (
+            &mut self.stock_subtab_slide_spring,
+            &mut self.expanded.m4.stock_subtab_slide,
+        ),
+        (&mut self.stock_market_spring, &mut self.expanded.m4.stock_market_anim),
+        (&mut self.research_sec_spring, &mut self.expanded.m4.research_sec_anim),
+        (&mut self.clash_mode_spring, &mut self.expanded.m4.clash_mode_anim),
+    ] {
+        if spring.is_at_rest() {
+            spring.snap(spring.target);
+        } else {
+            spring.step(dt);
+        }
+        if *field != spring.x && spring.x.is_finite() {
+            *field = spring.x;
+            self.dirty = true;
+        }
+    }
+
+    self.expanded.m4.stock_subtab_velocity = if self.geom.motion_mode == MotionMode::Full {
+        self.stock_subtab_spring.v
+    } else {
+        0.
+    };
+
+    // A queued mouse-up may trail the physical button. Allow it to arrive,
+    // but never turn motion after release into a new drag or move a live drag.
+    if let Some(press) = &self.pointer_press {
+        let fg = IslandWindow::foreground_window();
+        let held = press.is_held(IslandWindow::left_button_down(), fg);
+        if fg != press.foreground || (!held && now.duration_since(press.at) > Duration::from_millis(1500)) {
+            if self.compact.play_pressed || self.geom.mode == IslandMode::Dragging || self.expanded.drag_tab.is_some() {
+                self.window.release_mouse_capture();
+            }
+            if self.geom.mode == IslandMode::Dragging {
+                self.placement.finish_drag(&mut self.geom, &mut self.config, &self.config_path);
+            }
+            if let Some(drag) = self.tab_drag.take() && drag.active && self.expanded.visible_tabs != drag.start_order {
+                save_tab_order(&mut self.config, &self.config_path, &self.expanded.visible_tabs);
+            }
+            self.expanded.drag_tab = None;
+            self.expanded.drag_tab_lift = 0.;
+            self.expanded.pointer_down = false;
+            self.expanded.home.pressed = None;
+            self.compact.play_pressed = false;
+            self.pointer_press = None;
+            self.hover_enter_at = None;
+            self.dirty = true;
+        } else if held && let Some(screen) = IslandWindow::cursor_position() {
+            if self.geom.mode != IslandMode::Dragging && press.can_start_drag(screen, held) {
+                self.window.set_mouse_capture();
+                self.geom.begin_drag();
+                self.hover_enter_at = None;
+                self.hover_leave_at = None;
+                self.dirty = true;
+            }
+            if self.geom.mode == IslandMode::Dragging {
+                self.dirty |= self.placement.drag_to(&mut self.geom, screen, press.offset);
+            }
+        }
+    }
+
+    // The button can move under a stationary pointer when a lyric changes width.
+    let play_zone_hover = if !self.geom.expanded
+        && !(self.minimized_for_maximize && !self.show_normal_compact)
+        && self.compact.mode == CompactViewMode::Media
+        && !self.passthrough
+        && self.geom.mode == IslandMode::Anchored
+        && let Some(p) = IslandWindow::cursor_position()
+    {
+        let (x, y) = self.window.screen_origin();
+        let point = PointF::new(
+            (p.x - x as f32) / self.placement.dpi,
+            (p.y - y as f32) / self.placement.dpi,
+        );
+        let body = body_bounds(&self.placement.to_client(&self.geom));
+        let in_zone = self.compact.in_play_zone(body, self.geom.edge, point);
+        let over = self.compact.hit_play(body, self.geom.edge, point);
+        self.dirty |= over != self.compact.play_hover;
+        self.compact.play_hover = over;
+        if in_zone || self.compact.play_pressed {
+            self.hover_enter_at = None;
+        }
+        in_zone
+    } else {
+        self.compact.play_hover = false;
+        false
+    };
+    // Apply debounced hover expand & collapse delays (eliminates border flicker).
+    if let Some(t) = self.hover_enter_at {
+        if !self.geom.expanded && now.duration_since(t) >= Duration::from_millis(self.hover_expand_ms) {
+            self.hover_enter_at = None;
+            if !self.passthrough && !self.fs_hidden && self.pointer_press.is_none()
+                && self.geom.mode == IslandMode::Anchored
+                && IslandWindow::cursor_position().is_some_and(|p| {
+                    self.geom.hit_test(PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi))
+                })
+            {
+                self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
+                self.dirty = true;
+            }
+        }
+    }
+    if let Some(t) = self.hover_leave_at {
+        if self.geom.mode != IslandMode::Dragging
+            && self.pointer_press.is_none()
+            && now.duration_since(t) >= Duration::from_millis(self.collapse_delay_ms)
+        {
+            self.hover_leave_at = None;
+            // A viewport change may generate WM_MOUSELEAVE even when the
+            // cursor never left the island. Check the current contour.
+            let still_inside = !self.passthrough && IslandWindow::cursor_position().is_some_and(|p| {
+                self.geom.hit_test(PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi))
+            });
+            if still_inside {
+                // Cursor is still inside the island; let the next real WM_MOUSELEAVE collapse it.
+            } else if self.geom.expanded {
+                self.expanded.hover_tab = None;
+                self.show_normal_compact = false;
+                self.geom.set_expanded(false, page_content_height(&self.expanded) * self.scale);
+                self.dirty = true;
+            } else if self.minimized_for_maximize && self.show_normal_compact {
+                self.show_normal_compact = false;
+                self.dirty = true;
+            }
+        }
+    }
+
+    // Brief 160ms dwell prevents fast wheel sweeps across Controls from
+    // spawning PowerShell (brightness) or WinRT radio queries.
+    let controls_active = if !self.fs_hidden && self.geom.expanded && self.expanded.active_tab == PageKey::Controls {
+        now.duration_since(*self.controls_since.get_or_insert(now)) >= Duration::from_millis(160)
+    } else {
+        self.controls_since = None;
+        false
+    };
+    if controls_active != self.controls_visible {
+        self.controls_visible = controls_active;
+        let _ = self.ctrl_tx.send(ControlCommand::Visible(controls_active));
+    }
+    if self.launcher_icons_pending {
+        self.launcher_icons_pending = false;
+        let keys = home_state::launcher_icon_keys(&self.expanded.home.launcher);
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let decoded = wisland_render::decode_launcher_icons(&keys);
+            let _ = tx.send(AsyncMsg::LauncherIcons(decoded));
+        });
+    }
+
+    // Periodic OS service polling (~4 Hz).
+    if now.duration_since(self.last_service_poll) >= Duration::from_millis(250) {
+        self.last_service_poll = now;
+
+        let new_time = Local::now().format("%H:%M").to_string();
+        if new_time != self.compact.time_text {
+            self.compact.time_text = new_time;
+            self.dirty = true;
+        }
+
+        let hug = self.config.get_bool("island.hug_fullscreen").unwrap_or(true);
+        if self.expanded.msg_badge_count > 0 {
+            let fg_exe = foreground_exe_name();
+            if let Some(app) = self.flash_processes.get(&fg_exe)
+                && clear_unread_kind(&mut self.expanded, &mut self.compact, &app.kind)
+            {
+                self.dirty = true;
+            }
+        }
+        if self.hide_fullscreen || self.compact_on_maximize || hug {
+            let fg = query_foreground_state(self.window.hwnd());
+            if self.hide_fullscreen {
+                if fg.is_fullscreen && !self.fs_hidden {
+                    self.fs_hidden = true;
+                    self.hover_enter_at = None;
+                    self.hover_leave_at = None;
+                    if self.geom.expanded {
+                        self.geom.set_expanded(false, page_content_height(&self.expanded) * self.scale);
+                    }
+                    self.window.hide();
+                    self.renderer.trim_unused_surfaces();
+                } else if !fg.is_fullscreen && self.fs_hidden {
+                    self.fs_hidden = false;
+                    self.window.show();
+                    self.dirty = true;
+                }
+            } else if self.fs_hidden {
+                self.fs_hidden = false;
+                self.window.show();
+                self.dirty = true;
+            }
+            if !fg.is_own_process {
+                let maximized = self.compact_on_maximize && !fg.is_fullscreen && fg.is_maximized;
+                if maximized != self.minimized_for_maximize {
+                    self.minimized_for_maximize = maximized;
+                    self.show_normal_compact = false;
+                    self.hover_enter_at = None;
+                    if maximized && self.isl_cfg.expand_mode != "always" && self.geom.expanded {
+                        self.geom.set_expanded(false, page_content_height(&self.expanded) * self.scale);
+                    }
+                    self.dirty = true;
+                }
+            }
+            if self.geom.mode == IslandMode::Anchored
+                && let Some(bounds) =
+                    self.window.display_bounds(hug && !self.hide_fullscreen && fg.is_fullscreen)
+            {
+                self.dirty |= self.placement.update_work_area(
+                    bounds, &mut self.geom, self.config.get_f64("island.pos").unwrap_or(0.5) as f32,
+                );
+            }
+        }
+        if !self.fs_hidden
+            && !self.geom.expanded
+            && self.pointer_press.is_none()
+            && self.hover_enter_at.is_none()
+            && self.geom.mode == IslandMode::Anchored
+            && self.geom.w.is_at_rest() && self.geom.h.is_at_rest()
+            && self.last_blocker_scan
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+            && self.config
+                .get_bool("island.avoid_other_islands")
+                .unwrap_or(true)
+        {
+            self.last_blocker_scan = Some(now);
+            self.dirty |= self.placement.adjust_for_blockers(
+                &self.window,
+                &mut self.geom,
+                self.config.get_f64("island.pos").unwrap_or(0.5) as f32,
+                true,
+            );
+        }
+
+        if let Some(vol) = self.audio.volume_status() {
+            self.expanded.volume_pct = (vol.volume * 100.0).round() as u32;
+            if self.expanded.home.muted != vol.muted || self.expanded.m4.volume_muted != vol.muted {
+                self.expanded.home.muted = vol.muted;
+                self.expanded.m4.volume_muted = vol.muted;
+                self.dirty = true;
+            }
+            let key = (self.expanded.volume_pct, vol.muted);
+            if self.last_vol_key.is_some_and(|prev| prev != key) {
+                self.compact.volume = vol.volume;
+                self.compact.muted = vol.muted;
+                self.volume_until = Some(now + Duration::from_millis(1800));
+                self.dirty = true;
+            }
+            self.last_vol_key = Some(key);
+        }
+
+        let sequence = clipboard_sequence();
+        if sequence != self.last_clip_sequence {
+            self.last_clip_sequence = sequence;
+            if let Some(store) = &mut self.clip_store {
+                let changed = if let Some((extension, bytes)) =
+                    read_clipboard_image(16 * 1024 * 1024)
+                {
+                    store
+                        .push_image(&self.clip_path, extension, &bytes, self.clip_max)
+                        .inspect_err(|error| warn!(%error, "could not save clipboard image"))
+                        .unwrap_or(false)
+                } else {
+                    read_clipboard_text().is_some_and(|text| store.push_text(&text, self.clip_max))
+                };
+                if changed {
+                    if let Err(error) = store.save(&self.clip_path) {
+                        warn!(%error, "could not save clipboard history");
+                    }
+                    sync_clipboard_views(store, &self.clip_path, &mut self.expanded);
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    if self.auto_cycle_s > 0
+        && !self.geom.expanded
+        && !self.passthrough
+        && now.duration_since(self.last_cycle) >= Duration::from_secs(self.auto_cycle_s)
+    {
+        self.last_cycle = now;
+        if matches!(self.base_view, CompactViewMode::Clock | CompactViewMode::Pet) {
+            self.base_view = if self.base_view == CompactViewMode::Clock {
+                CompactViewMode::Pet
+            } else {
+                CompactViewMode::Clock
+            };
+            self.dirty = true;
+        }
+    }
+
+    if self.clipboard_copied_until.is_some_and(|until| now >= until) {
+        self.clipboard_copied_until = None;
+        if self.expanded.clipboard_copied_id.take().is_some() {
+            self.dirty = true;
+        }
+    }
+    if let (Some(t0), Some(t1)) = (self.breath_started, self.breath_until) {
+        if now >= t1 {
+            self.breath_started = None;
+            self.breath_until = None;
+            self.geom.breath_alpha.snap(0.0);
+            self.dirty = true;
+        } else {
+            let elapsed = now.duration_since(t0).as_secs_f32();
+            let remain = t1.duration_since(now).as_secs_f32();
+            let env = wisland_core::spring::smooth(elapsed / 0.45)
+                * wisland_core::spring::smooth(remain / 1.1);
+            let wave = 0.5 - 0.5 * (elapsed * std::f32::consts::TAU * 0.5).cos();
+            let k = env * (0.26 + 0.74 * wave);
+            self.geom.breath_alpha.snap(k);
+            self.dirty = true;
+        }
+    } else if self.geom.breath_alpha.x > 0.001 {
+        self.geom.breath_alpha.snap(0.0);
+        self.dirty = true;
+    }
+    let resolved_mode = if self.volume_until.is_some_and(|t| now < t) {
+        CompactViewMode::Volume
+    } else if self.activity_until.is_some_and(|t| now < t) {
+        CompactViewMode::Activity
+    } else if self.media_auto_show
+        && !self.suppress_media_auto_show
+        && (self.compact.media_playing
+            || (self.compact.mode == CompactViewMode::Media
+                && (play_zone_hover
+                    || self.compact.play_hover
+                    || self.compact.play_pressed
+                    || self.resume_until.is_some_and(|until| now < until))))
+        && !self.compact.media_title.is_empty()
+    {
+        CompactViewMode::Media
+    } else {
+        self.base_view
+    };
+    if let Some(start) = self.compact_switch_at {
+        let elapsed = now.duration_since(start).as_secs_f32();
+        self.compact.switch_progress = wisland_core::spring::smooth(elapsed / 0.26);
+        if elapsed >= 0.26 || self.geom.expanded {
+            self.compact.switch_from = None;
+            self.compact_switch_at = None;
+        }
+        self.dirty = true;
+    }
+    let live_pos = self.media_timeline.current_position(now);
+    let progress_changed = self.expanded.home.position != live_pos;
+    if progress_changed {
+        self.expanded.home.position = live_pos;
+    }
+    if !self.cover_hover.is_at_rest() {
+        self.cover_hover.step(dt);
+        self.expanded.home.cover_hover = self.cover_hover.x.clamp(0.0, 1.0);
+        self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;
+    }
+
+    let lyric_position = live_pos.map(|pos| pos + 0.15);
+    let line = lyric_position.and_then(|pos| self.lyrics_track.as_ref()?.line_at(pos));
+    let index = line.map(|(i, _)| i);
+    self.compact.lyric_timing = index.and_then(|i| {
+        let track = self.lyrics_track.as_ref()?;
+        let start = track.lines.get(i)?.time_s;
+        let end = track.lines.get(i + 1)
+            .map_or(self.media_timeline.duration(), |next| next.time_s);
+        let duration = if end > start {
+            (end - start).min(10.0)
+        } else {
+            5.0
+        };
+        Some(((lyric_position? - start).max(0.0) as f32, duration as f32))
+    });
+    let lyric_changed = self.line_index != index
+        || (self.compact.media_label.is_empty() && !self.compact.media_title.is_empty());
+    if lyric_changed {
+        self.line_index = index;
+        self.compact.lyric_line = line
+            .map(|(_, s)| s)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        self.compact.previous_label = std::mem::take(&mut self.compact.media_label);
+        self.compact.media_label = self.compact.lyric_line.clone().unwrap_or_else(|| {
+            if self.compact.media_artist.is_empty() {
+                self.compact.media_title.clone()
+            } else {
+                format!("{}  ·  {}", self.compact.media_title, self.compact.media_artist)
+            }
+        });
+        self.compact.label_width = self.renderer.measure_media_text(&self.compact.media_label);
+        self.compact.label_since = self.compact.anim_time_s;
+    }
+    self.compact.quiet = self.geom.motion_mode == MotionMode::Quiet;
+    let mode_changed = resolved_mode != self.compact.mode;
+    self.compact.mode = resolved_mode;
+    let mini_active = self.minimized_for_maximize
+        && !self.show_normal_compact
+        && self.geom.mode == IslandMode::Anchored
+        && !self.geom.expanded
+        && resolved_mode != CompactViewMode::Activity
+        && resolved_mode != CompactViewMode::Volume;
+    let (cw, ch) = if mini_active {
+        if self.geom.edge.is_horizontal() {
+            (MINI_LENGTH, MINI_DEPTH)
+        } else {
+            (MINI_DEPTH, MINI_LENGTH)
+        }
+    } else {
+        self.compact.size_hint_for_edge(self.geom.edge)
+    };
+    if self.last_compact_size != (cw, ch)
+        && !self.compact.play_pressed
+        && !self.compact.play_hover
+        && !play_zone_hover
+    {
+        self.last_compact_size = (cw, ch);
+        self.geom.set_compact_size(cw * self.scale, ch * self.scale);
+    }
+    if self.geom.expanded {
+        let want_h = page_content_height(&self.expanded) * self.scale;
+        let want_total =
+            want_h + wisland_core::state::NAV_H + wisland_core::state::PAD * 2.0 + 6.0;
+        if (self.geom.h.target - want_total).abs() > 1.0 {
+            self.geom.set_expanded(true, want_h);
+        }
+    }
+    self.dirty |= lyric_changed || mode_changed;
+
+    let animate_media = !self.fs_hidden
+        && !mini_active
+        && ((!self.geom.expanded
+            && matches!(self.compact.mode, CompactViewMode::Media | CompactViewMode::Pet))
+            || (self.geom.expanded && self.expanded.active_tab == PageKey::Home));
+    // Always keep timeline active while media is playing so KuGou duration,
+    // progress bar, and synced lyrics are immediately ready in every mode.
+    let need_timeline = self.compact.media_playing
+        || (animate_media && (self.geom.expanded || self.compact.mode == CompactViewMode::Media));
+    if self.timeline_visible != need_timeline {
+        self.timeline_visible = need_timeline;
+        let _ = self.media_tx.send(MediaCommand::Timeline(need_timeline));
+    }
+    let peak_now = if self.compact.media_playing && animate_media {
+        let p = self.meter.sample();
+        self.compact.audio_peak = self.compact.audio_peak * 0.6 + p * 0.4;
+        self.compact.audio_peak
+    } else {
+        self.compact.audio_peak *= 0.85;
+        0.0
+    };
+    self.compact.advance_bars(dt);
+    self.geom.music_wave = (animate_media
+        && !self.geom.expanded
+        && self.compact.mode == CompactViewMode::Media
+        && self.compact.media_playing)
+        .then_some((peak_now, self.compact.anim_time_s));
+    if mini_active && self.geom.motion_mode != MotionMode::Quiet {
+        self.dirty = true;
+    }
+    if self.compact.mode == CompactViewMode::Media
+        && !mini_active
+        && !self.geom.expanded
+        && (self.compact.media_playing
+            || (!self.compact.quiet
+                && (self.compact.anim_time_s - self.compact.label_since < 0.33
+                    || (self.geom.edge.is_horizontal() && self.compact.label_width > cw - 120.))))
+    {
+        self.dirty = true;
+    }
+    let pet_active = !self.fs_hidden
+        && !mini_active
+        && ((self.geom.expanded && self.expanded.active_tab == PageKey::Home)
+            || (!self.geom.expanded && self.compact.mode == CompactViewMode::Pet));
+    if pet_active {
+        let local_geom = self.placement.to_client(&self.geom);
+        let bb = body_bounds(&local_geom);
+        let (origin_x, origin_y) = self.window.screen_origin();
+        let cursor_local = IslandWindow::cursor_position().map(|pt| {
+            PointF::new(
+                (pt.x - origin_x as f32) / self.placement.dpi,
+                (pt.y - origin_y as f32) / self.placement.dpi,
+            )
+        });
+        let (pet_center, pet_rect, pet_scale) = if self.geom.expanded {
+            let zones = layout_expanded_hit_zones(bb, &self.expanded);
+            let rect = zones.home.map(|h| h.pet).unwrap_or(bb);
+            (rect.center(), rect, 2.3)
+        } else {
+            (bb.center(), bb, 1.0)
+        };
+        let (look_px, near) = if let Some(cur) = cursor_local {
+            let expanded_rect = RectF {
+                x: pet_rect.x - 24.0,
+                y: pet_rect.y - 24.0,
+                w: pet_rect.w + 48.0,
+                h: pet_rect.h + 48.0,
+            };
+            (
+                PointF::new(cur.x - pet_center.x, cur.y - pet_center.y),
+                HomeLayout::contains(expanded_rect, cur),
+            )
+        } else {
+            (PointF::new(0.0, 0.0), false)
+        };
+        let frame = self.pet.step(
+            now,
+            dt,
+            look_px,
+            near,
+            pet_scale,
+            self.compact.media_playing,
+            peak_now,
+        );
+        let pet_changed = if self.geom.expanded {
+            frame.visibly_differs(&self.expanded.home)
+        } else {
+            frame.visibly_differs_compact(&self.compact)
+        };
+        if pet_changed {
+            frame.apply_home(&mut self.expanded.home);
+            frame.apply_compact(&mut self.compact);
+        }
+        self.dirty |= pet_changed || progress_changed;
+    }
+
+    let popups_animating = self.desktop_popups.as_mut().is_some_and(|popups| {
+        popups.update(self.theme.palette(), now, |kind| {
+            self.activations.request(&self.rt, &self.tx, kind, false, now, activation_task(&self.config, kind));
+        })
+    });
+    if self.settings_dark != self.theme.palette().dark {
+        self.settings_dark = self.theme.palette().dark;
+        wisland_win32::set_popup_theme_dark(self.settings_dark);
+        if let Some(panel) = self.settings_panel.as_mut() {
+            panel.invalidate();
+        }
+    }
+    if let Some(panel) = self.settings_panel.as_mut() {
+        panel.render(self.theme.palette());
+    }
+    let fg_now = IslandWindow::foreground_window();
+    if fg_now != self.last_foreground_hwnd {
+        self.last_foreground_hwnd = fg_now;
+        self.backdrop_needs_refresh = true;
+    }
+    let previous_mode = self.geom.mode;
+    let animating = self.geom.step(dt);
+    let final_geometry_frame = self.geometry_in_motion && !animating;
+    self.geometry_in_motion = animating;
+    self.previous_animation = animating || !self.nav_spring.is_at_rest() || !self.cover_hover.is_at_rest()
+        || !self.stock_subtab_spring.is_at_rest() || !self.stock_market_spring.is_at_rest()
+        || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest()
+        || self.compact_switch_at.is_some() || pet_active || (animate_media && self.compact.media_playing);
+    // Keep GPU DirectComposition swap chains at a fixed size so expand and
+    // collapse never trigger SetWindowPos + ResizeBuffers stretch-flashes.
+    // Only the software layered backend shrinks its CPU DIB when collapsed.
+    let viewport = if !self.renderer.is_layered() || self.geom.mode != IslandMode::Anchored {
+        (WIN_W * self.scale, WIN_H * self.scale)
+    } else {
+        let small = viewport_size(self.geom.edge, self.scale, false);
+        if self.geom.expanded || (animating && (self.win_w > small.0 || self.win_h > small.1)) {
+            viewport_size(self.geom.edge, self.scale, true)
+        } else {
+            small
+        }
+    };
+    let center = PointF::new(self.geom.cx.x, self.geom.cy.x);
+    let resized = !self.fs_hidden
+        && viewport != (self.win_w, self.win_h)
+        && self.placement.resize_window(&self.window, center, viewport);
+    if resized {
+        (self.win_w, self.win_h) = viewport;
+        self.last_input_rgn = RectF::default();
+        self.dirty = true;
+    }
+    let motion_frame = animating || self.geom.mode != IslandMode::Anchored
+        || !self.nav_spring.is_at_rest() || self.tab_drag.as_ref().is_some_and(|d| d.active)
+        || !self.stock_subtab_spring.is_at_rest() || !self.stock_market_spring.is_at_rest()
+        || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest();
+    if motion_frame {
+        self.needs_gpu_trim = true;
+        self.last_gpu_trim = now;
+    } else if (self.needs_gpu_trim && now.duration_since(self.last_gpu_trim) >= Duration::from_secs(4))
+        || (self.frames_since_trim >= 450 && now.duration_since(self.last_gpu_trim) >= Duration::from_secs(15))
+    {
+        self.needs_gpu_trim = false;
+        self.frames_since_trim = 0;
+        self.last_gpu_trim = now;
+        self.renderer.trim_idle_driver_memory();
+    }
+    let redraw = !self.fs_hidden && (animating || self.dirty || previous_mode != self.geom.mode
+        || final_geometry_frame || self.last_motion_frame != motion_frame);
+    if redraw {
+        let moved = !resized && self.placement.position_window(&self.window, center, self.win_w, self.win_h);
+        if moved || resized {
+            self.backdrop_needs_refresh = true;
+            self.last_sig = 0;
+            let (pw, ph) = self.window.physical_size();
+            self.renderer.resize(pw, ph, self.window.dpi_scale());
+        }
+    }
+    // Never start a capture for the previous location after resize or drag.
+    let capture_interval = if self.geom.mode != IslandMode::Anchored {
+        Duration::from_millis(50)
+    } else if self.geom.expanded && (animating || !self.nav_spring.is_at_rest()) {
+        self.blur_interval.max(Duration::from_millis(450))
+    } else if !animating && now.duration_since(self.last_background_change) > Duration::from_secs(2)
+    {
+        // A foreground switch, drag or resize bypasses the idle delay.
+        let stable = now.duration_since(self.last_background_change) > Duration::from_secs(6);
+        self.blur_interval.max(Duration::from_millis(if stable { 1250 } else { 500 }))
+    } else if self.geom.expanded {
+        self.blur_interval.max(Duration::from_millis(350))
+    } else if mini_active {
+        self.blur_interval.max(Duration::from_millis(500))
+    } else {
+        self.blur_interval.max(Duration::from_millis(250))
+    };
+    // Pause backdrop capture during anchored spring/tab animations so
+    // SetWindowDisplayAffinity + DwmFlush never interferes with smooth motion.
+    let anim_pause_capture =
+        self.geom.mode == IslandMode::Anchored && (animating || !self.nav_spring.is_at_rest());
+    if !self.fs_hidden
+        && !self.capturing
+        && !anim_pause_capture
+        && ((self.backdrop_needs_refresh && (self.geom.mode == IslandMode::Anchored || resized))
+            || now.duration_since(self.last_capture) >= capture_interval)
+    {
+        self.backdrop_needs_refresh = false;
+        self.last_capture = now;
+        self.captures += 1;
+        self.capturing = true;
+        let view = backdrop::Viewport {
+            hwnd: self.window.hwnd(),
+            origin: self.window.screen_origin(),
+            size: self.window.physical_size(),
+            excluded: self.excluded,
+            edge: self.geom.edge,
+        };
+        let body = body_bounds(&self.placement.to_client(&self.geom));
+        let dpi = self.window.dpi_scale();
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let _ = tx.send(AsyncMsg::Backdrop(view, view.read(body, dpi)));
+        });
+    }
+    if redraw {
+        let local = self.placement.to_client(&self.geom);
+        if let Ok(mut guard) = self.hit_geom.lock() {
+            *guard = local.clone();
+        }
+        let paths = local.build_paths();
+        let bb = body_bounds(&local);
+        let (len, dep) = if self.geom.edge.is_horizontal() {
+            (bb.w, bb.h)
+        } else {
+            (bb.h, bb.w)
+        };
+        let mini_blend = if self.minimized_for_maximize && self.geom.mode == IslandMode::Anchored {
+            wisland_core::spring::smooth(
+                1.0 - ((len - MINI_LENGTH * self.scale).abs() / (16.0 * self.scale))
+                    .max((dep - MINI_DEPTH * self.scale).abs() / (8.0 * self.scale)),
+            )
+        } else {
+            0.0
+        };
+        let (cw, _) = self.compact.size_hint_for_edge(self.geom.edge);
+        let exp_t =
+            ((self.geom.w.x - cw * self.scale) / ((EXP_W - cw).max(1.0) * self.scale)).clamp(0.0, 1.0);
+        let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0) * (1.0 - mini_blend);
+        let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
+
+        let region = paths.bounds(bb);
+        // Avoid repeated SetWindowRgn calls during spring animation; clear
+        // once while moving (WM_NCHITTEST still enforces exact contour) and
+        // tighten once when settled.
+        if !self.renderer.is_layered() {
+            if animating {
+                if self.last_input_rgn.w > 0.0 || self.last_input_rgn.h > 0.0 {
+                    self.window.clear_input_region();
+                    self.last_input_rgn = RectF::default();
+                }
+            } else if needs_region_update(self.last_input_rgn, region, false) {
+                self.window.set_input_region(region);
+                self.last_input_rgn = region;
+            }
+        }
+        let frame = GlassFrame {
+            viewport_logical: (self.win_w, self.win_h),
+            dpi_scale: self.window.dpi_scale(),
+            body_rect: bb,
+            paths: &paths,
+            palette: *self.theme.palette(),
+            edge: self.geom.edge,
+            breath_color: self.breath_color,
+            breath_alpha: self.geom.breath_alpha.x,
+            breath_band_px: breath_band_px(&self.geom),
+            use_backdrop: self.has_initial_backdrop,
+            compact: if compact_alpha > 0.01 || mini_blend > 0.01 {
+                Some(&self.compact)
+            } else {
+                None
+            },
+            compact_alpha,
+            mini_blend,
+            expanded: if expanded_alpha > 0.01 {
+                Some(&self.expanded)
+            } else {
+                None
+            },
+            expanded_alpha,
+        };
+        self.frames += 1;
+        self.frames_since_trim = self.frames_since_trim.saturating_add(1);
+        self.last_motion_frame = motion_frame;
+        if let Err(err) = self.renderer.render_update(&frame, motion_frame, None) {
+            warn!(%err, "render_frame error");
+            self.dirty = true;
+        } else {
+            self.dirty = false;
+        }
+        // Prioritize gestures and springs. Steady animations use elapsed time.
+        let interactive = animating
+            || popups_animating
+            || self.pointer_press.is_some()
+            || self.compact_switch_at.is_some()
+            || !self.nav_spring.is_at_rest()
+            || !self.stock_subtab_spring.is_at_rest()
+            || !self.stock_market_spring.is_at_rest()
+            || !self.research_sec_spring.is_at_rest()
+            || !self.clash_mode_spring.is_at_rest()
+            || !self.cover_hover.is_at_rest();
+        // GPU swap chains already block to hardware VSync in Present(1).
+        // Never follow Present(1) with std::thread::sleep (15.6 ms Windows
+        // timer granularity halves frame rate and introduces spring jitter).
+        let elapsed = now.elapsed();
+        if self.renderer.is_layered() {
+            let period = if interactive {
+                self.interaction_period
+            } else if mini_active {
+                let speed = (self.compact.anim_time_s * 2.).cos().abs();
+                Duration::from_millis((62. - 30. * speed) as u64)
+            } else if self.geom.expanded {
+                Duration::from_secs_f64(1. / 30.)
+            } else {
+                Duration::from_secs_f64(1. / 60.)
+            };
+            let wait = period.saturating_sub(elapsed);
+            if !wait.is_zero() {
+                IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+            }
+        } else if interactive {
+            if elapsed < Duration::from_millis(2) {
+                IslandWindow::wait_for_input(4);
+            }
+        } else if mini_active {
+            let speed = (self.compact.anim_time_s * 2.).cos().abs();
+            let period = Duration::from_millis((62. - 30. * speed) as u64);
+            let wait = period.saturating_sub(elapsed);
+            if !wait.is_zero() {
+                IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+            }
+        } else {
+            // Pace steady ambient animations (media visualizer, lyrics scroll, pet)
+            // to ~40 Hz; wait_for_input wakes immediately on any mouse/keyboard
+            // event so interactive gestures stay at full native display refresh.
+            let wait = Duration::from_millis(24).saturating_sub(elapsed);
+            if !wait.is_zero() {
+                IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+            }
+        }
+    } else if popups_animating {
+        std::thread::sleep(Duration::from_millis(8));
+    } else {
+        let wait = if self.hover_enter_at.is_some()
+            || self.hover_leave_at.is_some()
+            || self.pointer_press.is_some()
+        {
+            16
+        } else if self.fs_hidden {
+            125
+        } else if pet_active {
+            24
+        } else if self.capturing
+            || self.geom.expanded
+            || self.desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+        {
+            40
+        } else {
+            85
+        };
+        IslandWindow::wait_for_input(wait);
+    }
+    }
+
+    fn shutdown(mut self) {
+        self.hotkeys.unregister_all(self.window.hwnd());
+        self.stocks_worker.abort();
+        self.weather_worker.abort();
+        self.knowledge_sync.abort();
+        self.notify_worker.abort();
+        drop(self.media_tx);
+        // An OS media session can stop responding while ending. It does not own persistent data.
+        drop(self.media_worker);
+        drop(self.capture_tx);
+        let _ = self.capture_worker.join();
+    }
+}

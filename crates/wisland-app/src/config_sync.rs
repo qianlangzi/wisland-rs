@@ -1,0 +1,842 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use chrono::Local;
+use tracing::warn;
+use wisland_core::config::Config;
+use wisland_core::shape::{Edge, RectF};
+use wisland_core::state::{
+    BREATH_BAND, EXP_W, IslandGeometry, PAD,
+};
+use wisland_knowledge::{KnowledgeStore, TaskState};
+use wisland_render::{
+    CardTone, ClipboardCardView, CompactRenderState, ExpandedRenderState,
+    HomeLayout, KnowledgeCardView, LiquidGlassRenderer, PageKey,
+};
+use wisland_win32::tray::{CMD_EXIT, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH};
+use wisland_win32::{
+    ClipboardStore, DirectCompositionHost, IslandWindow, ToastApp, TrayMenuItem, expand_env_vars,
+    open_or_focus_app,
+};
+use crate::frame_loop::AppState;
+use crate::home_state;
+use crate::input::{compact_view, page_content_height};
+use crate::knowledge_capture::{self, sync_queue};
+use crate::notifications;
+use crate::placement::Placement;
+use crate::settings_input;
+use crate::settings_panel::{PanelAction, SettingsPanel};
+use crate::translation;
+use crate::weather_ui;
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, configured_lyrics, spawn_notifications, spawn_stocks};
+
+pub(crate) fn secondary_surface(
+    renderer: &LiquidGlassRenderer,
+    window: &IslandWindow,
+) -> Result<(LiquidGlassRenderer, Option<DirectCompositionHost>), Box<dyn std::error::Error>> {
+    let (width, height) = window.physical_size();
+    if renderer.is_layered() {
+        return Ok((renderer.layered_popup(window.hwnd(), width, height)?, None));
+    }
+    let host = DirectCompositionHost::new(window.hwnd())?;
+    let surface = unsafe { renderer.popup_surface(host.visual_ptr(), width, height)? };
+    host.commit()?;
+    Ok((surface, Some(host)))
+}
+
+pub(crate) fn sync_clipboard_views(
+    store: &ClipboardStore,
+    clip_path: &std::path::Path,
+    expanded: &mut ExpandedRenderState,
+) {
+    let mut items: Vec<_> = store.items().iter().collect();
+    items.sort_by_key(|item| !item.pinned);
+    expanded.clipboard_cards = items
+        .into_iter()
+        .map(|item| {
+            let is_image = item.kind == "image";
+            let resolved_image = if is_image {
+                let orig = std::path::Path::new(&item.image_path);
+                let local = clip_path
+                    .parent()
+                    .zip(orig.file_name())
+                    .map(|(p, name)| p.join("clips").join(name))
+                    .filter(|p| p.is_file());
+                local
+                    .as_deref()
+                    .unwrap_or(orig)
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            let preview = if is_image {
+                String::new()
+            } else {
+                item.text
+                    .split_whitespace()
+                    .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+                    .skip(1)
+                    .take(400)
+                    .collect()
+            };
+            let time_label = chrono::DateTime::from_timestamp(item.time as i64, 0)
+                .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+            ClipboardCardView {
+                id: item.id.clone(),
+                preview,
+                is_image,
+                image_path: resolved_image,
+                pinned: item.pinned,
+                time_label,
+            }
+        })
+        .collect();
+}
+
+pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut ExpandedRenderState) {
+    let kind_filter = match expanded.knowledge_filter.as_str() {
+        "图片" => Some("image"),
+        "文档" => Some("document"),
+        "文字" => Some("text"),
+        "音频" => Some("audio"),
+        "视频" => Some("video"),
+        _ => None,
+    };
+    let removed = expanded.knowledge_filter == "回收站";
+    let page = match store.card_page(
+        &expanded.knowledge_query,
+        kind_filter,
+        removed,
+        expanded.knowledge_offset,
+    ) {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            warn!(%error, "could not query knowledge cards");
+            return;
+        }
+    };
+    expanded.knowledge_offset = page.offset;
+    expanded.knowledge_total = page.total;
+    expanded.knowledge_cards = page.cards
+        .into_iter()
+        .map(|t| {
+            let state = t.state;
+            let tone = match state {
+                TaskState::Done => CardTone::Success,
+                TaskState::Remote | TaskState::Received => CardTone::Accent,
+                TaskState::Failed | TaskState::Conflict => CardTone::Danger,
+                _ => CardTone::Neutral,
+            };
+            let preview_src = if !t.error.is_empty() { &t.error } else { &t.preview };
+            let mut tags = t.user_tags;
+            for tag in t.ai_tags.into_iter().take(5) {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            KnowledgeCardView {
+                id: t.id,
+                image_path: (t.kind == "image").then(|| t.path.to_string_lossy().into_owned()),
+                title: if let Some(title) = t.title.filter(|s| !s.trim().is_empty()) {
+                    title
+                } else if t.kind == "image" && t.name.split('.').next().is_some_and(|s|
+                    s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    "图片素材".into()
+                } else if t.name.is_empty() {
+                    "未命名材料".into()
+                } else {
+                    t.name
+                },
+                preview: preview_src.chars().take(44).collect(),
+                kind_label: if t.kind == "image" { "图片".into() } else { t.kind },
+                state_label: if removed {
+                    "右键恢复"
+                } else if t.disposition == "local" && t.cancel_pending {
+                    "待云端取消"
+                } else if t.disposition == "local" {
+                    "已保存在本机"
+                } else {
+                    state.label()
+                }
+                .into(),
+                state_tone: tone,
+                tags,
+            }
+        })
+        .collect();
+}
+
+async fn check_knowledge_health(config: &Config) -> String {
+    let address = knowledge_capture::endpoint(config);
+    let token = config.get_str("knowledge.token").unwrap_or_default().trim();
+    if address.is_empty() || token.is_empty() {
+        return "请填写服务器地址和访问令牌".into();
+    }
+    let Ok(client) = wisland_knowledge::client::KnowledgeHttpClient::new(&address, token) else {
+        return "服务器地址无效".into();
+    };
+    match tokio::time::timeout(Duration::from_secs(10), client.health()).await {
+        Ok(Ok(health)) if matches!(health.api_version, 3 | 4) => {
+            let mode = if config.get_bool("knowledge.ssh_enabled") == Some(true) { "SSH" } else { "直连" };
+            let vault = PathBuf::from(expand_env_vars(config.get_str("knowledge.vault").unwrap_or_default()));
+            let status = if vault.join(".obsidian").is_dir() { "已找到仓库" } else { "请选择 Obsidian 仓库" };
+            format!("{mode} · API v{} · {status}", health.api_version)
+        }
+        Ok(Ok(_)) => "服务版本不匹配".into(),
+        _ => "连接失败，请检查地址、令牌和 SSH 隧道".into(),
+    }
+}
+
+pub(crate) fn use_composition_default(config: &Config) -> bool {
+    std::env::args().any(|arg| arg == "--gpu")
+        || config.get_str("island.renderer").unwrap_or("auto") != "software"
+}
+
+pub(crate) fn viewport_size(edge: Edge, scale: f32, large: bool) -> (f32, f32) {
+    // Fixed margins cover the shadow and both edge fillets, even at half scale.
+    // Leave space for the overshoot of a spring opening from the mini state.
+    if large {
+        ((EXP_W + 66.) * scale + 56., (400. + 60.) * scale + 110.)
+    } else if edge.is_horizontal() {
+        // The origin along the edge stays fixed while opening and closing.
+        ((EXP_W + 66.) * scale + 56., (86. * scale + 32.).max(128.))
+    } else {
+        ((100. * scale + 36.).max(128.), (400. + 60.) * scale + 110.)
+    }
+}
+
+pub(crate) fn save_tab_order(config: &mut Config, config_path: &std::path::Path, visible: &[PageKey]) {
+    let mut order: Vec<serde_json::Value> = visible
+        .iter()
+        .map(|p| serde_json::Value::String(p.as_str().to_owned()))
+        .collect();
+    for existing in extract_string_list(config, "island.tab_order") {
+        if !visible.iter().any(|p| p.as_str() == existing) {
+            order.push(serde_json::Value::String(existing));
+        }
+    }
+    config.set("island.tab_order", serde_json::Value::Array(order));
+    let _ = config.save(config_path);
+}
+
+pub(crate) fn sync_tabs(config: &Config, expanded: &mut ExpandedRenderState) {
+    let hidden = extract_string_list(config, "island.hidden_tabs");
+    let order = extract_string_list(config, "island.tab_order");
+    let mut result = Vec::new();
+    for page in order
+        .iter()
+        .filter_map(|key| PageKey::ALL.into_iter().find(|page| page.as_str() == key))
+        .chain(PageKey::ALL)
+    {
+        if !result.contains(&page)
+            && (matches!(page, PageKey::Home | PageKey::Messages)
+                || !hidden.iter().any(|key| key == page.as_str()))
+        {
+            result.push(page);
+        }
+    }
+    expanded.visible_tabs = result;
+    if !expanded.visible_tabs.contains(&expanded.active_tab) {
+        expanded.active_tab = PageKey::Home;
+    }
+}
+
+pub(crate) fn sync_message_modules(
+    config: &Config,
+    expanded: &mut ExpandedRenderState,
+    compact: &mut CompactRenderState,
+    module_ids: &mut Vec<String>,
+    previews: &mut Vec<String>,
+) {
+    *previews = extract_string_list(config, "notify.body_preview");
+    *module_ids = extract_string_list(config, "notify.modules");
+    if config.get_bool("dsh.enabled") == Some(false) {
+        module_ids.retain(|kind| kind != "dsh");
+    }
+    let old = std::mem::take(&mut expanded.m4.msg_counts);
+    expanded.m4.msg_counts = settings_input::MESSAGE_MODULES
+        .iter()
+        .filter(|(key, _)| module_ids.iter().any(|kind| kind == key))
+        .map(|&(key, label)| {
+            (
+                key.into(),
+                label.into(),
+                old.iter()
+                    .find(|(kind, _, _)| kind == key)
+                    .map_or(0, |(_, _, count)| *count),
+            )
+        })
+        .collect();
+    expanded.msg_badge_count = expanded
+        .m4
+        .msg_counts
+        .iter()
+        .map(|(_, _, count)| count)
+        .sum();
+    compact.badges.retain(|kind| module_ids.contains(kind));
+}
+
+pub(crate) fn extract_string_list(config: &Config, path: &str) -> Vec<String> {
+    config
+        .get(path)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn clear_unread_kind(
+    expanded: &mut ExpandedRenderState,
+    compact: &mut CompactRenderState,
+    kind: &str,
+) -> bool {
+    let mut cleared = false;
+    if let Some((_, _, count)) = expanded
+        .m4
+        .msg_counts
+        .iter_mut()
+        .find(|(key, _, _)| key == kind)
+        && *count > 0
+    {
+        *count = 0;
+        cleared = true;
+    }
+    let before = compact.badges.len();
+    compact.badges.retain(|key| key != kind);
+    cleared |= compact.badges.len() != before;
+    expanded.msg_badge_count = expanded
+        .m4
+        .msg_counts
+        .iter()
+        .map(|(_, _, count)| count)
+        .sum();
+    cleared
+}
+
+pub(crate) fn activation_task(config: &Config, kind: &str) -> impl FnOnce() -> bool + Send + 'static {
+    // A worker receives only the launch settings, never the notification text.
+    let configured = config
+        .get_str(&format!("notify.open.{kind}"))
+        .unwrap_or_default();
+    let candidates: &[&str] = match kind {
+        "qq" => &["qq.exe"],
+        "wechat" => &["weixin.exe", "wechat.exe"],
+        "mail" => &["thunderbird.exe", "olk.exe", "outlook.exe", "hxoutlook.exe"],
+        "feishu" => &["feishu.exe", "lark.exe"],
+        "dingtalk" => &["dingtalk.exe"],
+        "dsh" => &["deepseek.exe"],
+        _ => &[],
+    };
+    let mut hotkey: Option<String> = None;
+    if let Some(map) = config.get("apps.restore_hotkey").and_then(|v| v.as_object()) {
+        for exe in candidates {
+            if let Some(hk) = map.get(*exe).and_then(|v| v.as_str())
+                && !hk.trim().is_empty()
+            {
+                hotkey = Some(hk.to_owned());
+                break;
+            }
+        }
+    }
+    if hotkey.is_none() {
+        hotkey = match kind {
+            "wechat" => Some("Ctrl+Alt+W".into()),
+            "qq" => Some("Ctrl+Alt+Z".into()),
+            _ => None,
+        };
+    }
+    let configured = configured.to_owned();
+    move || open_or_focus_app(&configured, candidates, hotkey.as_deref())
+}
+
+pub(crate) fn extract_flash_processes(config: &Config) -> BTreeMap<String, ToastApp> {
+    let mut out = BTreeMap::new();
+    for (exe, kind, name) in [
+        ("qq.exe", "qq", "QQ"),
+        ("weixin.exe", "wechat", "微信"),
+        ("wechat.exe", "wechat", "微信"),
+        ("thunderbird.exe", "mail", "邮件"),
+        ("hxoutlook.exe", "mail", "邮件"),
+        ("olk.exe", "mail", "邮件"),
+        ("outlook.exe", "mail", "邮件"),
+        ("feishu.exe", "feishu", "飞书"),
+        ("lark.exe", "feishu", "飞书"),
+        ("dingtalk.exe", "dingtalk", "钉钉"),
+    ] {
+        out.insert(
+            exe.to_owned(),
+            ToastApp {
+                kind: kind.to_owned(),
+                name: name.to_owned(),
+            },
+        );
+    }
+    if let Some(map) = config
+        .get("notify.flash_processes")
+        .and_then(|v| v.as_object())
+    {
+        for (exe, val) in map {
+            let kind = val
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("other")
+                .to_owned();
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(exe)
+                .to_owned();
+            out.insert(exe.to_ascii_lowercase(), ToastApp { kind, name });
+        }
+    }
+    out
+}
+
+pub(crate) fn extract_toast_apps(config: &Config) -> BTreeMap<String, ToastApp> {
+    let mut out = BTreeMap::new();
+    if let Some(map) = config.get("notify.toast_apps").and_then(|v| v.as_object()) {
+        for (app_id, val) in map {
+            let kind = val
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("other")
+                .to_owned();
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(app_id)
+                .to_owned();
+            out.insert(app_id.clone(), ToastApp { name, kind });
+        }
+    }
+    out
+}
+
+// Target a whole number of display refreshes per interaction frame. For
+// example 165 Hz uses two refreshes, while 120 Hz uses one. Idle stays separate.
+pub(crate) fn animation_period(refresh_hz: u32) -> Duration {
+    let hz = if (24..=1000).contains(&refresh_hz) { refresh_hz } else { 60 };
+    Duration::from_secs_f64(f64::from(hz.div_ceil(120)) / f64::from(hz))
+}
+
+#[cfg(test)]
+pub(crate) fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
+    let mut r = RectF { x: body.x - 18., y: body.y - 18., w: body.w + 36., h: body.h + 36. };
+    if !mini {
+        match edge {
+            Edge::Top => { r.y = body.y + body.h - 14.; r.h = 28.; }
+            Edge::Bottom => { r.y = body.y - 14.; r.h = 28.; }
+            Edge::Left => { r.x = body.x + body.w - 14.; r.w = 28.; }
+            Edge::Right => { r.x = body.x - 14.; r.w = 28.; }
+        }
+    }
+    r
+}
+
+pub(crate) fn needs_region_update(old: RectF, next: RectF, moving: bool) -> bool {
+    // The native region extends 20 DIP beyond these bounds. Keep at least
+    // 10 DIP for the outer shadow, then tighten only on the settling frame.
+    let growth = [
+        old.x - next.x,
+        old.y - next.y,
+        next.x + next.w - old.x - old.w,
+        next.y + next.h - old.y - old.h,
+    ];
+    growth.into_iter().any(|d| d > 10. || (!moving && d.abs() > 3.))
+}
+
+pub(crate) fn body_bounds(geom: &IslandGeometry) -> RectF {
+    RectF {
+        x: geom.cx.x - geom.w.x / 2.0,
+        y: geom.cy.x - geom.h.x / 2.0,
+        w: geom.w.x,
+        h: geom.h.x,
+    }
+}
+
+pub(crate) fn breath_band_px(geom: &IslandGeometry) -> f32 {
+    let depth = if geom.edge.is_horizontal() {
+        geom.h.x
+    } else {
+        geom.w.x
+    };
+    (depth * BREATH_BAND.0).clamp(BREATH_BAND.1, BREATH_BAND.2)
+}
+
+pub(crate) fn default_tray_items() -> Vec<TrayMenuItem> {
+    vec![
+        TrayMenuItem::Command {
+            id: CMD_SETTINGS,
+            label: "设置".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_TOGGLE_EXPAND,
+            label: "展开 / 收起".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_TOGGLE_PASSTHROUGH,
+            label: "切换穿透模式".into(),
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
+            id: CMD_THEME_AUTO,
+            label: "主题：跟随背景自动".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_THEME_LIGHT,
+            label: "主题：浅色毛玻璃".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_THEME_DARK,
+            label: "主题：深色毛玻璃".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_THEME_ROUGE,
+            label: "主题：胭脂撞色".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_THEME_SKY,
+            label: "主题：晴空渐变".into(),
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
+            id: CMD_EXIT,
+            label: "退出 Wisland".into(),
+        },
+    ]
+}
+
+
+impl AppState<'_> {
+    pub(crate) fn process_settings_and_weather(&mut self, now: Instant) {
+    if let Some(request) = self.settings_request.take() {
+        let selected = wisland_render::SETTINGS_CATEGORIES
+            .iter()
+            .position(|entry| entry.0 == request);
+        if let Some(panel) = self.settings_panel.as_mut() {
+            panel.raise(selected, &self.config);
+        } else {
+            match SettingsPanel::open(
+                &self.renderer,
+                &self.config,
+                self.placement.work,
+                self.placement.dpi,
+                selected.unwrap_or(self.last_settings_category),
+            ) {
+                Ok(panel) => self.settings_panel = Some(panel),
+                Err(error) => {
+                    warn!(%error,"could not open preferences");
+                    let _ = self.tx.send(AsyncMsg::Captured("设置窗口打开失败".into(), false));
+                }
+            }
+        }
+    }
+    let panel_action = self.settings_panel
+        .as_mut()
+        .and_then(|panel| panel.poll(&self.config, &self.config_path));
+    if let Some(action) = panel_action {
+        let panel = self.settings_panel.as_mut().expect("open preferences");
+        match action {
+            PanelAction::Close => {
+                self.last_settings_category = panel.category();
+                self.health_generation += 1;
+                self.settings_panel = None;
+            }
+            PanelAction::Save => {
+                match settings_input::apply(
+                    &panel.draft,
+                    &self.config,
+                    &self.config_path,
+                    &self.window,
+                    &mut self.hotkeys,
+                    self.knowledge_store.as_ref(),
+                ) {
+                    Ok(next) => {
+                        if next != self.config {
+                            self.apply_previous = Some(std::mem::replace(&mut self.config, next));
+                        }
+                        panel.saved(&self.config);
+                    }
+                    Err(error) => panel.status(error),
+                }
+            }
+            PanelAction::CheckConnection => {
+                self.health_generation += 1;
+                panel.status("正在检查连接…".into());
+                let cfg = panel.draft.config.clone();
+                let tx = self.tx.clone();
+                let generation = self.health_generation;
+                self.rt.spawn(async move {
+                    let status = check_knowledge_health(&cfg).await;
+                    let _ = tx.send(AsyncMsg::KnowledgeHealth(generation, status));
+                });
+            }
+        }
+    }
+
+    if let Some(previous) = self.apply_previous.take() {
+        let next = self.config.island();
+        let changed = |key: &str| self.config.get(key) != previous.get(key);
+        if changed("island") {
+            let previous_island = previous.island();
+            if next.edge != previous_island.edge
+                || next.pos != previous_island.pos
+                || next.screen != previous_island.screen
+                || changed("island.screen_name")
+            {
+                let (work, target_dpi) = IslandWindow::monitor_work_rect(
+                    next.screen as usize,
+                    self.config.get_str("island.screen_name").unwrap_or_default(),
+                );
+                self.placement = Placement::new(work, target_dpi);
+                let (width, height) = self.compact.size_hint_for_edge(next.edge);
+                let was_expanded = self.geom.expanded;
+                self.geom = IslandGeometry::new(
+                    work,
+                    next.edge,
+                    next.pos as f32,
+                    width * self.scale,
+                    height * self.scale,
+                );
+                self.geom.set_layout_scale(self.scale);
+                self.geom.set_expanded(was_expanded, page_content_height(&self.expanded) * self.scale);
+                self.pointer_press = None;
+            }
+            self.theme.set_mode(next.theme);
+            self.geom.motion_mode = next.motion;
+            self.window.set_keep_on_top(next.keep_on_top);
+            self.excluded = self.window.set_exclude_from_capture(next.exclude_from_capture)
+                && next.exclude_from_capture;
+            if next.exclude_from_capture != self.isl_cfg.exclude_from_capture {
+                self.backdrop_needs_refresh = true;
+            }
+            self.passthrough = next.passthrough;
+            self.window.set_passthrough(self.passthrough);
+            self.expanded.home.passthrough = self.passthrough;
+            self.expanded.home.pinned = next.expand_mode == "always";
+            self.last_service_poll = now;
+            if changed("island.avoid_other_islands")
+                && self.config.get_bool("island.avoid_other_islands") == Some(false)
+            {
+                self.placement.adjust_for_blockers(&self.window, &mut self.geom, next.pos as f32, false);
+            }
+            if next.font_family != self.isl_cfg.font_family {
+                if let Some(settings) = self.settings_panel.as_mut() {
+                    settings.refresh_font(&next.font_family);
+                }
+                if let Err(error) = self.renderer.set_font_family(&next.font_family) {
+                    if let Some(settings) = self.settings_panel.as_mut() {
+                        settings.status(format!("字体应用失败：{error}"));
+                    }
+                }
+            }
+            if next.expand_mode != self.isl_cfg.expand_mode {
+                self.hover_enter_at = None;
+                self.hover_leave_at = None;
+                if next.expand_mode == "always" || next.expand_mode == "never" {
+                    self.geom.set_expanded(
+                        next.expand_mode == "always",
+                        page_content_height(&self.expanded) * self.scale,
+                    );
+                }
+            }
+            if changed("island.compact_view") {
+                self.base_view = compact_view(&next.compact_view);
+                self.suppress_media_auto_show = true;
+                self.last_cycle = now;
+            }
+            if changed("island.auto_cycle_s") {
+                self.last_cycle = now;
+            }
+            self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);
+            self.collapse_delay_ms = self.config.get_u64("island.collapse_delay_ms").unwrap_or(320);
+            self.auto_cycle_s = self.config.get_u64("island.auto_cycle_s").unwrap_or(30);
+            self.hover_expand = self.config.get_bool("island.hover_expand").unwrap_or(true);
+            self.hide_fullscreen = self.config.get_bool("island.hide_fullscreen").unwrap_or(true);
+            if !self.hide_fullscreen {
+                self.fs_hidden = false;
+                self.window.show();
+            }
+            self.compact_on_maximize = self.config
+                .get_bool("island.compact_on_maximize")
+                .unwrap_or(true);
+            if !self.compact_on_maximize {
+                self.minimized_for_maximize = false;
+                self.show_normal_compact = false;
+            }
+            self.blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
+            sync_tabs(&self.config, &mut self.expanded);
+            self.isl_cfg = next;
+        }
+        if changed("media") {
+            self.media_auto_show = self.config.get_bool("media.auto_show").unwrap_or(true);
+            if changed("media.priority") {
+                let _ = self.media_tx.send(MediaCommand::Priority(extract_string_list(
+                    &self.config,
+                    "media.priority",
+                )));
+            }
+            if changed("media.lyrics")
+                || changed("media.lyrics_sources")
+                || changed("media.lyrics_custom_url")
+            {
+                if let Some(job) = self.lyrics_job.take() {
+                    job.abort();
+                }
+                self.lyrics_service = configured_lyrics(&self.config);
+                self.lyric_generation += 1;
+                self.lyric_key = None;
+                self.lyrics_track = None;
+                self.compact.media_title.clear();
+                self.compact.lyric_line = None;
+            }
+        }
+        if changed("weather") {
+            self.weather_reset_cache = changed("weather.units") || changed("weather.api_key");
+            self.weather_refresh = true;
+        }
+        if changed("stocks") || changed("island.hidden_tabs") {
+            self.stocks_worker.abort();
+            self.expanded.m4.stocks.clear();
+            self.stocks_worker = spawn_stocks(
+                &self.rt,
+                &self.config,
+                self.expanded.visible_tabs.contains(&PageKey::Stocks),
+                &self.tx,
+            );
+        }
+        if changed("notify") || changed("dsh") {
+            sync_message_modules(
+                &self.config,
+                &mut self.expanded,
+                &mut self.compact,
+                &mut self.message_kinds,
+                &mut self.body_preview,
+            );
+            if changed("notify.modules")
+                || changed("notify.toast_apps")
+                || changed("notify.flash_processes")
+                || changed("dsh")
+            {
+                self.flash_processes = extract_flash_processes(&self.config);
+                self.notify_worker.abort();
+                self.notify_worker = spawn_notifications(&self.rt, &self.config, &self.tx);
+            }
+        }
+        if changed("notify.popup")
+            || changed("island.exclude_from_capture")
+            || changed("island.screen_name")
+        {
+            self.desktop_popups = notifications::DesktopPopups::configured(
+                &self.config,
+                self.placement.work,
+                self.placement.dpi,
+            );
+        }
+        if changed("translate") {
+            if let Ok((settings, label)) = translation::resolve(&self.config) {
+                self.expanded.translate.platform_label = label;
+                self.expanded.translate.target_lang = settings.target_lang;
+            }
+        }
+        if changed("launcher") {
+            self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
+            let max_scroll = HomeLayout::new(RectF {
+                x: 0.0,
+                y: 0.0,
+                w: EXP_W - PAD * 2.0,
+                h: 240.0,
+            })
+            .max_scroll(self.expanded.home.launcher.len());
+            self.expanded.home.launcher_scroll = self.expanded.home.launcher_scroll.clamp(0.0, max_scroll);
+            self.launcher_icons_pending = true;
+        }
+        if changed("clipboard.max") {
+            self.clip_max = self.config.get_u64("clipboard.max").unwrap_or(10) as usize;
+        }
+        if changed("clash") {
+            let next_dir = self.config
+                .get_str("clash.config_dir")
+                .map(|dir| PathBuf::from(expand_env_vars(dir)))
+                .unwrap_or_default();
+            let _ = self.ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
+        }
+        if changed("knowledge") {
+            self.knowledge_sync.abort();
+            let tx = self.tx.clone();
+            self.knowledge_sync = self.rt.spawn(sync_queue(
+                PathBuf::from("data/knowledge"),
+                self.config.clone(),
+                move || {
+                    let _ = tx.send(AsyncMsg::KnowledgeChanged);
+                },
+            ));
+            if let Some(store) = &self.knowledge_store {
+                sync_knowledge_views(store, &mut self.expanded);
+            }
+        }
+        self.dirty = true;
+    }
+    if self.weather_refresh {
+        self.weather_refresh = false;
+        self.weather_worker.abort();
+        self.weather_generation += 1;
+        let desired = self.weather_pending_selection
+            .take()
+            .or_else(|| self.weather_cities.get(self.weather_selected).cloned());
+        let next_cities = weather_ui::cities(&self.config);
+        let next_data = next_cities
+            .iter()
+            .map(|city| {
+                if self.weather_reset_cache {
+                    return None;
+                }
+                self.weather_cities
+                    .iter()
+                    .position(|previous| weather_ui::same_city(previous, city))
+                    .and_then(|index| self.weather_data[index].clone())
+            })
+            .collect();
+        self.weather_reset_cache = false;
+        self.weather_selected = desired
+            .as_ref()
+            .and_then(|city| {
+                next_cities
+                    .iter()
+                    .position(|entry| weather_ui::same_city(entry, city))
+            })
+            .unwrap_or(0);
+        self.weather_cities = next_cities;
+        self.weather_data = next_data;
+        weather_ui::sync_views(
+            &self.weather_cities,
+            &self.weather_data,
+            self.weather_selected,
+            &mut self.expanded,
+            &mut self.compact,
+        );
+        self.weather_worker = self.rt.spawn(weather_ui::run_weather_worker(
+            self.config.clone(),
+            self.weather_cities.clone(),
+            self.weather_generation,
+            self.tx.clone(),
+        ));
+        self.dirty = true;
+    }
+    if self.weather_status_until.is_some_and(|deadline| now >= deadline) {
+        self.weather_status_until = None;
+        self.expanded.m4.weather_status = if self.expanded.m4.weather.temp_text.is_empty() {
+            String::new()
+        } else {
+            self.expanded.m4.weather.error.clone()
+        };
+        self.dirty = true;
+    }
+
+    }
+}
