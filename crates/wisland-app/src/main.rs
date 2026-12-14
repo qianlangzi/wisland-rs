@@ -614,6 +614,7 @@ fn main() {
     let mut last_background_change = Instant::now();
     let mut last_gpu_trim = Instant::now();
     let mut needs_gpu_trim = false;
+    let mut frames_since_trim: u64 = 0;
     let mut last_service_poll = Instant::now();
     let mut last_blocker_scan = None;
     let mut last_cycle = Instant::now();
@@ -3814,8 +3815,12 @@ fn main() {
         if motion_frame {
             needs_gpu_trim = true;
             last_gpu_trim = now;
-        } else if needs_gpu_trim && now.duration_since(last_gpu_trim) >= Duration::from_secs(4) {
+        } else if (needs_gpu_trim && now.duration_since(last_gpu_trim) >= Duration::from_secs(4))
+            || (frames_since_trim >= 900 && now.duration_since(last_gpu_trim) >= Duration::from_secs(20))
+        {
             needs_gpu_trim = false;
+            frames_since_trim = 0;
+            last_gpu_trim = now;
             renderer.trim_idle_driver_memory();
         }
         let redraw = !fs_hidden && (animating || dirty || previous_mode != geom.mode
@@ -3941,6 +3946,7 @@ fn main() {
                 expanded_alpha,
             };
             frames += 1;
+            frames_since_trim = frames_since_trim.saturating_add(1);
             last_motion_frame = motion_frame;
             if let Err(err) = renderer.render_update(&frame, motion_frame, None) {
                 warn!(%err, "render_frame error");
@@ -3989,8 +3995,14 @@ fn main() {
                 if !wait.is_zero() {
                     IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
                 }
-            } else if elapsed < Duration::from_millis(4) {
-                IslandWindow::wait_for_input(8);
+            } else {
+                // Cap steady ambient animations (media visualizer, lyrics scroll, pet)
+                // to ~60 Hz on high-refresh monitors; wait_for_input wakes immediately
+                // on any mouse/keyboard event so interactive gestures stay full refresh.
+                let wait = Duration::from_millis(16).saturating_sub(elapsed);
+                if !wait.is_zero() {
+                    IslandWindow::wait_for_input(wait.as_millis().max(1) as u32);
+                }
             }
         } else if popups_animating {
             std::thread::sleep(Duration::from_millis(8));
