@@ -426,7 +426,7 @@ fn draw_text(
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         let _ = fmt.SetTextAlignment(align);
-        if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawText(
                 &wide,
                 fmt,
@@ -1423,7 +1423,7 @@ fn paint_equalizer(
     color: D2D1_COLOR_F,
 ) {
     unsafe {
-        if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
             for (i, bar) in bars.iter().enumerate() {
                 let h = 4. + 14. * bar;
                 let bx = x + i as f32 * 7.;

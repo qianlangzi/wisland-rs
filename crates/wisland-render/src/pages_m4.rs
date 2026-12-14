@@ -2501,7 +2501,7 @@ pub(crate) fn fill_rr(ctx: &ID2D1DeviceContext, r: RectF, radius: f32, color: D2
         radiusY: radius,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.FillRoundedRectangle(&rr, &b);
         }
     }
@@ -2525,7 +2525,7 @@ pub(crate) fn stroke_rr(
         radiusY: radius,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawRoundedRectangle(&rr, &b, width, None);
         }
     }
@@ -2544,7 +2544,7 @@ pub(crate) fn fill_circle(
         radiusY: radius,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.FillEllipse(&el, &b);
         }
     }
@@ -2615,7 +2615,7 @@ pub(crate) fn draw_txt(
     };
     unsafe {
         let _ = fmt.SetTextAlignment(align);
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawText(
                 &wide,
                 fmt,

@@ -649,7 +649,7 @@ fn stroke_rr(ctx: &ID2D1DeviceContext, r: RectF, radius: f32, color: D2D1_COLOR_
         radiusY: radius,
     };
     unsafe {
-        if let Ok(brush) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawRoundedRectangle(&rr, &brush, 1.0, None);
         }
     }
@@ -667,7 +667,7 @@ fn fill_rr(ctx: &ID2D1DeviceContext, r: RectF, radius: f32, color: D2D1_COLOR_F)
         radiusY: radius,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.FillRoundedRectangle(&rr, &b);
         }
     }
@@ -693,7 +693,7 @@ fn draw_txt(
     };
     unsafe {
         let _ = fmt.SetTextAlignment(align);
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawText(
                 &wide,
                 fmt,

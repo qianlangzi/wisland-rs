@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::c_void;
 
 use thiserror::Error;
@@ -18,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1,
     ID2D1BitmapBrush1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush,
-    ID2D1PathGeometry, ID2D1RadialGradientBrush,
+    ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -659,7 +660,7 @@ impl LiquidGlassRenderer {
                     a: alpha_u8 as f32 / 255.0,
                 };
                 unsafe {
-                    if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&col, None) {
+                    if let Some(b) = solid_brush(&self.d2d_ctx, &col) {
                         self.d2d_ctx.DrawGeometry(sg, &b, width, None);
                     }
                 }
@@ -697,7 +698,7 @@ impl LiquidGlassRenderer {
             } else {
                 unsafe {
                     let fallback = d2d_color(Rgba::new(128, 128, 128, 200), 1.0);
-                    if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&fallback, None) {
+                    if let Some(b) = solid_brush(&self.d2d_ctx, &fallback) {
                         self.d2d_ctx.FillGeometry(geom, &b, None);
                     }
                 }
@@ -892,9 +893,8 @@ impl LiquidGlassRenderer {
 
             // 3. Outer 1.6px outline + inner 1.0px rim highlight gradient
             unsafe {
-                if let Ok(ob) = self
-                    .d2d_ctx
-                    .CreateSolidColorBrush(&d2d_color(frame.palette.outline, 1.0), None)
+                if let Some(ob) =
+                    solid_brush(&self.d2d_ctx, &d2d_color(frame.palette.outline, 1.0))
                 {
                     self.d2d_ctx.DrawGeometry(geom, &ob, 1.6, None);
                 }
@@ -1102,7 +1102,7 @@ impl LiquidGlassRenderer {
                 (0.43 + 0.27 * phase) * frame.mini_blend.clamp(0.0, 1.0),
             );
             unsafe {
-                if let Ok(b) = self.d2d_ctx.CreateSolidColorBrush(&bar_col, None) {
+                if let Some(b) = solid_brush(&self.d2d_ctx, &bar_col) {
                     self.d2d_ctx.FillRoundedRectangle(&rr, &b);
                 }
             }
@@ -1144,6 +1144,44 @@ pub fn blur_backdrop(pixels: &[u8], width: usize, height: usize, dpi_scale: f32)
         return Vec::new();
     }
     crate::layered::blur(&pixels[..len], width, height, 96.0 * dpi_scale.max(0.5))
+}
+
+impl Drop for LiquidGlassRenderer {
+    fn drop(&mut self) {
+        clear_solid_brush_for(self.d2d_ctx.as_raw() as usize);
+    }
+}
+
+thread_local! {
+    static SOLID_BRUSH: RefCell<Option<(usize, ID2D1SolidColorBrush)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn solid_brush(
+    ctx: &ID2D1DeviceContext,
+    color: &D2D1_COLOR_F,
+) -> Option<ID2D1SolidColorBrush> {
+    let key = ctx.as_raw() as usize;
+    SOLID_BRUSH.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some((cached_key, brush)) = guard.as_ref()
+            && *cached_key == key
+        {
+            unsafe { brush.SetColor(color) };
+            return Some(brush.clone());
+        }
+        let brush = unsafe { ctx.CreateSolidColorBrush(color, None).ok()? };
+        *guard = Some((key, brush.clone()));
+        Some(brush)
+    })
+}
+
+fn clear_solid_brush_for(key: usize) {
+    SOLID_BRUSH.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard.as_ref().is_some_and(|(k, _)| *k == key) {
+            *guard = None;
+        }
+    });
 }
 
 fn damage_rect(r: RectF, dx: f32, dy: f32, w: u32, h: u32) -> Option<RECT> {

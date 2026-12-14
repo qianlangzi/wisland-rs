@@ -457,6 +457,7 @@ fn main() {
     // Background Tokio runtime for non-blocking network services (Stocks, Weather, Translate, Clash).
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        .max_blocking_threads(6)
         .enable_all()
         .build()
         .expect("tokio runtime");
@@ -602,7 +603,8 @@ fn main() {
     let mut running = true;
     let mut passthrough = isl_cfg.passthrough;
     let mut base_view = compact.mode;
-    let mut interaction_period = animation_period(window.refresh_hz());
+    let mut display_hz = window.refresh_hz().clamp(24, 1000);
+    let mut interaction_period = animation_period(display_hz);
     let mut last_tick = Instant::now();
     let mut previous_animation = false;
     let mut geometry_in_motion = false;
@@ -710,10 +712,11 @@ fn main() {
             loops += 1;
         }
         // The time spent waiting on a static screen predates the input that
-        // starts a new animation. Do not skip its first 50 ms on wake.
+        // starts a new animation. Match the native display refresh step on wake.
+        let wake_dt = (1.0 / display_hz as f32).min(1. / 60.);
         let dt = (now - last_tick)
             .as_secs_f32()
-            .clamp(0.001, if previous_animation { 0.05 } else { 1. / 60. });
+            .clamp(0.001, if previous_animation { 0.05 } else { wake_dt });
         last_tick = now;
         compact.anim_time_s = t_start.elapsed().as_secs_f32();
 
@@ -2759,7 +2762,8 @@ fn main() {
                     }
                 }
                 WinEvent::DpiChanged { scale: new_dpi } => {
-                    interaction_period = animation_period(window.refresh_hz());
+                    display_hz = window.refresh_hz().clamp(24, 1000);
+                    interaction_period = animation_period(display_hz);
                     let (pw, ph) = window.physical_size();
                     renderer.resize(pw, ph, new_dpi);
                     dirty = true;
@@ -3732,7 +3736,11 @@ fn main() {
                 compact.media_playing,
                 peak_now,
             );
-            let pet_changed = !geom.expanded || frame.visibly_differs(&expanded.home);
+            let pet_changed = if geom.expanded {
+                frame.visibly_differs(&expanded.home)
+            } else {
+                frame.visibly_differs_compact(&compact)
+            };
             if pet_changed {
                 frame.apply_home(&mut expanded.home);
                 frame.apply_compact(&mut compact);

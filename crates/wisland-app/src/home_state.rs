@@ -218,6 +218,18 @@ impl PetFrame {
             || (self.mood == PetMood::Love && (self.pulse - home.pet_pulse).abs() >= 0.01)
     }
 
+    pub fn visibly_differs_compact(self, compact: &CompactRenderState) -> bool {
+        let surprise = if self.mood == PetMood::Surprise {
+            self.expression
+        } else {
+            0.0
+        };
+        (self.look.0 - compact.pet_look.0).abs() >= 0.005
+            || (self.look.1 - compact.pet_look.1).abs() >= 0.005
+            || (self.blink - compact.pet_blink).abs() >= 0.002
+            || (surprise - compact.pet_surprise).abs() >= 0.002
+    }
+
     pub fn apply_home(self, home: &mut HomeView) {
         home.pet_mood = self.mood;
         home.pet_expression = self.expression;

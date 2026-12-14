@@ -1803,7 +1803,7 @@ fn fill_rounded(ctx: &ID2D1DeviceContext, r: RectF, radius: f32, color: D2D1_COL
         radiusY: radius,
     };
     unsafe {
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.FillRoundedRectangle(&rr, &b);
         }
     }
@@ -1829,7 +1829,7 @@ fn draw_text_aligned(
     };
     unsafe {
         let _ = fmt.SetTextAlignment(align);
-        if let Ok(b) = ctx.CreateSolidColorBrush(&color, None) {
+        if let Some(b) = crate::d2d::solid_brush(ctx, &color) {
             ctx.DrawText(
                 &wide,
                 fmt,
