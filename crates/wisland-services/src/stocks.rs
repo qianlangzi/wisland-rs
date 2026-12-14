@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StockQuote {
@@ -122,11 +121,9 @@ pub struct StockService {
 
 impl StockService {
     pub fn new() -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(6))
-            .build()?;
-        Ok(Self { client })
+        Ok(Self {
+            client: crate::shared_http_client(),
+        })
     }
 
     /// Fetches available quotes in watchlist order, skipping invalid or missing symbols.

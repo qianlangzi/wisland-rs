@@ -14,18 +14,27 @@ pub fn matches(app: &str) -> bool {
 }
 
 // Finding a control in every hidden tool window can block the media worker
-// for hundreds of milliseconds. Check cheap window state before invoking UIA.
+// for hundreds of milliseconds. Prefer the visible main window (including when
+// minimized to taskbar, where IsWindowVisible is still true) before scanning
+// hidden helper windows.
 fn visible_player() -> Option<HWND> {
     let mut child = HWND::default();
+    let mut minimized = None;
     unsafe {
         loop {
-            child = FindWindowExW(HWND::default(), child, w!("kugou_ui"), PCWSTR::null()).ok()?;
+            let Ok(next) = FindWindowExW(HWND::default(), child, w!("kugou_ui"), PCWSTR::null())
+            else {
+                return minimized;
+            };
+            child = next;
             if IsWindowVisible(child).as_bool()
-                && !IsIconic(child).as_bool()
                 && crate::notify::exe_name_of_hwnd(child.0 as isize)
                     .eq_ignore_ascii_case("kugou.exe")
             {
-                return Some(child);
+                if !IsIconic(child).as_bool() {
+                    return Some(child);
+                }
+                minimized.get_or_insert(child);
             }
         }
     }
@@ -35,8 +44,10 @@ fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeVa
     unsafe {
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        automation.SetConnectionTimeout(300)?;
-        automation.SetTransactionTimeout(300)?;
+        // Initial UIA descendant walk on KuGou's main window takes ~400-800ms
+        // when minimized; 300ms timed out every attempt before caching the slider.
+        automation.SetConnectionTimeout(1500)?;
+        automation.SetTransactionTimeout(1500)?;
         let kind = automation.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
             &VARIANT::from(UIA_SliderControlTypeId.0),

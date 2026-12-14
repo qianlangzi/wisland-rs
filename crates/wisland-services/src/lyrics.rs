@@ -198,7 +198,7 @@ impl LyricsService {
             )
             .collect();
         Self {
-            client: Client::new(),
+            client: crate::shared_http_client(),
             sources,
             custom_url: custom_url.trim().into(),
             cache: Mutex::default(),

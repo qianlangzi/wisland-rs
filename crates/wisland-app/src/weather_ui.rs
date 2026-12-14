@@ -443,12 +443,7 @@ struct ClientWeather(reqwest::Client);
 
 impl ClientWeather {
     fn new() -> Option<Self> {
-        Some(Self(
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(8))
-                .build()
-                .ok()?,
-        ))
+        Some(Self(wisland_services::shared_http_client()))
     }
 
     async fn geocode(&self, name: &str) -> Option<(f64, f64)> {
