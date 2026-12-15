@@ -1,10 +1,7 @@
-use std::mem::size_of;
 use std::sync::Once;
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DwmSetWindowAttribute,
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{
@@ -12,9 +9,11 @@ use windows::Win32::System::Com::{
     CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{SetWindowTheme, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    EnableWindow, GetKeyState, IsWindowEnabled, ReleaseCapture, SetFocus, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::Shell::{
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
@@ -44,7 +43,7 @@ enum HoverTarget {
 struct DialogPalette {
     bg: COLORREF,
     surface: COLORREF,
-    border: COLORREF,
+    footer: COLORREF,
     input_border: COLORREF,
     text: COLORREF,
     text_muted: COLORREF,
@@ -60,33 +59,33 @@ impl DialogPalette {
     fn for_theme(dark: bool) -> Self {
         if dark {
             Self {
-                bg: rgb(28, 30, 38),
-                surface: rgb(22, 24, 31),
-                border: rgb(56, 62, 78),
-                input_border: rgb(64, 71, 89),
-                text: rgb(244, 246, 250),
-                text_muted: rgb(156, 163, 178),
-                btn_secondary: rgb(42, 46, 58),
-                btn_secondary_hover: rgb(54, 60, 76),
-                btn_primary: rgb(59, 130, 246),
-                btn_primary_hover: rgb(79, 146, 252),
-                btn_primary_fg: rgb(255, 255, 255),
-                close_hover: rgb(54, 58, 72),
+                bg: rgb(42, 46, 53),
+                surface: rgb(32, 34, 38),
+                footer: rgb(36, 38, 42),
+                input_border: rgb(72, 75, 80),
+                text: rgb(248, 249, 251),
+                text_muted: rgb(198, 202, 210),
+                btn_secondary: rgb(53, 56, 61),
+                btn_secondary_hover: rgb(65, 68, 74),
+                btn_primary: rgb(96, 205, 255),
+                btn_primary_hover: rgb(87, 188, 235),
+                btn_primary_fg: rgb(19, 30, 36),
+                close_hover: rgb(196, 43, 28),
             }
         } else {
             Self {
-                bg: rgb(247, 248, 252),
+                bg: rgb(248, 251, 255),
                 surface: rgb(255, 255, 255),
-                border: rgb(214, 220, 232),
-                input_border: rgb(202, 210, 226),
-                text: rgb(22, 24, 32),
-                text_muted: rgb(104, 112, 128),
-                btn_secondary: rgb(232, 236, 244),
-                btn_secondary_hover: rgb(220, 226, 238),
-                btn_primary: rgb(47, 111, 224),
-                btn_primary_hover: rgb(62, 126, 238),
+                footer: rgb(240, 243, 247),
+                input_border: rgb(211, 216, 222),
+                text: rgb(27, 30, 34),
+                text_muted: rgb(83, 90, 99),
+                btn_secondary: rgb(255, 255, 255),
+                btn_secondary_hover: rgb(245, 247, 250),
+                btn_primary: rgb(0, 103, 192),
+                btn_primary_hover: rgb(24, 116, 196),
                 btn_primary_fg: rgb(255, 255, 255),
-                close_hover: rgb(230, 234, 242),
+                close_hover: rgb(196, 43, 28),
             }
         }
     }
@@ -94,6 +93,8 @@ impl DialogPalette {
 
 struct DialogState {
     title: String,
+    hint: String,
+    glass: bool,
     initial: Vec<u16>,
     result_text: Option<String>,
     multiline: bool,
@@ -136,15 +137,40 @@ impl Drop for DialogState {
 }
 
 pub fn prompt_text(owner: isize, title: &str, initial: &str, multiline: bool) -> Option<String> {
-    text_dialog(owner, title, initial, multiline, false, false)
+    let hint = if multiline {
+        "按 Enter 换行，按 Ctrl + Enter 确定。"
+    } else {
+        ""
+    };
+    text_dialog(owner, title, initial, multiline, false, false, hint)
+}
+
+pub fn prompt_list(owner: isize, title: &str, initial: &str) -> Option<String> {
+    text_dialog(
+        owner,
+        title,
+        initial,
+        true,
+        false,
+        false,
+        "每行一项，按 Ctrl + Enter 确定。",
+    )
 }
 
 pub fn prompt_secret(owner: isize, title: &str) -> Option<String> {
-    text_dialog(owner, title, "", false, true, false)
+    text_dialog(
+        owner,
+        title,
+        "",
+        false,
+        true,
+        false,
+        "留空并确定将清除已保存的值。",
+    )
 }
 
 pub fn view_text(owner: isize, title: &str, text: &str) {
-    let _ = text_dialog(owner, title, text, true, false, true);
+    let _ = text_dialog(owner, title, text, true, false, true, "");
 }
 
 pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
@@ -198,7 +224,7 @@ fn create_ui_font(px: i32, weight: i32) -> HFONT {
         let mut lf = LOGFONTW {
             lfHeight: -px,
             lfWeight: weight,
-            lfQuality: CLEARTYPE_QUALITY,
+            lfQuality: ANTIALIASED_QUALITY,
             ..Default::default()
         };
         let name: Vec<u16> = "Microsoft YaHei UI".encode_utf16().collect();
@@ -214,18 +240,28 @@ fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
 
 fn compute_center_pos(owner: HWND, w: i32, h: i32) -> (i32, i32) {
     unsafe {
-        let mut work = RECT::default();
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some((&mut work as *mut RECT).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let nearest = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(nearest, &mut monitor).as_bool() {
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut monitor.rcWork as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        let work = monitor.rcWork;
         let mut cx = (work.left + work.right) / 2;
         let mut cy = (work.top + work.bottom) / 2;
         if !owner.is_invalid() {
             let mut r = RECT::default();
-            if GetWindowRect(owner, &mut r).is_ok() && (r.right - r.left) >= 240 && (r.bottom - r.top) >= 180 {
+            if GetWindowRect(owner, &mut r).is_ok()
+                && (r.right - r.left) >= 240
+                && (r.bottom - r.top) >= 180
+            {
                 cx = (r.left + r.right) / 2;
                 cy = (r.top + r.bottom) / 2;
             }
@@ -243,6 +279,7 @@ fn text_dialog(
     multiline: bool,
     password: bool,
     readonly: bool,
+    hint: &str,
 ) -> Option<String> {
     ensure_dialog_class();
     let owner_hwnd = HWND(owner as *mut _);
@@ -256,19 +293,24 @@ fn text_dialog(
     let scale = (dpi as f32 / 96.0).clamp(1.0, 2.5);
     let s = |v: f32| (v * scale).round() as i32;
 
-    let win_w = s(if multiline { 480.0 } else { 420.0 });
-    let win_h = s(if multiline { 336.0 } else { 164.0 });
+    let header_h = s(56.0);
+    let pad = s(24.0);
+    let input_top = header_h + if hint.is_empty() { 0 } else { s(24.0) };
+    let input_h = s(if multiline { 204.0 } else { 36.0 });
+    let win_w = s(if multiline { 520.0 } else { 420.0 });
+    let win_h = input_top + input_h + s(96.0);
     let (x, y) = compute_center_pos(owner_hwnd, win_w, win_h);
 
     let dark = popup_theme_dark();
     let pal = DialogPalette::for_theme(dark);
-
-    let header_h = s(44.0);
-    let pad = s(18.0);
     let btn_h = s(32.0);
-    let btn_w = s(78.0);
-    let btn_gap = s(10.0);
-    let footer_y = win_h - pad - btn_h;
+    let btn_gap = s(8.0);
+    let btn_w = if readonly {
+        win_w - 2 * pad
+    } else {
+        (win_w - 2 * pad - btn_gap) / 2
+    };
+    let footer_y = win_h - s(20.0) - btn_h;
 
     let close_sz = s(28.0);
     let close_rect = RECT {
@@ -279,9 +321,9 @@ fn text_dialog(
     };
     let input_frame = RECT {
         left: pad,
-        top: header_h + s(4.0),
+        top: input_top,
         right: win_w - pad,
-        bottom: footer_y - s(14.0),
+        bottom: input_top + input_h,
     };
     let ok_rect = RECT {
         left: win_w - pad - btn_w,
@@ -298,6 +340,8 @@ fn text_dialog(
 
     let mut state = Box::new(DialogState {
         title: title.to_string(),
+        hint: hint.to_string(),
+        glass: false,
         initial: initial.encode_utf16().take(MAX_TEXT).chain([0]).collect(),
         result_text: None,
         multiline,
@@ -306,9 +350,9 @@ fn text_dialog(
         dark,
         dpi_scale: scale,
         edit_hwnd: HWND::default(),
-        title_font: create_ui_font(s(14.0), FW_SEMIBOLD.0 as i32),
+        title_font: create_ui_font(s(18.0), FW_SEMIBOLD.0 as i32),
         body_font: create_ui_font(s(13.5), FW_NORMAL.0 as i32),
-        btn_font: create_ui_font(s(12.5), FW_MEDIUM.0 as i32),
+        btn_font: create_ui_font(s(13.0), FW_MEDIUM.0 as i32),
         edit_bg_brush: unsafe { CreateSolidBrush(pal.surface) },
         hover: HoverTarget::None,
         done: false,
@@ -329,7 +373,7 @@ fn text_dialog(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             DIALOG_CLASS,
             PCWSTR(title_w.as_ptr()),
-            WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE,
+            WS_POPUP | WS_CLIPCHILDREN,
             x,
             y,
             win_w,
@@ -342,21 +386,14 @@ fn text_dialog(
         .ok()?
     };
 
+    let disable_owner =
+        !owner_hwnd.is_invalid() && unsafe { IsWindowEnabled(owner_hwnd).as_bool() };
     unsafe {
-        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-        );
-        let border_col = pal.border.0;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&border_col as *const u32).cast(),
-            size_of::<u32>() as u32,
-        );
+        if disable_owner {
+            let _ = EnableWindow(owner_hwnd, false);
+        }
+        state.glass = crate::material::acrylic(hwnd, dark, input_top);
+        let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         if !state.edit_hwnd.is_invalid() {
             let _ = SetFocus(state.edit_hwnd);
@@ -398,6 +435,9 @@ fn text_dialog(
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if disable_owner {
+            let _ = EnableWindow(owner_hwnd, true);
+        }
         let _ = DestroyWindow(hwnd);
     }
 
@@ -436,7 +476,14 @@ fn fill_round_rect(hdc: HDC, r: RECT, rad: i32, fill: COLORREF, stroke: Option<C
     }
 }
 
-fn draw_centered_text(hdc: HDC, r: RECT, text: &str, font: HFONT, color: COLORREF, left_align: bool) {
+fn draw_centered_text(
+    hdc: HDC,
+    r: RECT,
+    text: &str,
+    font: HFONT,
+    color: COLORREF,
+    left_align: bool,
+) {
     unsafe {
         let old_f = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT);
@@ -453,12 +500,7 @@ fn draw_centered_text(hdc: HDC, r: RECT, text: &str, font: HFONT, color: COLORRE
     }
 }
 
-unsafe extern "system" fn dialog_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == WM_NCCREATE {
             let cs = &*(lp.0 as *const CREATESTRUCTW);
@@ -476,10 +518,11 @@ unsafe extern "system" fn dialog_wnd_proc(
         match msg {
             WM_CREATE => {
                 let inset_x = s(10.0);
-                let inset_y = if state.multiline { s(8.0) } else { s(11.0) };
+                let inset_y = if state.multiline { s(10.0) } else { s(8.0) };
                 let mut edit_style = (WS_CHILD | WS_VISIBLE | WS_TABSTOP).0;
                 if state.multiline {
-                    edit_style |= (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0;
+                    edit_style |=
+                        (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0;
                 } else {
                     edit_style |= ES_AUTOHSCROLL as u32;
                 }
@@ -509,7 +552,15 @@ unsafe extern "system" fn dialog_wnd_proc(
                     None,
                 ) {
                     state.edit_hwnd = edit;
-                    SendMessageW(edit, WM_SETFONT, WPARAM(state.body_font.0 as usize), LPARAM(1));
+                    if state.multiline && state.dark {
+                        let _ = SetWindowTheme(edit, w!("DarkMode_Explorer"), None);
+                    }
+                    SendMessageW(
+                        edit,
+                        WM_SETFONT,
+                        WPARAM(state.body_font.0 as usize),
+                        LPARAM(1),
+                    );
                     const EM_SETLIMITTEXT: u32 = 0x00C5;
                     SendMessageW(edit, EM_SETLIMITTEXT, WPARAM(MAX_TEXT), LPARAM(0));
                 }
@@ -527,70 +578,142 @@ unsafe extern "system" fn dialog_wnd_proc(
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                let bg_brush = CreateSolidBrush(pal.bg);
-                FillRect(hdc, &rc, bg_brush);
-                let _ = DeleteObject(bg_brush);
-
-                // Title
-                let title_r = RECT {
-                    left: s(18.0),
-                    top: 0,
-                    right: state.close_rect.left - s(8.0),
-                    bottom: state.header_h,
-                };
-                draw_centered_text(hdc, title_r, &state.title, state.title_font, pal.text, true);
-
-                // Close button
-                if state.hover == HoverTarget::Close {
-                    fill_round_rect(hdc, state.close_rect, s(8.0), pal.close_hover, None);
-                }
-                draw_centered_text(
+                crate::material::paint_popup(
                     hdc,
-                    state.close_rect,
-                    "×",
-                    state.title_font,
-                    if state.hover == HoverTarget::Close {
-                        pal.text
+                    rc,
+                    pal.bg,
+                    if state.glass {
+                        state.input_frame.top
                     } else {
-                        pal.text_muted
+                        0
                     },
-                    false,
-                );
+                    |hdc| {
+                        let footer = RECT {
+                            top: state.ok_rect.top - s(20.0),
+                            ..rc
+                        };
+                        crate::material::fill(hdc, footer, pal.footer);
+                        crate::material::fill(
+                            hdc,
+                            RECT {
+                                bottom: footer.top + 1,
+                                ..footer
+                            },
+                            pal.input_border,
+                        );
 
-                // Input rounded surface container
-                fill_round_rect(
-                    hdc,
-                    state.input_frame,
-                    s(10.0),
-                    pal.surface,
-                    Some(pal.input_border),
-                );
+                        // Title
+                        let title_r = RECT {
+                            left: state.input_frame.left,
+                            top: 0,
+                            right: state.close_rect.left - s(8.0),
+                            bottom: state.header_h,
+                        };
+                        draw_centered_text(
+                            hdc,
+                            title_r,
+                            &state.title,
+                            state.title_font,
+                            pal.text,
+                            true,
+                        );
 
-                // Footer buttons
-                if !state.readonly {
-                    let cancel_bg = if state.hover == HoverTarget::Cancel {
-                        pal.btn_secondary_hover
-                    } else {
-                        pal.btn_secondary
-                    };
-                    fill_round_rect(hdc, state.cancel_rect, s(9.0), cancel_bg, None);
-                    draw_centered_text(hdc, state.cancel_rect, "取消", state.btn_font, pal.text, false);
-                }
-                let ok_bg = if state.hover == HoverTarget::Ok {
-                    pal.btn_primary_hover
-                } else {
-                    pal.btn_primary
-                };
-                fill_round_rect(hdc, state.ok_rect, s(9.0), ok_bg, None);
-                draw_centered_text(
-                    hdc,
-                    state.ok_rect,
-                    if state.readonly { "关闭" } else { "确定" },
-                    state.btn_font,
-                    pal.btn_primary_fg,
-                    false,
-                );
+                        if !state.hint.is_empty() {
+                            let hint = RECT {
+                                top: state.header_h - s(10.0),
+                                bottom: state.input_frame.top - s(10.0),
+                                right: state.input_frame.right,
+                                ..title_r
+                            };
+                            draw_centered_text(
+                                hdc,
+                                hint,
+                                &state.hint,
+                                state.btn_font,
+                                pal.text_muted,
+                                true,
+                            );
+                        }
 
+                        // Close button
+                        if state.hover == HoverTarget::Close {
+                            fill_round_rect(hdc, state.close_rect, s(4.0), pal.close_hover, None);
+                        }
+                        draw_centered_text(
+                            hdc,
+                            state.close_rect,
+                            "×",
+                            state.title_font,
+                            if state.hover == HoverTarget::Close {
+                                rgb(255, 255, 255)
+                            } else {
+                                pal.text_muted
+                            },
+                            false,
+                        );
+
+                        // Input rounded surface container
+                        fill_round_rect(
+                            hdc,
+                            state.input_frame,
+                            s(4.0),
+                            pal.surface,
+                            Some(pal.input_border),
+                        );
+
+                        if !state.readonly
+                            && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
+                                == state.edit_hwnd
+                        {
+                            let frame = state.input_frame;
+                            let line = RECT {
+                                left: frame.left + s(2.0),
+                                top: frame.bottom - s(2.0),
+                                right: frame.right - s(2.0),
+                                bottom: frame.bottom,
+                            };
+                            fill_round_rect(hdc, line, s(1.0), pal.btn_primary, None);
+                        }
+
+                        // Footer buttons
+                        if !state.readonly {
+                            let cancel_bg = if state.hover == HoverTarget::Cancel {
+                                pal.btn_secondary_hover
+                            } else {
+                                pal.btn_secondary
+                            };
+                            fill_round_rect(
+                                hdc,
+                                state.cancel_rect,
+                                s(4.0),
+                                cancel_bg,
+                                Some(pal.input_border),
+                            );
+                            draw_centered_text(
+                                hdc,
+                                state.cancel_rect,
+                                "取消",
+                                state.btn_font,
+                                pal.text,
+                                false,
+                            );
+                        }
+                        let ok_bg = if state.hover == HoverTarget::Ok {
+                            pal.btn_primary_hover
+                        } else {
+                            pal.btn_primary
+                        };
+                        fill_round_rect(hdc, state.ok_rect, s(4.0), ok_bg, None);
+                        draw_centered_text(
+                            hdc,
+                            state.ok_rect,
+                            if state.readonly { "关闭" } else { "确定" },
+                            state.btn_font,
+                            pal.btn_primary_fg,
+                            false,
+                        );
+                    },
+                );
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
@@ -607,9 +730,22 @@ unsafe extern "system" fn dialog_wnd_proc(
                     HoverTarget::None
                 };
                 if next != state.hover {
+                    if next != HoverTarget::None {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        });
+                    }
                     state.hover = next;
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                state.hover = HoverTarget::None;
+                let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -624,8 +760,20 @@ unsafe extern "system" fn dialog_wnd_proc(
                     accept_dialog(hwnd, state);
                 } else if y < state.header_h {
                     let _ = ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                    SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        WPARAM(HTCAPTION as usize),
+                        LPARAM(0),
+                    );
                 }
+                LRESULT(0)
+            }
+            WM_COMMAND
+                if wp.0 as i32 & 0xffff == EDIT_ID
+                    && matches!((wp.0 >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) =>
+            {
+                let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
             WM_COMMAND if wp.0 as u16 == IDOK.0 as u16 => {

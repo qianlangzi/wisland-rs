@@ -6,8 +6,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_BLACK,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
@@ -129,9 +129,21 @@ impl CompactRenderState {
         }
         let rect = self.media_play_rect(body, edge);
         let (left, right, top, bottom) = if edge.is_horizontal() {
-            (rect.x - 6.0, (rect.x + rect.w + 8.0).max(body.x + body.w), rect.y - 8.0, rect.y + rect.h + 8.0)
+            let right = if self.badges.is_empty() {
+                (rect.x + rect.w + 8.0).max(body.x + body.w)
+            } else {
+                // Stop before the notification badges rendered to the right of the play button.
+                rect.x + rect.w + 2.0
+            };
+            (rect.x - 6.0, right, rect.y - 8.0, rect.y + rect.h + 8.0)
         } else {
-            (rect.x - 8.0, rect.x + rect.w + 8.0, rect.y - 6.0, (rect.y + rect.h + 8.0).max(body.y + body.h))
+            let bottom = if self.badges.is_empty() {
+                (rect.y + rect.h + 8.0).max(body.y + body.h)
+            } else {
+                // Stop before the vertical notification badge column rendered below the play button.
+                rect.y + rect.h + 2.0
+            };
+            (rect.x - 8.0, rect.x + rect.w + 8.0, rect.y - 6.0, bottom)
         };
         (left..=right).contains(&point.x) && (top..=bottom).contains(&point.y)
     }
@@ -256,6 +268,8 @@ impl CompactRenderState {
 pub struct TextFormats {
     pub(crate) gradients: std::rc::Rc<std::cell::RefCell<crate::d2d::GradientCache>>,
     side_caption: side_caption::SideCaption,
+    raised_clock: bool,
+    pub settings_title: IDWriteTextFormat,
     pub time_bold: IDWriteTextFormat,
     pub nav_bold: IDWriteTextFormat,
     pub home_track: IDWriteTextFormat,
@@ -283,54 +297,86 @@ pub struct TextFormats {
     pub icon_hero: IDWriteTextFormat,
 }
 
-impl TextFormats {
-    fn resolve_family<'a>(dwrite: &IDWriteFactory, candidates: &[&'a str], fallback: &'a str) -> &'a str {
-        let mut coll = None;
-        if unsafe { dwrite.GetSystemFontCollection(&mut coll, false) }.is_ok()
-            && let Some(coll) = coll
-        {
-            for &name in candidates {
-                let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-                let mut idx = 0u32;
-                let mut exists = windows::Win32::Foundation::BOOL(0);
-                if unsafe { coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists) }
-                    .is_ok()
-                    && exists.as_bool()
-                {
-                    return name;
-                }
-            }
-        }
-        fallback
+/// Use the same font collection as CreateTextFormat, including per-user fonts.
+pub struct SystemFonts(windows::Win32::Graphics::DirectWrite::IDWriteFontCollection);
+
+impl SystemFonts {
+    pub fn current() -> windows::core::Result<Self> {
+        use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory};
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Self::load(&factory, true)
     }
 
-    pub fn new(dwrite: &IDWriteFactory, custom_family: &str) -> windows::core::Result<Self> {
-        let custom = custom_family.trim();
-        let ui_family = if !custom.is_empty() {
-            custom
-        } else {
-            Self::resolve_family(
-                dwrite,
-                &[
-                    "HarmonyOS Sans",
-                    "MiSans",
-                    "Segoe UI Variable Text",
-                    "Microsoft YaHei UI",
-                    "Segoe UI",
-                ],
-                "Microsoft YaHei UI",
-            )
+    fn load(factory: &IDWriteFactory, refresh: bool) -> windows::core::Result<Self> {
+        let mut fonts = None;
+        unsafe { factory.GetSystemFontCollection(&mut fonts, refresh)? };
+        fonts.map(Self).ok_or_else(windows::core::Error::from_win32)
+    }
+
+    fn index(&self, name: &str) -> Option<u32> {
+        if name.is_empty() || name.contains('\0') {
+            return None;
+        }
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let mut index = 0;
+        let mut exists = windows::Win32::Foundation::BOOL(0);
+        unsafe { self.0.FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists) }.ok()?;
+        exists.as_bool().then_some(index)
+    }
+
+    // Windows can group the GDI face "Arial Black" under Arial in DirectWrite.
+    fn grouped_black(&self, name: &str) -> bool {
+        if !name.eq_ignore_ascii_case("Arial Black") || self.index(name).is_some() {
+            return false;
+        }
+        let Some(index) = self.index("Arial") else {
+            return false;
         };
-        let num_family = if !custom.is_empty() {
-            custom
+        unsafe {
+            self.0.GetFontFamily(index)
+                .and_then(|family| family.GetFirstMatchingFont(
+                    DWRITE_FONT_WEIGHT_BLACK, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                ))
+                .is_ok_and(|font| font.GetWeight() == DWRITE_FONT_WEIGHT_BLACK)
+        }
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.index(name).is_some() || self.grouped_black(name)
+    }
+}
+
+impl TextFormats {
+    pub fn new(dwrite: &IDWriteFactory, custom_family: &str) -> windows::core::Result<Self> {
+        let fonts = SystemFonts::load(dwrite, false).ok();
+        let custom = custom_family.trim();
+        let resolve = |names: &[&'static str], fallback: &'static str| {
+            names.iter().copied().find(|name| fonts.as_ref().is_some_and(|f| f.contains(name)))
+                .unwrap_or(fallback)
+        };
+        let grouped_black = fonts.as_ref().is_some_and(|f| f.grouped_black(custom));
+        let (ui_family, num_family) = if grouped_black {
+            ("Arial", "Arial")
+        } else if fonts.as_ref().is_some_and(|f| f.contains(custom)) {
+            (custom, custom)
         } else {
-            Self::resolve_family(
-                dwrite,
-                &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
-                "Segoe UI Variable Display",
+            (
+                resolve(
+                    &["HarmonyOS Sans", "MiSans", "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI"],
+                    "Microsoft YaHei UI",
+                ),
+                resolve(
+                    &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
+                    "Segoe UI Variable Display",
+                ),
             )
         };
         let make = |family: &str, size: f32, weight| -> windows::core::Result<IDWriteTextFormat> {
+            let weight = if grouped_black && family == "Arial" {
+                DWRITE_FONT_WEIGHT_BLACK
+            } else {
+                weight
+            };
             let fam_w: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
             let fmt = unsafe {
                 dwrite.CreateTextFormat(
@@ -377,6 +423,9 @@ impl TextFormats {
             home_track,
             clip_body,
             home_number: make(num_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            raised_clock: grouped_black || ["华文琥珀", "STHupo", "Arial Black"]
+                .iter().any(|family| family.eq_ignore_ascii_case(ui_family)),
+            settings_title: make(ui_family, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
             time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_BOLD)?,
             nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_BOLD)?,
             title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_BOLD)?,
@@ -437,6 +486,39 @@ fn draw_text(
             );
         }
     }
+}
+
+fn draw_clock(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    time: &str,
+    rect: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+    vertical: bool,
+) {
+    let (font, align) = if vertical {
+        (&formats.nav_bold, DWRITE_TEXT_ALIGNMENT_CENTER)
+    } else {
+        (&formats.time_bold, DWRITE_TEXT_ALIGNMENT_LEADING)
+    };
+    // A short, stepped extrusion on the display digits only, keeping body text crisp.
+    if formats.raised_clock {
+        let shade = if color.r + color.g + color.b < 0.6 {
+            Rgba::rgb(0x71819A)
+        } else {
+            Rgba::rgb(0x17223C)
+        };
+        for offset in [1.5, 0.75] {
+            let layer = D2D_RECT_F {
+                left: rect.left + offset,
+                top: rect.top + offset,
+                right: rect.right + offset,
+                bottom: rect.bottom + offset,
+            };
+            draw_text(ctx, font, time, layer, d2d_color(shade, color.a * 0.65), align);
+        }
+    }
+    draw_text(ctx, font, time, rect, color, align);
 }
 
 /// Renders the Wisland compact pill content (Clock / Pet / Media / Volume / Activity)
@@ -543,9 +625,9 @@ fn paint_compact_body(
     match state.mode {
         CompactViewMode::Clock => {
             // Left: bold HH:MM
-            draw_text(
+            draw_clock(
                 ctx,
-                &formats.time_bold,
+                formats,
                 &state.time_text,
                 D2D_RECT_F {
                     left: body.x + 18.0,
@@ -554,7 +636,7 @@ fn paint_compact_body(
                     bottom: body.y + body.h,
                 },
                 text1,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
             );
 
             // Center: unread notification source brand chips
@@ -897,9 +979,9 @@ fn paint_compact_vertical(
             let block =
                 18.0 + if n > 0 { 5.0 + strip } else { 0.0 } + if has_w { 19.0 } else { 0.0 };
             let y0 = body.y + (body.h - block) * 0.5;
-            draw_text(
+            draw_clock(
                 ctx,
-                &formats.nav_bold,
+                formats,
                 &state.time_text,
                 D2D_RECT_F {
                     left: body.x + 2.0,
@@ -908,7 +990,7 @@ fn paint_compact_vertical(
                     bottom: y0 + 18.0,
                 },
                 text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
+                true,
             );
             let mut cur_y = y0 + 22.0;
             for kind in state.badges.iter().take(6) {

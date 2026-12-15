@@ -15,6 +15,19 @@ impl Rgba {
         Self::new((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
     }
 
+    pub fn from_hex(value: &str) -> Option<Self> {
+        let text = value.trim();
+        let hex = text.strip_prefix('#').unwrap_or(text);
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok().map(Self::rgb)
+    }
+
+    pub fn to_hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
     pub fn to_f32_array(self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a].map(|channel| channel as f32 / 255.0)
     }

@@ -146,17 +146,19 @@ fn main() {
             work.y + work.h * pos_frac,
         )
     };
-    let high_performance = isl_cfg
-        .gpu_preference
-        .eq_ignore_ascii_case("high_performance");
     let preference = config.get_str("island.renderer").unwrap_or("auto");
     let force_gpu = std::env::args().any(|arg| arg == "--gpu");
     let gpu_pref = if preference == "warp" && !force_gpu {
         GpuPreference::Software
-    } else if high_performance {
+    } else if isl_cfg
+        .gpu_preference
+        .eq_ignore_ascii_case("high_performance")
+    {
         GpuPreference::HighPerformance
-    } else {
+    } else if isl_cfg.gpu_preference.eq_ignore_ascii_case("low_power") {
         GpuPreference::LowPower
+    } else {
+        GpuPreference::Auto
     };
     let mut create = |composition: bool| -> Result<_, Box<dyn std::error::Error>> {
         let window = if composition {
@@ -308,16 +310,14 @@ fn main() {
     let initial_geometry = placement.to_client(&geom);
     let paths = initial_geometry.build_paths();
     let initial_body = body_bounds(&initial_geometry);
-    let last_input_rgn = paths.bounds(initial_body);
-    if !renderer.is_layered() {
-        window.set_input_region(last_input_rgn);
-    }
+    let mut last_input_rgn = config_sync::InputRegion::default();
+    last_input_rgn.sync(&window, &initial_geometry, &paths, renderer.is_layered(), false);
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
         dpi_scale: dpi,
         body_rect: initial_body,
         paths: &paths,
-        palette: *theme.palette(),
+        palette: isl_cfg.island_palette(theme.palette()),
         edge: geom.edge,
         breath_color: kind_light_color("feishu"),
         breath_alpha: geom.breath_alpha.x,

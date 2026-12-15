@@ -207,6 +207,18 @@ mod pointer_tests {
             compact.media_playing = false;
             update_compact_hover(&mut compact, &geom, padded, &mut since, now + Duration::from_millis(200));
             assert_eq!(since, None);
+            // Hovering or clicking a notification badge next to the play button must not trigger playback.
+            let badge_pt = if edge.is_horizontal() {
+                PointF::new(body.x + body.w - 16.0, body.center().y)
+            } else {
+                PointF::new(body.center().x, body.y + body.h - 14.0)
+            };
+            assert!(!compact.in_play_zone(body, edge, badge_pt));
+            assert!(!compact.hit_play(body, edge, badge_pt));
+            assert_eq!(
+                play_target(&geom, &ExpandedRenderState::default(), &compact, badge_pt),
+                None
+            );
             compact.media_playing = true;
             compact.can_play_pause = true;
         }

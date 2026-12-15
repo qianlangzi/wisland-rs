@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use tracing::warn;
 use wisland_core::config::Config;
-use wisland_core::shape::{Edge, RectF};
+use wisland_core::shape::{Edge, PathCmd, RectF};
 use wisland_core::state::{
     BREATH_BAND, EXP_W, IslandGeometry, PAD,
 };
@@ -438,6 +438,51 @@ pub(crate) fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
     r
 }
 
+#[derive(Default)]
+pub(crate) enum InputRegion {
+    #[default]
+    Unrestricted,
+    Compact { path: Vec<PathCmd>, dpi: f32 },
+    Expanded(RectF),
+}
+
+impl InputRegion {
+    pub(crate) fn sync(
+        &mut self,
+        window: &IslandWindow,
+        geom: &IslandGeometry,
+        paths: &wisland_core::state::IslandPaths,
+        layered: bool,
+        animating: bool,
+    ) {
+        // A breathing glow can keep the springs active even when the body is
+        // stationary. Refresh only when the actual silhouette or DPI changes.
+        if !geom.expanded && geom.mode == wisland_core::state::IslandMode::Anchored
+            && paths.drip.is_none()
+        {
+            let dpi = window.dpi_scale();
+            if matches!(self, Self::Compact { path, dpi: old } if *old == dpi && *path == paths.body) {
+                return;
+            }
+            if window.set_compact_region(&paths.body) {
+                *self = Self::Compact { path: paths.body.clone(), dpi };
+                return;
+            }
+        } else if !layered && !animating {
+            let bounds = paths.bounds(body_bounds(geom));
+            if !matches!(self, Self::Expanded(old) if !needs_region_update(*old, bounds, false)) {
+                window.set_input_region(bounds);
+                *self = Self::Expanded(bounds);
+            }
+            return;
+        }
+        if !matches!(self, Self::Unrestricted) {
+            window.clear_input_region();
+            *self = Self::Unrestricted;
+        }
+    }
+}
+
 pub(crate) fn needs_region_update(old: RectF, next: RectF, moving: bool) -> bool {
     // The native region extends 20 DIP beyond these bounds. Keep at least
     // 10 DIP for the outer shadow, then tighten only on the settling frame.
@@ -538,7 +583,7 @@ impl AppState<'_> {
     }
     let panel_action = self.settings_panel
         .as_mut()
-        .and_then(|panel| panel.poll(&self.config, &self.config_path));
+        .and_then(|panel| panel.poll(&self.config, &self.config_path, self.theme.palette()));
     if let Some(action) = panel_action {
         let panel = self.settings_panel.as_mut().expect("open preferences");
         match action {
@@ -626,13 +671,12 @@ impl AppState<'_> {
                 self.placement.adjust_for_blockers(&self.window, &mut self.geom, next.pos as f32, false);
             }
             if next.font_family != self.isl_cfg.font_family {
-                if let Some(settings) = self.settings_panel.as_mut() {
-                    settings.refresh_font(&next.font_family);
-                }
                 if let Err(error) = self.renderer.set_font_family(&next.font_family) {
                     if let Some(settings) = self.settings_panel.as_mut() {
                         settings.status(format!("字体应用失败：{error}"));
                     }
+                } else {
+                    self.compact.label_width = self.renderer.measure_media_text(&self.compact.media_label);
                 }
             }
             if next.expand_mode != self.isl_cfg.expand_mode {

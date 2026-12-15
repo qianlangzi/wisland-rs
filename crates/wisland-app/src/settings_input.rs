@@ -10,14 +10,17 @@ use wisland_render::{
 };
 use wisland_services::translate::{builtin_platforms, validate_extra_headers};
 use wisland_win32::{
-    HotkeyManager, IslandWindow, TrayMenuItem, launch_app, parse_hotkey, prompt_secret, prompt_text,
+    HotkeyManager, IslandWindow, TrayMenuItem, launch_app, parse_hotkey, prompt_list,
+    prompt_secret, prompt_text,
 };
 
-use crate::{HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID};
+#[path = "typography.rs"]
+mod typography;
+
+use crate::{HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID};
 
 const HOTKEYS: &[(&str, &str, i32)] = &[
     ("hotkeys.toggle", "展开 / 收起", HOTKEY_TOGGLE_ID),
-    ("hotkeys.translate", "翻译剪贴板", HOTKEY_TRANSLATE_ID),
     ("hotkeys.clipboard", "打开剪贴板", HOTKEY_CLIPBOARD_ID),
     (
         "hotkeys.knowledge_capture",
@@ -76,6 +79,8 @@ const LOOK: &[Field] = &[
             ("sky", "晴空渐变"),
         ]),
     ),
+    ("island.font_family", "字体", Action),
+    ("island.font_color", "字体颜色", Action),
     (
         "island.motion",
         "动效风格",
@@ -87,15 +92,24 @@ const LOOK: &[Field] = &[
     ),
     (
         "island.renderer",
-        "渲染器（重启生效）",
+        "渲染后端（重启生效）",
         Choice(&[
             ("auto", "自动（优先 GPU）"),
+            ("gpu", "GPU 硬件加速"),
             ("warp", "低内存（WARP）"),
-            ("software", "兼容（分层窗口）"),
-            ("gpu", "GPU 加速"),
+            ("software", "兼容软件渲染"),
         ]),
     ),
-    ("island.font_family", "字体", Text),
+    (
+        "island.gpu_preference",
+        "显卡策略（重启生效）",
+        Choice(&[
+            ("auto", "自动（跟随桌面主显，推荐）"),
+            ("low_power", "核显节能"),
+            ("high_performance", "独显高性能"),
+        ]),
+    ),
+
     ("island.exclude_from_capture", "防截屏", Bool),
     ("island.blur_fps", "背景刷新率（帧/秒）", Integer(2, 30)),
     (
@@ -140,7 +154,6 @@ const LOOK: &[Field] = &[
             ("weather", "天气"),
             ("ctl", "控制"),
             ("clip", "剪贴板"),
-            ("trans", "翻译"),
             ("knowledge", "知识"),
         ]),
     ),
@@ -148,7 +161,6 @@ const LOOK: &[Field] = &[
 const MEDIA: &[Field] = &[
     ("media.auto_show", "开始播放时自动显示", Bool),
     ("media.lyrics", "显示滚动歌词", Bool),
-    ("media.netease_log", "网易云播放日志（兼容配置）", Bool),
     ("media.lyrics_sources", "歌词回退顺序", Text),
     ("media.lyrics_custom_url", "自定义歌词 API", Text),
     ("media.priority", "播放器识别顺序", List),
@@ -181,8 +193,6 @@ const NOTIFY: &[Field] = &[
     ),
     ("notify.popup.size", "弹窗大小（%）", Integer(70, 160)),
     ("dsh.enabled", "DeepSeek 桌面提醒", Bool),
-    ("dsh.include_subagents", "提醒子任务（兼容配置）", Bool),
-    ("dsh.skip_when_active", "前台时跳过（兼容配置）", Bool),
     ("dsh.body_chars", "正文长度", Integer(40, 240)),
     ("dsh.sessions_dir", "会话目录", Text),
     ("notify.open.qq", "QQ 路径", Text),
@@ -191,12 +201,6 @@ const NOTIFY: &[Field] = &[
     ("notify.open.feishu", "飞书路径", Text),
     ("notify.open.dingtalk", "钉钉路径", Text),
     ("notify.open.dsh", "DeepSeek 路径", Text),
-    (
-        "mail.interval_s",
-        "IMAP 检查间隔（兼容配置）",
-        Integer(30, 3600),
-    ),
-    ("mail.imap", "IMAP 账户（兼容配置）", Action),
 ];
 const STOCKS: &[Field] = &[
     ("stocks.watchlist", "自选股", List),
@@ -217,76 +221,6 @@ const WEATHER: &[Field] = &[
     ("weather.city", "默认城市", Text),
     ("weather.cities", "城市列表", Action),
     ("weather.pinned_city", "收起态绑定城市", Action),
-];
-const TRANSLATE: &[Field] = &[
-    ("translate.target_language", "目标语言", Action),
-    ("translate.platform", "平台", Action),
-    (
-        "translate.region",
-        "接口区域",
-        Choice(&[("cn", "国内站"), ("global", "国际站")]),
-    ),
-    ("translate.model", "模型", Action),
-    ("translate.api_key", "当前平台 API Key", Action),
-];
-const CUSTOM: &[Field] = &[
-    ("translate.base_url", "接口地址", Text),
-    (
-        "translate.custom_protocol",
-        "接口协议",
-        Choice(&[
-            ("openai", "OpenAI"),
-            ("anthropic", "Anthropic"),
-            ("gemini", "Gemini"),
-        ]),
-    ),
-    (
-        "translate.custom_auth",
-        "Anthropic 鉴权",
-        Choice(&[
-            ("x-api-key", "x-api-key"),
-            ("bearer", "Authorization: Bearer"),
-        ]),
-    ),
-    ("translate.custom_headers", "自定义请求头", Json(false)),
-];
-const LIVE: &[Field] = &[
-    (
-        "live.audio.source",
-        "采集来源",
-        Choice(&[("loopback", "系统声音"), ("mic", "麦克风")]),
-    ),
-    ("live.audio.device", "设备名", Text),
-    ("live.models_dir", "模型目录", Text),
-    ("live.vad.threshold", "静音检测阈值", Decimal(0.1, 0.9)),
-    (
-        "live.vad.min_silence_ms",
-        "最短静音（毫秒）",
-        Integer(100, 1500),
-    ),
-    (
-        "live.vad.min_speech_ms",
-        "最短语音（毫秒）",
-        Integer(100, 1000),
-    ),
-    ("live.asr.partial", "实时识别草稿", Bool),
-    (
-        "live.asr.draft_interval_ms",
-        "草稿刷新间隔（毫秒）",
-        Integer(200, 2000),
-    ),
-    ("live.asr.final_threads", "识别线程数", Integer(1, 16)),
-    ("live.asr.max_segment_s", "最长单句（秒）", Integer(3, 30)),
-    ("live.asr.context_prompt", "沿用上一句提示", Bool),
-    ("live.translate.enabled", "字幕翻译", Bool),
-    ("live.translate.live", "边说边译", Bool),
-    ("live.translate.context_lines", "上下文行数", Integer(0, 10)),
-    ("learn.deck", "Anki 牌组", Text),
-    ("learn.ankiconnect_url", "AnkiConnect 地址", Text),
-    ("learn.auto_sync", "同步到 Anki", Bool),
-    ("learn.screenshot", "保存单词配图", Bool),
-    ("learn.player_title", "播放器标题", Text),
-    ("learn.source", "单词卡来源", Text),
 ];
 const LAUNCHER: &[Field] = &[
     ("clipboard.max", "剪贴板保留条数", Integer(1, 100)),
@@ -324,13 +258,7 @@ const KNOWLEDGE: &[Field] = &[
 ];
 const SYSTEM: &[Field] = &[
     ("clash.config_dir", "Clash Verge 配置目录", Text),
-    (
-        "clash.proxy_port",
-        "代理端口（兼容配置）",
-        Integer(1, 65535),
-    ),
     ("clash.app", "Clash Verge 程序", Text),
-    ("brightness.twinkle", "Twinkle 路径（兼容配置）", Text),
 ];
 const ADVANCED: &[Field] = &[
     ("!open", "打开配置文件", Action),
@@ -364,12 +292,12 @@ impl Draft {
         }
     }
 
-    fn modified(&self) -> bool {
-        self.config != self.baseline
+    pub(crate) fn modified(&self) -> bool {
+        self.replace || self.config != self.baseline
     }
 }
 
-fn fields(category: &str, config: &Config) -> Vec<Field> {
+fn fields(category: &str, _config: &Config) -> Vec<Field> {
     match category {
         "look" => LOOK.to_vec(),
         "hotkeys" => HOTKEYS
@@ -380,14 +308,6 @@ fn fields(category: &str, config: &Config) -> Vec<Field> {
         "notify" => NOTIFY.to_vec(),
         "stocks" => STOCKS.to_vec(),
         "weather" => WEATHER.to_vec(),
-        "translate" => {
-            let mut rows = TRANSLATE.to_vec();
-            if config.get_bool("translate.custom_enabled") == Some(true) {
-                rows.extend_from_slice(CUSTOM);
-            }
-            rows
-        }
-        "live" => LIVE.to_vec(),
         "launcher" => LAUNCHER.to_vec(),
         "knowledge" => KNOWLEDGE.to_vec(),
         "system" => SYSTEM.to_vec(),
@@ -416,7 +336,7 @@ pub fn inline_text(key: &str, view: &SettingsViewState, draft: &Draft) -> Option
     let (_, _, input) = fields(category(view.category_idx), &draft.config)
         .into_iter()
         .find(|(field, _, _)| *field == key)?;
-    if !matches!(input, Text | Integer(..) | Decimal(..)) || key == "island.font_family" {
+    if !matches!(input, Text | Integer(..) | Decimal(..)) {
         return None;
     }
     let value = draft.config.get(key);
@@ -499,10 +419,10 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
             item.description = description(key);
             item.control = match input {
                 Bool => SettingControl::Toggle(cfg.get_bool(key).unwrap_or(false)),
-                Choice(_) | Toggles(_) | List | Json(_) => SettingControl::Select,
-                Action if !key.starts_with('!') && key != "translate.api_key" => {
-                    SettingControl::Select
-                }
+                Choice(_) | Toggles(_) => SettingControl::Select,
+                List | Json(_) | Secret => SettingControl::Dialog,
+                Action if key == "translate.api_key" => SettingControl::Dialog,
+                Action if !key.starts_with('!') => SettingControl::Select,
                 Action => SettingControl::Action,
                 _ => SettingControl::Text,
             };
@@ -570,9 +490,13 @@ fn description(key: &str) -> &'static str {
         "island.theme" => "跟随背景自动切换，或固定使用一套配色。",
         "island.motion" => "灵动保留完整动效；标准保留基础弹性；简约减少动效。",
         "island.renderer" => {
-            "所有模式均按原生分辨率绘制。自动模式优先 GPU 加速，低内存模式在高分屏上可能掉帧。"
+            "自动模式优先 GPU 硬件加速；WARP / 软件渲染内存极低，但高分屏动画可能掉帧。"
         }
-        "island.font_family" => "可选常用字体，也可以填写已安装的字体名称。",
+        "island.gpu_preference" => {
+            "自动模式跟随桌面主显示显卡，可避免双显卡同时加载与跨卡拷贝。"
+        }
+        "island.font_family" => "更改灵动岛字体，可预览或手动填写本机字体名称。",
+        "island.font_color" => "更改灵动岛文字颜色。默认黑色在深色主题下自动反白。",
         "island.blur_fps" => "背景变化的采样频率。",
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
@@ -605,9 +529,9 @@ fn description(key: &str) -> &'static str {
         "knowledge.organizer_enabled" => "新笔记按共同主题关联，导航写入 10 Knowledge Hub/Wisland 索引.md。",
         "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
         "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
-        "!import" => "导入的内容先进入草稿，点保存后生效。",
-        "!export" => "将当前草稿导出到本机的新配置文件。",
-        "!reset" => "使用出厂预设替换草稿，保存后应用。",
+        "!import" => "从本地 JSON 配置文件导入并立即生效。",
+        "!export" => "将当前配置导出到本机的新配置文件。",
+        "!reset" => "使用出厂预设替换当前配置并立即生效。",
         _ => "",
     }
 }
@@ -646,6 +570,8 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
                 .map_or(selected, |(_, label)| *label)
                 .into()
         }
+        ("island.font_family", _) => typography::font_label(raw.as_str().unwrap_or_default()),
+        ("island.font_color", _) => config.island().font_color.to_hex(),
         ("translate.platform", _) => {
             if config.get_bool("translate.custom_enabled") == Some(true) {
                 "自定义接口".into()
@@ -816,28 +742,13 @@ pub fn edit(
             }
         }
         "island.font_family" => {
-            let options = [
-                "默认字体",
-                "HarmonyOS Sans",
-                "MiSans",
-                "Microsoft YaHei UI",
-                "Segoe UI",
-                "手动填写",
-            ];
-            if let Some(index) = choose(owner, &options.map(str::to_owned)) {
-                let value = match index {
-                    0 => Some(String::new()),
-                    5 => prompt_text(
-                        owner.hwnd(),
-                        "本机字体名称",
-                        cfg.get_str(key).unwrap_or_default(),
-                        false,
-                    ),
-                    _ => Some(options[index].into()),
-                };
-                if let Some(value) = value {
-                    cfg.set(key, json!(value.trim()));
-                }
+            if let Some(name) = typography::choose_font(owner, cfg.get_str(key).unwrap_or_default())? {
+                cfg.set(key, json!(name));
+            }
+        }
+        "island.font_color" => {
+            if let Some(color) = typography::choose_color(owner, cfg.island().font_color)? {
+                cfg.set(key, json!(color.to_hex()));
             }
         }
         "weather.cities" => crate::weather_ui::edit_cities(owner, cfg)?,
@@ -911,7 +822,7 @@ pub fn edit(
             }
         }
         "translate.api_key" => {
-            if let Some(key) = prompt_secret(owner.hwnd(), "当前接口的 API Key，留空清除")
+            if let Some(key) = prompt_secret(owner.hwnd(), "当前接口的 API Key")
             {
                 cfg.set(&secret_key(cfg), json!(key.trim()));
             }
@@ -1018,7 +929,7 @@ fn field_value(
                 .collect::<Vec<_>>()
                 .join("\r\n");
             Ok(
-                prompt_text(owner.hwnd(), &format!("{label}，每行一项"), &initial, true).map(
+                prompt_list(owner.hwnd(), label, &initial).map(
                     |value| {
                         let mut seen = BTreeSet::new();
                         json!(
@@ -1047,7 +958,7 @@ fn field_value(
             }
             Ok(Some(value))
         }
-        Secret => Ok(prompt_secret(owner.hwnd(), &format!("{label}，留空清除"))
+        Secret => Ok(prompt_secret(owner.hwnd(), label)
             .map(|value| json!(value.trim()))),
         Text | Integer(..) | Decimal(..) => {
             let initial = if current.is_number() {
@@ -1390,17 +1301,25 @@ mod tests {
         };
         assert_eq!(count(LOOK, "island.theme"), Some(5));
         assert_eq!(count(LOOK, "island.motion"), Some(3));
+        assert_eq!(count(LOOK, "island.gpu_preference"), Some(3));
         assert_eq!(count(NOTIFY, "notify.popup.position"), Some(6));
-        for preset in builtin_platforms() {
-            let mut cfg = cfg.clone();
-            cfg.set("translate.platform", json!(preset.id));
-            assert!(
-                model_choices(&cfg)
-                    .iter()
-                    .any(|model| model == preset.default_model),
-                "{}",
-                preset.id
-            );
+    }
+
+    #[test]
+    fn stock_editors_use_dialogs_without_exposing_the_token() {
+        let mut cfg = Config::default();
+        cfg.set("stocks.research.api_token", json!("test-secret"));
+        let mut view = SettingsViewState {
+            category_idx: SETTINGS_CATEGORIES.iter().position(|c| c.0 == "stocks").unwrap(),
+            ..Default::default()
+        };
+        sync(None, &cfg, &mut view);
+        let draft = Draft::new(&cfg);
+        for key in ["stocks.research.api_token", "stocks.watchlist", "stocks.alerts"] {
+            let row = view.rows.iter().find(|r| r.key == key).unwrap();
+            assert_eq!(row.control, SettingControl::Dialog);
+            assert!(inline_text(key, &view, &draft).is_none());
+            assert!(!row.value.contains("test-secret"));
         }
     }
 
@@ -1409,9 +1328,6 @@ mod tests {
         let original = Config::default();
         let mut draft = Draft::new(&original);
         draft.config.set("island.theme", json!("sky"));
-        draft
-            .config
-            .set("translate.keys.kimi", json!("local-test-secret"));
         let mut active = original.clone();
         active.set("island.pos", json!(0.9));
         active.set("stocks.fund_code", json!("000001"));
@@ -1420,7 +1336,7 @@ mod tests {
         assert_eq!(result.get_str("stocks.fund_code"), Some("000001"));
         assert_eq!(result.get_str("island.theme"), Some("sky"));
         assert_ne!(result, draft.config);
-        draft.config.set("hotkeys.translate", json!("ctrl+ALT+i"));
+        draft.config.set("hotkeys.clipboard", json!("ctrl+ALT+i"));
         assert!(validate(&draft.config, &original).is_err());
     }
 }

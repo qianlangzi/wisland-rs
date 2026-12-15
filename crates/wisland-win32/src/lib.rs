@@ -9,6 +9,7 @@ pub mod hotkey;
 pub mod media;
 pub mod notify;
 pub mod system;
+mod material;
 mod text_dialog;
 pub mod tray;
 pub mod window;
@@ -43,7 +44,7 @@ pub use system::{
     query_brightness, query_foreground_state, query_radios, set_bluetooth_enabled, set_brightness,
     set_wifi_enabled,
 };
-pub use text_dialog::{pick_open_file, prompt_secret, prompt_text, view_text};
+pub use text_dialog::{pick_open_file, prompt_list, prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
     HitTestFn, IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,

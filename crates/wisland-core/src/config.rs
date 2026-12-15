@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 
 use crate::shape::Edge;
-use crate::theme::{MotionMode, ThemeMode};
+use crate::theme::{MotionMode, Palette, Rgba, ThemeMode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -171,6 +171,7 @@ pub struct IslandConfig {
     pub screen: u64,
     pub theme: ThemeMode,
     pub font_family: String,
+    pub font_color: Rgba,
     pub scale: f64,
     pub blur_fps: u64,
     pub exclude_from_capture: bool,
@@ -180,6 +181,17 @@ pub struct IslandConfig {
     pub motion: MotionMode,
     pub compact_view: String,
     pub gpu_preference: String,
+}
+
+impl IslandConfig {
+    pub fn island_palette(&self, theme: &Palette) -> Palette {
+        let mut palette = *theme;
+        // Keep the black default readable when automatic mode selects dark glass.
+        if !theme.dark || self.font_color != Rgba::rgb(0) {
+            palette.text = self.font_color;
+        }
+        palette
+    }
 }
 
 impl From<&Config> for IslandConfig {
@@ -193,6 +205,10 @@ impl From<&Config> for IslandConfig {
                 .get_str("island.font_family")
                 .unwrap_or_default()
                 .into(),
+            font_color: config
+                .get_str("island.font_color")
+                .and_then(Rgba::from_hex)
+                .unwrap_or(Rgba::rgb(0)),
             scale: config.get_f64("island.scale").unwrap_or(1.0),
             blur_fps: config.get_u64("island.blur_fps").unwrap_or(8),
             exclude_from_capture: config

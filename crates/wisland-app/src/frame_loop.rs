@@ -22,7 +22,7 @@ use wisland_win32::{AudioEndpoint, ClashSnapshot, ClipboardStore, HotkeyManager,
 use crate::backdrop;
 use crate::config_sync::{
     activation_task, body_bounds, breath_band_px, clear_unread_kind,
-    needs_region_update, save_tab_order, sync_clipboard_views, sync_knowledge_views, viewport_size,
+    InputRegion, save_tab_order, sync_clipboard_views, sync_knowledge_views, viewport_size,
 };
 use crate::home_state;
 use crate::input::{PointerPress, TabDragState, page_content_height};
@@ -55,7 +55,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) geom: IslandGeometry,
     pub(crate) hit_geom: Arc<Mutex<IslandGeometry>>,
     pub(crate) hotkeys: HotkeyManager,
-    pub(crate) last_input_rgn: RectF,
+    pub(crate) last_input_rgn: InputRegion,
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) tx: mpsc::UnboundedSender<AsyncMsg>,
     pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,
@@ -914,7 +914,6 @@ impl AppState<'_> {
         && self.placement.resize_window(&self.window, center, viewport);
     if resized {
         (self.win_w, self.win_h) = viewport;
-        self.last_input_rgn = RectF::default();
         self.dirty = true;
     }
     let motion_frame = animating || self.geom.mode != IslandMode::Anchored
@@ -1014,27 +1013,15 @@ impl AppState<'_> {
         let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0) * (1.0 - mini_blend);
         let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
-        let region = paths.bounds(bb);
-        // Avoid repeated SetWindowRgn calls during spring animation; clear
-        // once while moving (WM_NCHITTEST still enforces exact contour) and
-        // tighten once when settled.
-        if !self.renderer.is_layered() {
-            if animating {
-                if self.last_input_rgn.w > 0.0 || self.last_input_rgn.h > 0.0 {
-                    self.window.clear_input_region();
-                    self.last_input_rgn = RectF::default();
-                }
-            } else if needs_region_update(self.last_input_rgn, region, false) {
-                self.window.set_input_region(region);
-                self.last_input_rgn = region;
-            }
-        }
+        self.last_input_rgn.sync(
+            self.window, &local, &paths, self.renderer.is_layered(), animating,
+        );
         let frame = GlassFrame {
             viewport_logical: (self.win_w, self.win_h),
             dpi_scale: self.window.dpi_scale(),
             body_rect: bb,
             paths: &paths,
-            palette: *self.theme.palette(),
+            palette: self.isl_cfg.island_palette(self.theme.palette()),
             edge: self.geom.edge,
             breath_color: self.breath_color,
             breath_alpha: self.geom.breath_alpha.x,

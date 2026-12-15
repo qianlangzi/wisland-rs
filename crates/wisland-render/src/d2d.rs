@@ -32,7 +32,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_GPU_PREFERENCE_UNSPECIFIED, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice,
     IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
 };
@@ -66,7 +67,10 @@ pub enum RenderError {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GpuPreference {
-    /// Defaults to integrated GPU (Intel Arc Graphics) so dGPU stays asleep.
+    /// Follow the desktop/DWM primary display adapter (and Windows Graphics Settings)
+    /// so dual-GPU laptops avoid loading two GPU drivers and cross-adapter copies.
+    Auto,
+    /// Explicitly request the minimum-power integrated GPU.
     #[default]
     LowPower,
     HighPerformance,
@@ -1194,6 +1198,7 @@ fn select_dxgi_adapter(
             let adapter = unsafe { factory.EnumWarpAdapter()? };
             return Ok((factory, adapter, "DirectComposition WARP".into()));
         }
+        GpuPreference::Auto => DXGI_GPU_PREFERENCE_UNSPECIFIED,
         GpuPreference::LowPower => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
         GpuPreference::HighPerformance => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
     };

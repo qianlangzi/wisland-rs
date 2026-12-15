@@ -69,9 +69,10 @@ mod tests {
         let scrolled = crate::layout_settings_hit_zones(content, &view);
         let (_, row) = scrolled.row_actions.last().unwrap();
         assert_eq!(scrolled.hit_row_action(row.center()), Some("17"));
-        let save = scrolled.apply_btn.unwrap().center();
-        assert!(scrolled.hit_apply(save));
-        assert!(scrolled.hit_row_action(save).is_none());
+        assert!(scrolled.apply_btn.is_none());
+        let close = scrolled.close_btn.unwrap().center();
+        assert!(scrolled.hit_close(close));
+        assert!(scrolled.hit_row_action(close).is_none());
     }
 
     #[test]

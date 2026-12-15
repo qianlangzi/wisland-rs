@@ -7,7 +7,7 @@ use wisland_core::{
 };
 use wisland_render::{
     LiquidGlassRenderer, SETTINGS_CATEGORIES, SettingsViewState, layout_settings_hit_zones,
-    settings_view::{SETTINGS_H, SETTINGS_SIDE_W, SETTINGS_W},
+    settings_view::{SETTINGS_H, SETTINGS_SIDE_W, SETTINGS_W, SettingControl},
 };
 use wisland_win32::{DirectCompositionHost, IslandWindow, MouseButton, WinEvent};
 
@@ -26,6 +26,7 @@ pub struct SettingsPanel {
     pub draft: Draft,
     view: SettingsViewState,
     dirty: bool,
+    backdrop_dark: Option<bool>,
     pressed: Option<PointF>,
     select_all: bool,
 }
@@ -47,7 +48,14 @@ impl SettingsPanel {
         };
         let (x, y) = (work.x + (work.w - w) / 2.0, work.y + (work.h - h) / 2.0);
         window.set_position((x * dpi).round() as i32, (y * dpi).round() as i32);
-        let (surface, composition) = crate::secondary_surface(renderer, &window)?;
+        let (mut surface, composition) = crate::secondary_surface(renderer, &window)?;
+        // Decorative island fonts must not obscure the controls used to change them.
+        if config
+            .get_str("island.font_family")
+            .is_some_and(|name| !name.is_empty())
+        {
+            surface.set_font_family("")?;
+        }
         let draft = Draft::new(config);
         let mut view = SettingsViewState {
             category_idx: category,
@@ -64,6 +72,7 @@ impl SettingsPanel {
             draft,
             view,
             dirty: true,
+            backdrop_dark: None,
             pressed: None,
             select_all: false,
         })
@@ -88,7 +97,7 @@ impl SettingsPanel {
 
     pub fn saved(&mut self, config: &Config) {
         self.draft = Draft::new(config);
-        self.status("已保存并应用".into());
+        self.status("已自动保存".into());
         self.sync(config);
     }
 
@@ -96,18 +105,11 @@ impl SettingsPanel {
         self.view.category_idx
     }
 
-    pub fn refresh_font(&mut self, family: &str) {
-        if let Err(error) = self.surface.set_font_family(family) {
-            tracing::warn!(%error,"could not refresh preferences font");
-        }
-        self.dirty = true;
-    }
-
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }
 
-    pub fn poll(&mut self, config: &Config, path: &Path) -> Option<PanelAction> {
+    pub fn poll(&mut self, config: &Config, path: &Path, palette: &Palette) -> Option<PanelAction> {
         for event in self.window.pump_events() {
             let bounds = self.bounds();
             match event {
@@ -119,9 +121,8 @@ impl SettingsPanel {
                     self.dirty = true;
                 }
                 WinEvent::Quit => {
-                    if self.confirm_close() {
-                        return Some(PanelAction::Close);
-                    }
+                    let _ = self.finish_edit(config);
+                    return Some(PanelAction::Close);
                 }
                 WinEvent::Escape => {
                     if self.view.editing.take().is_some() {
@@ -131,7 +132,7 @@ impl SettingsPanel {
                         self.view.search_focused = false;
                         self.view.search.clear();
                         self.dirty = true;
-                    } else if self.confirm_close() {
+                    } else {
                         return Some(PanelAction::Close);
                     }
                 }
@@ -142,7 +143,9 @@ impl SettingsPanel {
                 }
                 WinEvent::TextInput(unit) if self.view.editing.is_some() => {
                     if matches!(unit, 9 | 13) {
-                        self.finish_edit(config);
+                        if self.finish_edit(config) && self.draft.modified() {
+                            return Some(PanelAction::Save);
+                        }
                     } else if let Some((_, text)) = self.view.editing.as_mut() {
                         match unit {
                             1 => self.select_all = true,
@@ -251,11 +254,13 @@ impl SettingsPanel {
                     }
                     let zones = layout_settings_hit_zones(bounds, &self.view);
                     if zones.hit_close(logical) && zones.hit_close(start) {
-                        if self.confirm_close() {
-                            return Some(PanelAction::Close);
-                        }
+                        let _ = self.finish_edit(config);
+                        return Some(PanelAction::Close);
                     } else if !self.finish_edit(config) {
                         continue;
+                    } else if self.draft.modified() {
+                        // Commit any finished inline edit immediately.
+                        return Some(PanelAction::Save);
                     } else if zones.hit_apply(logical) && zones.hit_apply(start) {
                         return Some(PanelAction::Save);
                     } else if zones.hit_open_config(logical) && zones.hit_open_config(start) {
@@ -281,7 +286,21 @@ impl SettingsPanel {
                                 self.select_all = true;
                                 self.view.status.clear();
                             } else {
+                                if self.view.rows.iter().any(|row| {
+                                    row.key == key && row.control == SettingControl::Dialog
+                                }) {
+                                    // Paint once before the synchronous native dialog loop.
+                                    // edit() resyncs the view on both commit and cancel.
+                                    self.view.hover_pos = None;
+                                    self.view.modal = true;
+                                    self.dirty = true;
+                                    self.render(palette);
+                                    self.view.modal = false;
+                                }
                                 self.edit(key, path, config);
+                                if self.draft.modified() {
+                                    return Some(PanelAction::Save);
+                                }
                             }
                         }
                     }
@@ -296,6 +315,10 @@ impl SettingsPanel {
     pub fn render(&mut self, palette: &Palette) {
         if !self.dirty {
             return;
+        }
+        if self.backdrop_dark != Some(palette.dark) {
+            self.view.mica = !self.surface.is_layered() && self.window.set_panel_mica(palette.dark);
+            self.backdrop_dark = Some(palette.dark);
         }
         let bounds = self.bounds();
         if bounds.w > 0.0
@@ -318,12 +341,6 @@ impl SettingsPanel {
             w: w as f32 / dpi,
             h: h as f32 / dpi,
         }
-    }
-
-    fn confirm_close(&self) -> bool {
-        (!self.view.modified && self.view.editing.is_none())
-            || settings_input::choose(&self.window, &["放弃修改".into(), "继续编辑".into()])
-                == Some(0)
     }
 
     fn finish_edit(&mut self, config: &Config) -> bool {

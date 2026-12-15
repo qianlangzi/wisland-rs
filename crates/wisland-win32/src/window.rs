@@ -14,7 +14,8 @@ use windows::{
             HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM,
         },
         Graphics::Gdi::{
-            ClientToScreen, CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC,
+            ClientToScreen, CreatePolygonRgn, CreateRectRgn, DeleteObject, EnumDisplayMonitors,
+            GetMonitorInfoW, HDC, WINDING,
             HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
             MonitorFromWindow, ScreenToClient, SetWindowRgn,
         },
@@ -39,7 +40,7 @@ use windows::{
     },
     core::{Error, PCWSTR, w},
 };
-use wisland_core::shape::{PointF, RectF};
+use wisland_core::shape::{PathCmd, PointF, RectF, flatten_path};
 
 use crate::{
     Win32Error,
@@ -296,6 +297,15 @@ impl IslandWindow {
         Ok(window)
     }
 
+    pub fn set_panel_mica(&self, dark: bool) -> bool {
+        crate::material::backdrop(
+            self.state.hwnd.get(),
+            dark,
+            windows::Win32::Graphics::Dwm::DWMSBT_MAINWINDOW,
+            -1,
+        )
+    }
+
     pub fn hwnd(&self) -> isize {
         self.state.hwnd.get().0 as isize
     }
@@ -471,9 +481,34 @@ impl IslandWindow {
         self.state.hit_test.replace(Some(cb));
     }
 
-    /// Restricts the OS-level clickable/hit-testable window region to the given logical rect
-    /// (plus margin for drop shadow and anchored edge fillets) so transparent areas outside
-    /// the island NEVER block mouse clicks on other applications.
+    /// HTTRANSPARENT alone cannot route clicks to another application's thread.
+    /// Clip the native window itself, using the same closed path as Direct2D.
+    pub fn set_compact_region(&self, body: &[PathCmd]) -> bool {
+        let scale = self.dpi_scale();
+        let points: Vec<_> = flatten_path(body, 0.25 / scale)
+            .into_iter()
+            .map(|p| POINT {
+                x: (p.x * scale).round() as i32,
+                y: (p.y * scale).round() as i32,
+            })
+            .collect();
+        if points.len() < 3 {
+            return false;
+        }
+        unsafe {
+            let region = CreatePolygonRgn(&points, WINDING);
+            if region.is_invalid() {
+                return false;
+            }
+            if SetWindowRgn(self.state.hwnd.get(), region, false) == 0 {
+                let _ = DeleteObject(region);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Expanded panels keep room for the outer shadow and edge fillets.
     pub fn set_input_region(&self, rect: RectF) {
         let scale = self.state.scale.get().max(0.5);
         let (pw, ph) = self.physical_size();
@@ -594,6 +629,25 @@ impl IslandWindow {
         if let Some(menu) = menu {
             tray::show_menu(self.state.hwnd.get(), &menu);
         }
+    }
+
+    pub fn choose_color(&self, initial: wisland_core::theme::Rgba) -> Option<wisland_core::theme::Rgba> {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+        let mut custom = [COLORREF(0xffffff); 16];
+        let mut dialog = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: self.state.hwnd.get(),
+            rgbResult: COLORREF(u32::from_le_bytes([initial.r, initial.g, initial.b, 0])),
+            lpCustColors: custom.as_mut_ptr(),
+            Flags: CC_RGBINIT | CC_FULLOPEN,
+            ..Default::default()
+        };
+        if !unsafe { ChooseColorW(&mut dialog) }.as_bool() {
+            return None;
+        }
+        let [r, g, b, _] = dialog.rgbResult.0.to_le_bytes();
+        Some(wisland_core::theme::Rgba::new(r, g, b, 255))
     }
 
     pub fn choose_menu(&self, items: &[TrayMenuItem]) -> Option<u16> {
@@ -781,7 +835,7 @@ unsafe extern "system" fn window_proc(
                         (_, true, _, _) => HTRIGHT as i32,
                         (_, _, true, _) => HTTOP as i32,
                         (_, _, _, true) => HTBOTTOM as i32,
-                        _ if client.y < (66.0 * state.scale.get()) as i32
+                        _ if client.y < (48.0 * state.scale.get()) as i32
                             && client.x < rect.right - (94.0 * state.scale.get()) as i32 =>
                         {
                             HTCAPTION as i32
@@ -1060,6 +1114,46 @@ pub fn process_working_set_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mini_region_excludes_the_shadow_and_round_corners_on_all_edges() {
+        use windows::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion};
+        use wisland_core::shape::Edge;
+        use wisland_core::state::{IslandGeometry, MINI_DEPTH, MINI_LENGTH};
+
+        let _dpi = PhysicalDpiContext::enter();
+        for layered in [false, true] {
+            let window = IslandWindow::create(180., 180., "mini region", false, layered).unwrap();
+            let scale = window.dpi_scale();
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                let (w, h) = if edge.is_horizontal() {
+                    (MINI_LENGTH, MINI_DEPTH)
+                } else {
+                    (MINI_DEPTH, MINI_LENGTH)
+                };
+                let bounds = RectF { x: 0., y: 0., w: 180., h: 180. };
+                let geom = IslandGeometry::new(bounds, edge, 0.5, w, h);
+                assert!(window.set_compact_region(&geom.build_paths().body));
+                unsafe {
+                    let rgn = CreateRectRgn(0, 0, 0, 0);
+                    let kind = GetWindowRgn(window.state.hwnd.get(), rgn);
+                    let inside = |along, depth| {
+                        let p = match edge {
+                            Edge::Top => PointF::new(along, depth),
+                            Edge::Bottom => PointF::new(along, bounds.h - depth),
+                            Edge::Left => PointF::new(depth, along),
+                            Edge::Right => PointF::new(bounds.w - depth, along),
+                        };
+                        PtInRegion(rgn, (p.x * scale).round() as i32, (p.y * scale).round() as i32).as_bool()
+                    };
+                    let hits = [inside(90., 5.), inside(90., 12.), inside(111., 9.), inside(122., 4.)];
+                    let _ = DeleteObject(rgn);
+                    assert_ne!(kind.0, 0);
+                    assert_eq!(hits, [true, false, false, false], "{edge:?}, layered={layered}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn reads_process_working_set() {

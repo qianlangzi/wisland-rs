@@ -29,6 +29,10 @@ fn main() {
                 h,
                 if std::env::args().any(|arg| arg == "--warp") {
                     GpuPreference::Software
+                } else if std::env::args().any(|arg| arg == "--high-perf") {
+                    GpuPreference::HighPerformance
+                } else if std::env::args().any(|arg| arg == "--auto") {
+                    GpuPreference::Auto
                 } else {
                     GpuPreference::LowPower
                 },
