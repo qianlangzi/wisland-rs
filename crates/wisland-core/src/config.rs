@@ -83,6 +83,10 @@ impl Config {
         write_json_atomic(path, &self.0)
     }
 
+    pub fn raw(&self) -> &Value {
+        &self.0
+    }
+
     pub fn get(&self, path: &str) -> Option<&Value> {
         path.split('.').try_fold(&self.0, |node, key| node.get(key))
     }

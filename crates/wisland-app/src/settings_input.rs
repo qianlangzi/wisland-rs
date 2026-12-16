@@ -295,6 +295,7 @@ const SYSTEM: &[Field] = &[
 const ADVANCED: &[Field] = &[
     ("!open", "打开配置文件", Action),
     ("!folder", "显示配置所在文件夹", Action),
+    ("!diagnostics", "导出脱敏诊断日志", Action),
     ("!reload", "重新读取配置", Action),
     ("!import", "导入配置", Action),
     ("!export", "导出配置", Action),
@@ -566,6 +567,7 @@ fn description(key: &str) -> &'static str {
         "system.hardware_capsules" => "插拔电源、低电量、外设连接及大写锁定切换时在灵动岛弹出胶囊提醒。",
         "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
         "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
+        "!diagnostics" => "导出含版本、脱敏配置与最近日志的诊断报告，并打开 logs 目录。",
         "!import" => "从本地 JSON 配置文件导入并立即生效。",
         "!export" => "将当前配置导出到本机的新配置文件。",
         "!reset" => "使用出厂预设替换当前配置并立即生效。",
@@ -679,6 +681,13 @@ pub fn edit(
         "!folder" => {
             if let Ok(directory) = std::env::current_dir() {
                 let _ = launch_app(&directory.to_string_lossy());
+            }
+        }
+        "!diagnostics" => {
+            let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let out = crate::diagnostics::export_diagnostics(&draft.config, &base)?;
+            if let Some(dir) = out.parent() {
+                let _ = launch_app(&dir.to_string_lossy());
             }
         }
         "!reload" => {

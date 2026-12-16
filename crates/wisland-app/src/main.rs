@@ -3,6 +3,7 @@
 mod backdrop;
 mod bilibili_bridge;
 mod config_sync;
+mod diagnostics;
 mod frame_loop;
 mod funds;
 mod home_state;
@@ -76,13 +77,6 @@ fn main() {
         attach_parent_console();
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     if let Ok(exe) = std::env::current_exe()
         && let Some(root) = exe
             .ancestors()
@@ -90,9 +84,12 @@ fn main() {
             .find(|path| path.join("CUSTOM_BUILD").is_file())
         && let Err(error) = std::env::set_current_dir(root)
     {
-        warn!(%error, "could not select Wisland application directory");
+        eprintln!("could not select Wisland application directory: {error}");
         return;
     }
+    let app_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    diagnostics::init_logging(&app_dir, benchmark_mode || profile_time.is_some());
+    diagnostics::install_panic_hook(app_dir);
     let mut root_hash = DefaultHasher::new();
     std::env::current_dir()
         .expect("read Wisland directory")

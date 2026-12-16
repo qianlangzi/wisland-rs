@@ -29,6 +29,9 @@ pub const CMD_TOGGLE_EXPAND: u16 = 6;
 pub const CMD_TOGGLE_PASSTHROUGH: u16 = 7;
 pub const CMD_EXIT: u16 = 8;
 pub const CMD_SETTINGS: u16 = 9;
+pub const CMD_OPEN_LOGS: u16 = 10;
+pub const CMD_AUTOSTART: u16 = 11;
+pub const CMD_CHECK_UPDATE: u16 = 12;
 
 pub(crate) const WM_TRAY_ICON: u32 = WM_APP + 2;
 pub(crate) const TRAY_ICON_ID: u32 = 1;
