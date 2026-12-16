@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use tracing::warn;
 use wisland_core::config::Config;
-use wisland_core::shape::{Edge, PathCmd, RectF};
+use wisland_core::shape::{Edge, RectF};
 use wisland_core::state::{
     BREATH_BAND, EXP_W, IslandGeometry, PAD,
 };
@@ -442,8 +442,7 @@ pub(crate) fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
 pub(crate) enum InputRegion {
     #[default]
     Unrestricted,
-    Compact { path: Vec<PathCmd>, dpi: f32 },
-    Expanded(RectF),
+    Bounded(RectF),
 }
 
 impl InputRegion {
@@ -455,24 +454,19 @@ impl InputRegion {
         layered: bool,
         animating: bool,
     ) {
-        // A breathing glow can keep the springs active even when the body is
-        // stationary. Refresh only when the actual silhouette or DPI changes.
-        if !geom.expanded && geom.mode == wisland_core::state::IslandMode::Anchored
-            && paths.drip.is_none()
-        {
-            let dpi = window.dpi_scale();
-            if matches!(self, Self::Compact { path, dpi: old } if *old == dpi && *path == paths.body) {
-                return;
-            }
-            if window.set_compact_region(&paths.body) {
-                *self = Self::Compact { path: paths.body.clone(), dpi };
-                return;
-            }
-        } else if !layered && !animating {
+        // Use a padded rectangular region for GPU composition windows so Direct2D's
+        // anti-aliased curves, music wave, and outer drop shadow are never clipped by
+        // Win32's 1-bit SetWindowRgn polygon mask. Layered windows already use
+        // per-pixel alpha hit-testing natively.
+        if !layered && geom.mode == wisland_core::state::IslandMode::Anchored {
             let bounds = paths.bounds(body_bounds(geom));
-            if !matches!(self, Self::Expanded(old) if !needs_region_update(*old, bounds, false)) {
+            let update = match self {
+                Self::Bounded(old) => needs_region_update(*old, bounds, animating),
+                Self::Unrestricted => !animating,
+            };
+            if update {
                 window.set_input_region(bounds);
-                *self = Self::Expanded(bounds);
+                *self = Self::Bounded(bounds);
             }
             return;
         }
