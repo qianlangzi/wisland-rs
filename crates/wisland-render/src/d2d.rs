@@ -1074,8 +1074,15 @@ impl LiquidGlassRenderer {
             );
         }
 
-        if frame.expanded.is_none() && !self.home_images.clips.is_empty() {
+        let keeps_clips = frame.expanded.is_some_and(|exp| {
+            matches!(
+                exp.active_tab,
+                crate::expanded::PageKey::Clipboard | crate::expanded::PageKey::Knowledge
+            )
+        });
+        if !keeps_clips && !self.home_images.clips.is_empty() {
             self.home_images.clips.clear();
+            self.home_images.clips.shrink_to_fit();
         }
         if pushed_clip {
             unsafe {
