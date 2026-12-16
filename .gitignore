@@ -1,4 +1,6 @@
 /target/
+/dist/
+logs/
 config.json
 data/
 models/

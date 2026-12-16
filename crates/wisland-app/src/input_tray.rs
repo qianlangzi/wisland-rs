@@ -30,17 +30,17 @@ impl AppState<'_> {
                     .set_tray_menu(crate::config_sync::default_tray_items());
             }
             CMD_CHECK_UPDATE => {
-                let repo = self
+                let configured = self
                     .config
                     .get_str("updates.github_repo")
                     .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if repo.is_empty() {
-                    self.settings_request = Some("system");
+                    .trim();
+                let repo = if configured.is_empty() {
+                    "qianlangzi/wisland-rs".to_owned()
                 } else {
-                    spawn_update_check(&self.rt, repo, &self.tx);
-                }
+                    configured.to_owned()
+                };
+                spawn_update_check(&self.rt, repo, &self.tx);
             }
             CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
             | CMD_THEME_SKY => {

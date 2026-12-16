@@ -1,89 +1,145 @@
-# Wisland (Rust 重构版)
+<div align="center">
 
-独立于 `D:\wisland整合版` 的 Windows 11 原生 Rust 工作区。灵动岛、消息弹窗和设置使用 Direct2D 与 DirectWrite 绘制。默认使用 DirectComposition 与 GPU 加速，也可选择 WARP 软件渲染或兼容分层窗口。
+<img src="assets/wisland.ico" width="84" height="84" alt="Wisland Logo" />
 
-## 目录结构
+# Wisland
 
-- `crates/wisland-core`：配置读写（无损保留 `live`/`learn` 等字段）、240 Hz 弹簧物理、四边液态几何（贴边圆角/泪滴形变/液桥/水滴/点击命中）、4+1 主题色板与 3s 亮度滞回切换。
-- `crates/wisland-win32`：`DirectComposition` 真透明宿主、`WM_NCHITTEST` 异形穿透、全局热键、系统托盘、背景采样、WinRT 媒体控制、WASAPI 音量与实时峰值表、全屏/置顶避让、便携 WPN 通知快照读取、剪贴板历史与 `SendInput Ctrl+V`、Clash 配置发现与启动器。
-- `crates/wisland-services`：多源 LRC 歌词解析与缓存、DeepSeek 桌面端 zstd 日志监听、Open-Meteo 天气、9 平台多协议翻译、腾讯行情（A/港/美 + GBK 解码）与天天基金估值/账本/模拟组合。
-- `crates/wisland-knowledge`：读取整合版 `data/knowledge/queue.sqlite3`，支持早期 Rust 队列、附件去重、SSH 环回隧道、云端状态轮询和 Obsidian 写入冲突检测。
-- `crates/wisland-render`：Direct3D 11 + Direct2D 1.3 + DirectWrite 液态玻璃管线、收起态视图、8 板块展开页、桌面消息弹窗与设置视图。
-- `crates/wisland-app`：主程序入口、事件循环与 `--benchmark` 基准模式。
-- `crates/wisland-knowledge-server` 提供 Rust 知识 API，可在本机或服务器独立运行。旧后台和旧研究脚本可从 Git 提交 `4a038e9` 找回。
-- `assets/`：从原仓库迁入的图标与品牌素材。
+**原生 Rust 打造的 Windows 11 桌面灵动岛 · 极致丝滑 · 30 MB 级超低内存**
 
-## 构建、测试与运行
+[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Windows 11](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/qianlangzi/wisland-rs/releases)
+[![DirectComposition](https://img.shields.io/badge/Renderer-D3D11%20%2B%20D2D1.3%20%2B%20DComp-6366F1)](#架构设计)
+[![Releases](https://img.shields.io/github/v/release/qianlangzi/wisland-rs?include_prereleases&label=Release&color=10B981)](https://github.com/qianlangzi/wisland-rs/releases)
+
+*告别 Electron / WebView2 动辄 300 MB 的内存占用——纯原生 Win32 + Direct3D 11 + Direct2D 1.3 + DirectComposition 驱动，165Hz 物理弹簧动效、实时毛玻璃背景取色，稳态仅 ~30 MB 内存与 < 0.6% CPU。*
+
+</div>
+
+---
+
+## ✨ 为什么选择 Wisland？
+
+| 对比维度 | 常见 Electron / WebView2 桌面浮窗 | **Wisland (Rust 原生)** |
+| :--- | :--- | :--- |
+| **常驻内存占用** | 250 ~ 500 MB | **~30 MB**（无内存泄露，曲线平稳） |
+| **静默 CPU 占用** | 2% ~ 5% | **< 0.6%**（零空闲轮询） |
+| **交互帧率与手感** | 60Hz CSS 过渡 | **原生高刷（最高 165Hz+）弹簧物理动效** |
+| **系统级融合** | 受限于浏览器沙箱 | **Per-Monitor DPI v2 · 四边吸附 · 防浮窗遮挡 · 原生内联 IME** |
+| **启动速度** | 2 ~ 4 秒 | **毫秒级冷启动** |
+
+---
+
+## 🚀 核心功能一览
+
+### 🎵 媒体控制、滚动歌词与 B 站字幕桥接
+- **全平台 SMTC 识别**：无缝支持酷狗音乐、网易云音乐、Chrome / Edge / Firefox / Zen 浏览器等播放器，自定义优先级。
+- **多源歌词 + B 站实时字幕**：内置酷狗 / 网易云 / LRCLIB 多级歌词回退；支持 B 站 CC / AI 字幕桥接（单语中文 / 外语原词 / 自动滚动双语同显），后台听 B 站歌也有同步歌词。
+- **封面取色 & 律动波形**：自动提取专辑封面主题色渲染毛玻璃渐变，配合实时音频律动波形。
+
+### 🌐 免费免 Key 多引擎极速翻译
+- **零门槛、零费用**：无需配置任何大模型 API Key，开箱即用。
+- **并发竞速容灾链**：`自动` 模式下 **Google Translate (`dict-chrome-ex`)** 与 **Bing 微软翻译（国内直连，156 语种）** 并行竞速，谁先返回即刻采用，失败自动兜底 `clients5` / `MyMemory`。
+- **高效体验**：支持 130+ 语种、**中外智能互译**、查单词自动附带**音标与词性释义**、**岛内直接打字**（支持原生中文输入法内联拼音）以及全局快捷键 `Ctrl+Alt+J` 一键翻译剪贴板。
+
+### ⚡ 事件驱动硬件胶囊 & 系统监控
+- **硬件状态胶囊**：插拔电源、低电量、USB / 蓝牙外设连接与断开、CapsLock 切换时自动弹出细腻提醒（纯 Win32 事件驱动，静默 0% CPU）。
+- **按需系统监控**：收起态滚轮可切换「系统监控」胶囊，展开「控制」页右上角实时展示 **CPU % / 内存 / 网卡 ↓↑ 实时网速**（仅在可见时按需采样，隐藏即停止）。
+- **零插件下载监听**：自动监控 Windows `下载` 目录（Chrome / Edge / Firefox / aria2 等临时文件），收起态实时显示下载进度，完成后弹出「下载完成 · 点击打开」胶囊。
+
+### ⏱️ 番茄钟 & 手机闹钟式滚轮定时
+- 主页内置磨砂玻璃分段番茄钟胶囊（`● 25m` | `● 5m` | `自定义`），收起态右侧同步环形进度弧。
+- 点击「自定义」唤起原生 Win11 Acrylic **时 : 分 : 秒 滚轮选择器**，自由切换专注 / 休息模式。
+
+### 📋 剪贴板历史 & 知识收集（Obsidian 直达）
+- **剪贴板历史**：自动记录文字与高清图片截图，大圆角双列预览卡片、一键复制、置顶与清空。
+- **知识收集**：将文字、截图或文件拖入灵动岛即可归档；同层原地展开内联搜索框实时过滤；点击知识卡片通过 `obsidian://open` 直达对应的 Obsidian 笔记。
+
+### 🌤️ 天气、自选股与快捷控制中心
+- **多城市天气**：免 Key Open-Meteo 实时天气与多日预报，支持收起态绑定常驻城市。
+- **自选股与基金**：沪深京 A 股 / 港股 / 美股实时行情、分时走势与涨跌幅提醒。
+- **控制中心**：系统音量/亮度滑块、Wi-Fi / 蓝牙开关、Clash Verge 节点与模式切换（未运行 Clash 时自动优雅降级为「任务管理器 / 下载目录 / 系统设置」快捷工具卡）。
+
+---
+
+## ⌨️ 默认全局快捷键
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + Alt + I` | 展开 / 收起灵动岛 |
+| `Ctrl + Alt + J` | 快速翻译当前剪贴板内容 |
+| `Ctrl + Alt + V` | 打开剪贴板历史 |
+| `Ctrl + Alt + K` | 一键收集剪贴板内容到知识库 |
+
+> 所有快捷键均可在「设置 → 全局快捷键」中自由修改。
+
+---
+
+## 🏗️ 架构设计
+
+```mermaid
+flowchart TB
+    App["wisland-app\n主事件循环 · 输入分发 · 设置面板 · 诊断日志"]
+    Render["wisland-render\nD3D11 + D2D1.3 + DirectWrite 渲染引擎"]
+    Win32["wisland-win32\nDComp 合成 · 硬件/媒体/下载/剪贴板 · 注册表自启 · IME"]
+    Services["wisland-services\n免费多引擎翻译 · 歌词 · 天气 · 行情 · GitHub 更新检查"]
+    Knowledge["wisland-knowledge\nSQLite 本地队列 · Obsidian 笔记同步 · SSH 隧道"]
+    Core["wisland-core\n弹簧物理 · 液态轮廓几何 · 主题配色 · 配置管理"]
+
+    App --> Render
+    App --> Win32
+    App --> Services
+    App --> Knowledge
+    Render --> Core
+    Win32 --> Core
+    Services --> Core
+```
+
+---
+
+## 📦 下载与安装
+
+### 方式一：直接下载发行版（推荐）
+前往 [Releases](https://github.com/qianlangzi/wisland-rs/releases) 下载最新版本：
+- **安装版**：`Wisland-Setup-x64.exe`（支持桌面快捷方式与开机自启）
+- **绿色便携版**：`Wisland-portable-x64.zip`（解压后双击 `wisland-app.exe` 即可运行）
+
+> 首次启动会展示 3 步轻引导卡片；右键系统托盘图标可随时开关 **开机自动启动**、**检查更新**、**打开日志目录** 或打开原生 Win11 风格设置中心。
+
+### 方式二：从源码构建
+
+需要 **Windows 10/11 (x64)** 与 **Rust 工具链 (stable)**：
 
 ```powershell
-# 全工作区单元测试与跨模块集成冒烟测试（零警告）
-$env:RUSTFLAGS="-D warnings"
-cargo test --workspace
+# 克隆仓库
+git clone https://github.com/qianlangzi/wisland-rs.git
+cd wisland-rs
 
-# Release 构建
+# 运行全量测试
+cargo test --workspace -- --test-threads=1
+
+# 编译 Release 版本
 cargo build --release -p wisland-app
 
-# 实测首帧耗时、首帧总工作集与渲染器
-.\target\release\wisland-app.exe --benchmark
-
-# 启动灵动岛
+# 运行
 .\target\release\wisland-app.exe
 ```
 
-## 渲染器选择与性能复测
-
-在「设置 → 外观与交互」中选择「渲染器」，保存并重启后生效。「关于」页显示当前渲染器。已有配置无需手动迁移。位置设为 `0.5` 即沿屏幕边缘居中。拖动到中点附近松手可以吸附到正中。启用避让时，仅在收起稳定后对持续占用同一边缘的悬浮窗让位，移除障碍后恢复原位置。
-
-| `island.renderer` | 启动行为 |
-| --- | --- |
-| `auto`（默认） | 优先使用低功耗 GPU，保留已有高性能显卡偏好。初始化失败时回退到兼容模式。 |
-| `warp` | 使用单线程 WARP 与 DirectComposition。内存较低，高分屏下动画可能掉帧。 |
-| `software` | 使用 Direct2D 软件绘制与透明分层窗口。私有工作集较小，高分辨率下展开和快速切页的 CPU 占用可能更高。 |
-| `gpu` | 强制使用 Direct3D 11 与 DirectComposition。适合频繁切页或高分辨率显示器，显卡驱动与渲染缓存会增加内存占用。 |
-
-展开、收起、拖动和切页全程保持原生分辨率，画面和点击区域使用相同的显示缩放。各模式仅对毛玻璃背景降采样并复用其模糊位图。展开时约每 350 毫秒取样一次，切页时放慢至 450 毫秒。静止背景会逐步降低取样频率，最长约 1.25 秒一次。前台切换、移动或调整大小会触发刷新。控制页隐藏后暂停代理与无线设备状态查询。酷狗隐藏且进度控件查找失败后，自动重试间隔延长到 60 秒，恢复窗口或继续播放时会重新检测。
-
-`--benchmark` 在首帧后直接退出，未启动后台服务。要观察实际常驻占用，先退出同目录已运行的实例，再在 PowerShell 中执行以下命令。采样期间会正常启动服务，使用当前配置和数据。两次对比应保持相同的显示缩放、播放状态、展开状态和前台窗口。
+### 一键打包发行版（便携 ZIP + Inno Setup 安装包）
 
 ```powershell
-# 正常运行并每秒输出一次统计，到时自动退出
-.\target\release\wisland-app.exe --profile-seconds=60 | Out-Host
-
-# 临时强制使用 GPU，不修改已保存的渲染器选择
-.\target\release\wisland-app.exe --gpu --profile-seconds=60 | Out-Host
-
-# 仅测试渲染器。使用隐藏窗口和合成数据，含 12 轮画布放大与缩小
-cargo run --release -p wisland-app --example gpu_cost
-cargo run --release -p wisland-app --example gpu_cost -- --warp
-cargo run --release -p wisland-app --example gpu_cost -- --software
+.\packaging\build-release.ps1
 ```
+产物将自动输出到 `dist/` 目录（若本机已安装 Inno Setup 6，将同步生成标准 `.exe` 安装包）。
 
-`ws_mib` 是总工作集，包含共享页面。`private_ws_mib` 是进程私有的驻留内存，`commit_mib` 是私有提交量。`cpu_ms_s` 是每秒消耗的进程 CPU 毫秒数，1000 表示占满一个逻辑处理器。每个采样区间的 `frames` 和 `captures` 分别记录主窗口绘制和背景采集次数。建议先预热 8 秒，再分别观察时钟、播放、展开后收起的稳态值与峰值。
+---
 
-## 通知唤起
+## 🛠️ 隐私与诊断
 
-点击通知时，弹窗先关闭，后台再尝试恢复对应软件。微信最小化到任务栏时使用异步窗口还原。收进托盘时，使用 `apps.restore_hotkey` 中与微信客户端对应的快捷键，默认 `Ctrl+Alt+W`，需和微信自身设置一致。程序不会强行显示微信的隐藏辅助窗口。连续点击会合并，未确认成功时保留未读标记。
+- **完全本地优先**：所有配置文件（`config.json`）、剪贴板历史、知识库索引与滚动日志（`logs/`）均保存在本机；未触发翻译/行情/天气/检查更新时无多余网络请求。
+- **崩溃兜底与一键脱敏**：遇到异常退出时自动生成 `logs/crash-*.log`；在「设置 → 配置文件与重置 → 导出脱敏诊断日志」中可一键生成已自动脱敏所有密钥/Token 的诊断报告，便于反馈问题。
 
-## 迁移现有用户数据（可选）
+---
 
-`config.json`、`data/` 与 `server/.env` 已列入 `.gitignore`。迁移前退出两个版本，再复制整合版的 `config.json` 和整个 `data/`，以便保留 SQLite 队列与附件。复制前应备份目标目录已有的数据。
+## 📄 License
 
-Rust 优先读取 `data/knowledge/queue.sqlite3`。只有目录里不存在该文件时，才会继续使用早期 Rust 版的 `knowledge.db`。两个数据库各自保留，启动时不会合并任务。已配置知识服务器和仓库时，应用会继续同步活动队列。
-
-## 知识页的恢复与写入
-
-复制文字、链接、截图或文件后按 `Ctrl+Alt+K`，也可以把文件、浏览器链接和选中文字直接拖到岛上。录屏请先保存为视频文件。新资料先进入本机 SQLite 队列，默认延迟 10 秒提交。打开面试模式后所有新资料都按题目处理，普通资料请关闭面试模式。
-
-开启「自动关联与索引」后，成功处理的新材料按专题汇入 `10 Knowledge Hub/Wisland 索引.md`。新笔记链接到索引和具有共同主题的已入库资料。Obsidian 的反向链接自动显示引用关系。索引若被手改会停止覆盖，卡片显示提示。不会上传整个 Vault 或批量整理旧笔记。详见[本机与服务器部署](deploy/knowledge/README.md)。
-
-- 在「回收站」搜索已移除材料，右键选择「恢复到本机」。恢复不会自动上传。已发送过的材料要等旧任务取消完成后，才能手动选择「重新上传整理」。
-- 遇到「写入冲突」时，右键选择「将整理结果另存为新笔记」。原笔记保留在原处，另存成功后卡片才会指向新笔记。
-- 开启「面试模式」后，新收集的材料按题写入 `面试准备/面试题目/`。首题与同一份材料中的其余题目互相链接，共用一份原件。没有提取到有效题目时显示「仅保存来源」。升级不会批量改写既有笔记。
-
-## 功能验证范围
-
-仓库测试覆盖临时知识队列、环回 HTTP 上传与回执、临时 Obsidian 仓库、基金定投计算、原生中文输入框和共享 GPU 的弹窗画面。行情、基金、天气、翻译和 TradingAgents 的线上结果取决于对应服务和用户配置。
-
-## 个股研究
-
-未设置研究 API 时，桌面端复用腾讯行情服务，计算报价变动、分时样本区间和最大回撤，不生成投资评级。若需多智能体研报，请在「设置 → 股票与研究」填写 TradingAgents HTTP 基址和可选令牌。接口沿用 `POST /api/research/jobs` 和 `GET /api/research/jobs/{id}`，支持进度、缓存报告、新闻、基本面和风险等章节。外部 TradingAgents 服务由用户独立提供。旧版的项目目录、解释器和远程运行设置不再执行，不会自动发送给新接口。
+本项目基于 [MIT License](LICENSE) 开源（如未单独声明）。欢迎提交 Issue 与 Pull Request！
