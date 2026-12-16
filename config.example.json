@@ -27,7 +27,8 @@
     "pinned": false,
     "compact_view": "clock",
     "auto_cycle_s": 30,
-    "passthrough": false
+    "passthrough": false,
+    "onboarding_done": false
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",

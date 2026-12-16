@@ -1,6 +1,7 @@
 mod clipboard;
 mod knowledge;
 mod nav;
+mod onboarding;
 mod translate;
 
 use windows::Foundation::Numerics::Matrix3x2;
@@ -151,6 +152,7 @@ pub struct ExpandedRenderState {
     pub volume_pct: u32,
     pub m4: M4PagesData,
     pub home: HomeView,
+    pub onboarding_step: Option<u8>,
 }
 
 impl Default for ExpandedRenderState {
@@ -190,6 +192,7 @@ impl Default for ExpandedRenderState {
             volume_pct: 50,
             m4: M4PagesData::default(),
             home: HomeView::default(),
+            onboarding_step: None,
         }
     }
 }
@@ -237,6 +240,8 @@ pub struct ExpandedHitZones {
     pub controls: Option<ControlsLayout>,
     pub volume_slider: Option<RectF>,
     pub clash_modes: Vec<(&'static str, RectF)>,
+    pub onboarding_skip_btn: Option<RectF>,
+    pub onboarding_next_btn: Option<RectF>,
 }
 
 impl ExpandedHitZones {
@@ -422,6 +427,14 @@ impl ExpandedHitZones {
         self.translate_copy_btn.is_some_and(|r| contains(r, pt))
     }
 
+    pub fn hit_onboarding_skip(&self, pt: PointF) -> bool {
+        self.onboarding_skip_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_onboarding_next(&self, pt: PointF) -> bool {
+        self.onboarding_next_btn.is_some_and(|r| contains(r, pt))
+    }
+
     pub fn hit_settings(&self, pt: PointF) -> bool {
         [self.settings_btn]
             .into_iter()
@@ -503,6 +516,11 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         w: (body.w - PAD * 2.0).max(40.0),
         h: (body.h - (PAD - 2.0) - nav_h - 8.0 - PAD).max(40.0),
     };
+
+    if state.onboarding_step.is_some() {
+        onboarding::layout_onboarding(content, &mut zones);
+        return zones;
+    }
 
     match state.active_tab {
         PageKey::Weather => {
@@ -619,25 +637,29 @@ pub(crate) fn paint_expanded(
             ctx.SetTransform(&Matrix3x2::translation(slide_dx, 0.0));
         }
     }
-    match state.active_tab {
-        PageKey::Knowledge => {
-            paint_knowledge_page(ctx, formats, images, content, &zones, palette, state, alpha)
+    if let Some(step) = state.onboarding_step {
+        onboarding::paint_onboarding(ctx, formats, content, &zones, palette, state, step, alpha);
+    } else {
+        match state.active_tab {
+            PageKey::Knowledge => {
+                paint_knowledge_page(ctx, formats, images, content, &zones, palette, state, alpha)
+            }
+            PageKey::Clipboard => {
+                paint_clipboard_page(ctx, formats, images, content, &zones, palette, state, alpha)
+            }
+            PageKey::Translate => {
+                paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
+            }
+            PageKey::Home => {
+                paint_home_page(ctx, formats, images, HomeLayout::new(content), palette, &state.home, alpha)
+            }
+            PageKey::Messages => {
+                paint_messages_page(ctx, formats, brands, content, palette, state, alpha)
+            }
+            PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
+            PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
+            PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
         }
-        PageKey::Clipboard => {
-            paint_clipboard_page(ctx, formats, images, content, &zones, palette, state, alpha)
-        }
-        PageKey::Translate => {
-            paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
-        }
-        PageKey::Home => {
-            paint_home_page(ctx, formats, images, HomeLayout::new(content), palette, &state.home, alpha)
-        }
-        PageKey::Messages => {
-            paint_messages_page(ctx, formats, brands, content, palette, state, alpha)
-        }
-        PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
-        PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
-        PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
     }
     unsafe {
         if slide_dx != 0. {

@@ -237,6 +237,9 @@ fn main() {
     expanded.home.launcher = home_state::extract_home_launchers(&config);
     expanded.home.pinned = isl_cfg.expand_mode == "always";
     expanded.home.passthrough = isl_cfg.passthrough;
+    if !benchmark_mode && !config.get_bool("island.onboarding_done").unwrap_or(false) {
+        expanded.onboarding_step = Some(0);
+    }
     let launcher_icons_pending = true;
 
     let clash_config_dir = config

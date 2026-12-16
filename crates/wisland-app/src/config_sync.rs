@@ -818,6 +818,11 @@ impl AppState<'_> {
                 self.placement.dpi,
             );
         }
+        if changed("island.onboarding_done")
+            && self.config.get_bool("island.onboarding_done") == Some(false)
+        {
+            self.expanded.onboarding_step = Some(0);
+        }
         if changed("translate") {
             translation::sync_view(&self.config, &mut self.expanded.translate);
         }

@@ -921,6 +921,24 @@ impl AppState<'_> {
                                 });
                                 self.dirty = true;
                             }
+                        } else if zones.hit_onboarding_skip(logical) {
+                            self.expanded.onboarding_step = None;
+                            self.config
+                                .set("island.onboarding_done", serde_json::json!(true));
+                            let _ = self.config.save(&self.config_path);
+                            self.dirty = true;
+                        } else if zones.hit_onboarding_next(logical) {
+                            if let Some(step) = self.expanded.onboarding_step {
+                                if step + 1 < 3 {
+                                    self.expanded.onboarding_step = Some(step + 1);
+                                } else {
+                                    self.expanded.onboarding_step = None;
+                                    self.config
+                                        .set("island.onboarding_done", serde_json::json!(true));
+                                    let _ = self.config.save(&self.config_path);
+                                }
+                                self.dirty = true;
+                            }
                         } else if zones.hit_settings(logical) {
                             nav_hit = true;
                         }
@@ -1059,6 +1077,8 @@ impl AppState<'_> {
                         let hovered = |p: PointF| (
                             (
                                 zones.hit_settings(p),
+                                zones.hit_onboarding_skip(p),
+                                zones.hit_onboarding_next(p),
                                 zones.hit_search(p),
                                 zones.hit_knowledge_search_clear(p),
                                 zones.hit_message(p),
