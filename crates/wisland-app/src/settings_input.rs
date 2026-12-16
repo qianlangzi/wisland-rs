@@ -105,7 +105,7 @@ const LOOK: &[Field] = &[
         "显卡策略（重启生效）",
         Choice(&[
             ("auto", "自动（跟随桌面主显，推荐）"),
-            ("low_power", "核显节能"),
+            ("low_power", "强制核显（仅混合输出）"),
             ("high_performance", "独显高性能"),
         ]),
     ),

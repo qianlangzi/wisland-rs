@@ -297,7 +297,7 @@ pub(crate) fn choose_menu(hwnd: HWND, items: &[TrayMenuItem]) -> Option<u16> {
             for item in items {
                 let (label, extra) = match item {
                     TrayMenuItem::Command { label, .. } => (label, 0),
-                    TrayMenuItem::Font { label, .. } => (label, s(102.0)),
+                    TrayMenuItem::Font { label, .. } => (label, s(114.0)),
                     TrayMenuItem::Color { label, .. } => (label, s(26.0)),
                     TrayMenuItem::Separator => continue,
                 };
@@ -591,11 +591,11 @@ unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                 }
                                 if let Some(font) = entry.sample_font {
                                     let mut sample_rect = RECT {
-                                        left: tr.right - s(96.0),
+                                        left: tr.right - s(108.0),
                                         ..tr
                                     };
                                     tr.right = sample_rect.left - s(6.0);
-                                    let mut sample: Vec<_> = "灵动 12:34".encode_utf16().collect();
+                                    let mut sample: Vec<_> = "Hello 灵动".encode_utf16().collect();
                                     let previous = SelectObject(mem_dc, font);
                                     DrawTextW(
                                         mem_dc,

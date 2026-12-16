@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use chrono::Local;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::warn;
 use wisland_core::config::Config;
 use wisland_core::state::IslandMode;
@@ -455,15 +456,35 @@ pub(crate) fn configured_lyrics(config: &Config) -> Option<Arc<LyricsService>> {
     })
 }
 
+#[derive(Default)]
+pub(crate) struct StocksWake {
+    visible: AtomicBool,
+    notify: Notify,
+}
+
+impl StocksWake {
+    pub(crate) fn set_visible(&self, active: bool) {
+        if self.visible.swap(active, Ordering::Relaxed) != active && active {
+            self.notify.notify_one();
+        }
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
+    }
+}
+
 pub(crate) fn spawn_stocks(
     rt: &tokio::runtime::Runtime,
     config: &Config,
     enabled: bool,
+    wake: &Arc<StocksWake>,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
 ) -> tokio::task::JoinHandle<()> {
     let watchlist = extract_string_list(&config, "stocks.watchlist");
     let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(2);
     let settings = config.clone();
+    let wake = Arc::clone(wake);
     let tx = tx.clone();
     rt.spawn(async move {
         if !enabled || watchlist.is_empty() {
@@ -513,12 +534,17 @@ pub(crate) fn spawn_stocks(
             let trading = ["a", "hk", "us"]
                 .into_iter()
                 .any(|market| stock_alerts::active_day(market, clock).is_some());
-            tokio::time::sleep(Duration::from_secs(if trading {
+            let delay = Duration::from_secs(if !trading {
+                interval_s.max(60)
+            } else if wake.is_visible() {
                 interval_s
             } else {
-                interval_s.max(60)
-            }))
-            .await;
+                interval_s.max(30)
+            });
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = wake.notify.notified() => {}
+            }
         }
     })
 }
@@ -610,6 +636,7 @@ impl AppState<'_> {
                                 &self.rt,
                                 &self.config,
                                 self.config.get_bool("features.stocks").unwrap_or(true),
+                                &self.stocks_wake,
                                 &self.tx,
                             );
                         }

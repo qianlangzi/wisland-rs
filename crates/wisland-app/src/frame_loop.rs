@@ -30,7 +30,7 @@ use crate::knowledge_capture::CaptureRequest;
 use crate::notifications;
 use crate::placement::Placement;
 use crate::settings_panel::SettingsPanel;
-use crate::workers::{AsyncMsg, ControlCommand, MediaCommand};
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, StocksWake};
 
 pub(crate) struct AppState<'a> {
     pub(crate) t_start: Instant,
@@ -61,6 +61,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,
     pub(crate) ctrl_tx: std::sync::mpsc::Sender<ControlCommand>,
     pub(crate) clash_snapshot: ClashSnapshot,
+    pub(crate) stocks_wake: Arc<StocksWake>,
     pub(crate) stocks_worker: tokio::task::JoinHandle<()>,
     pub(crate) weather_cities: Vec<serde_json::Value>,
     pub(crate) weather_data: Vec<Option<WeatherPageView>>,
@@ -486,6 +487,9 @@ impl AppState<'_> {
         self.controls_visible = controls_active;
         let _ = self.ctrl_tx.send(ControlCommand::Visible(controls_active));
     }
+    let stocks_active =
+        !self.fs_hidden && self.geom.expanded && self.expanded.active_tab == PageKey::Stocks;
+    self.stocks_wake.set_visible(stocks_active);
     if self.launcher_icons_pending {
         self.launcher_icons_pending = false;
         let keys = home_state::launcher_icon_keys(&self.expanded.home.launcher);
@@ -950,8 +954,15 @@ impl AppState<'_> {
     } else if !animating && now.duration_since(self.last_background_change) > Duration::from_secs(2)
     {
         // A foreground switch, drag or resize bypasses the idle delay.
-        let stable = now.duration_since(self.last_background_change) > Duration::from_secs(6);
-        self.blur_interval.max(Duration::from_millis(if stable { 1250 } else { 500 }))
+        let since_change = now.duration_since(self.last_background_change);
+        let idle_ms = if !self.geom.expanded && since_change > Duration::from_secs(30) {
+            2500
+        } else if since_change > Duration::from_secs(6) {
+            1250
+        } else {
+            500
+        };
+        self.blur_interval.max(Duration::from_millis(idle_ms))
     } else if self.geom.expanded {
         self.blur_interval.max(Duration::from_millis(350))
     } else if mini_active {

@@ -57,7 +57,7 @@ use wisland_win32::{
 };
 use workers::{
     AsyncMsg, ControlCommand, configured_lyrics, query_fund, run_controls_worker, run_media_worker,
-    spawn_notifications, spawn_stocks,
+    spawn_notifications, spawn_stocks, StocksWake,
 };
 
 fn main() {
@@ -369,10 +369,12 @@ fn main() {
         std::thread::spawn(move || run_controls_worker(initial_dir, ctrl_rx, &tx));
     }
 
+    let stocks_wake = Arc::new(StocksWake::default());
     let stocks_worker = spawn_stocks(
         &rt,
         &config,
         expanded.visible_tabs.contains(&PageKey::Stocks),
+        &stocks_wake,
         &tx,
     );
     let weather_cities = weather_ui::cities(&config);
@@ -613,6 +615,7 @@ fn main() {
         rx,
         ctrl_tx,
         clash_snapshot,
+        stocks_wake,
         stocks_worker,
         weather_cities,
         weather_data,

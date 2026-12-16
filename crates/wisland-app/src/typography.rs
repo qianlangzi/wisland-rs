@@ -2,35 +2,21 @@ use wisland_core::theme::Rgba;
 use wisland_render::compact::SystemFonts;
 use wisland_win32::{IslandWindow, TrayMenuItem, prompt_text};
 
-// Family names are passed to DirectWrite verbatim. Only list installed faces.
+// Family names are passed to DirectWrite verbatim.
+// Bundled cursive faces (Pacifico / Sacramento / Caveat) work out of the box;
+// system faces are listed only when installed on this machine.
 const FONTS: &[(&str, &str)] = &[
-    ("华文行楷", "行草"),
-    ("方正舒体", "手书"),
-    ("幼圆", "圆润"),
-    ("华文彩云", "空心"),
-    ("华文琥珀", "立体"),
-    ("Arial Black", "立体数字"),
-    ("华文新魏", "碑刻"),
-    ("方正姚体", "修长"),
-    ("华文隶书", "古典"),
-    ("楷体", "楷书"),
-    ("华文中宋", "宋体"),
+    ("Pacifico", "苹果风手写"),
+    ("Sacramento", "细线连笔"),
+    ("Caveat", "自然手写"),
+    ("MiSans", "现代极简"),
+    ("HONOR Sans CN", "现代均衡"),
+    ("HarmonyOS Sans", "鸿蒙无衬线"),
+    ("Segoe UI Variable Display", "Win11 原生"),
+    ("Microsoft YaHei UI", "系统经典"),
+    ("LXGW WenKai", "霞鹜文楷"),
     ("Smiley Sans", "得意黑"),
-    ("站酷快乐体", "活泼"),
-    ("站酷酷黑", "海报"),
-    ("汉仪中黑 197", "现代"),
-    ("HONOR Sans CN", "简洁"),
-    ("HarmonyOS Sans", "简洁"),
-    ("MiSans", "简洁"),
-    ("Microsoft YaHei UI", "系统"),
-    ("Segoe UI", "系统"),
-    ("Ink Free", "手写"),
-    ("Segoe Print", "手写"),
-    ("Segoe Script", "花体"),
-    ("Gabriola", "花体"),
-    ("Impact", "厚重"),
-    ("Bahnschrift", "工业"),
-    ("Cascadia Mono", "等宽"),
+    ("Cascadia Mono", "极客等宽"),
 ];
 
 const COLORS: &[(&str, u32)] = &[
@@ -150,6 +136,9 @@ mod tests {
         assert!(checked_family(&fonts, "Wisland Missing Font 47821").is_err());
         assert!(checked_family(&fonts, "Segoe UI\0abc").is_err());
         assert!(FONTS.iter().any(|(family, _)| fonts.contains(family)));
+        assert!(fonts.contains("Pacifico"));
+        assert!(fonts.contains("Sacramento"));
+        assert!(fonts.contains("Caveat"));
     }
 
     #[test]

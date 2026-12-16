@@ -1,4 +1,5 @@
 pub mod brand;
+pub mod bundled_fonts;
 pub mod compact;
 pub mod d2d;
 pub mod expanded;

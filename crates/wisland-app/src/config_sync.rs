@@ -751,6 +751,7 @@ impl AppState<'_> {
                 &self.rt,
                 &self.config,
                 self.expanded.visible_tabs.contains(&PageKey::Stocks),
+                &self.stocks_wake,
                 &self.tx,
             );
         }

@@ -303,6 +303,7 @@ pub struct SystemFonts(windows::Win32::Graphics::DirectWrite::IDWriteFontCollect
 impl SystemFonts {
     pub fn current() -> windows::core::Result<Self> {
         use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory};
+        crate::bundled_fonts::ensure_gdi_registered();
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         Self::load(&factory, true)
     }
@@ -342,20 +343,28 @@ impl SystemFonts {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.index(name).is_some() || self.grouped_black(name)
+        crate::bundled_fonts::is_bundled(name)
+            || self.index(name).is_some()
+            || self.grouped_black(name)
     }
 }
 
 impl TextFormats {
     pub fn new(dwrite: &IDWriteFactory, custom_family: &str) -> windows::core::Result<Self> {
+        crate::bundled_fonts::ensure_gdi_registered();
         let fonts = SystemFonts::load(dwrite, false).ok();
         let custom = custom_family.trim();
+        let bundled = crate::bundled_fonts::canonical_name(custom);
+        let bundled_collection = bundled
+            .and_then(|_| crate::bundled_fonts::dwrite_collection(dwrite));
         let resolve = |names: &[&'static str], fallback: &'static str| {
             names.iter().copied().find(|name| fonts.as_ref().is_some_and(|f| f.contains(name)))
                 .unwrap_or(fallback)
         };
         let grouped_black = fonts.as_ref().is_some_and(|f| f.grouped_black(custom));
-        let (ui_family, num_family) = if grouped_black {
+        let (ui_family, num_family) = if let Some(name) = bundled.filter(|_| bundled_collection.is_some()) {
+            (name, name)
+        } else if grouped_black {
             ("Arial", "Arial")
         } else if fonts.as_ref().is_some_and(|f| f.contains(custom)) {
             (custom, custom)
@@ -377,11 +386,16 @@ impl TextFormats {
             } else {
                 weight
             };
+            let collection = if bundled == Some(family) {
+                bundled_collection.as_ref()
+            } else {
+                None
+            };
             let fam_w: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
             let fmt = unsafe {
                 dwrite.CreateTextFormat(
                     PCWSTR(fam_w.as_ptr()),
-                    None,
+                    collection,
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,

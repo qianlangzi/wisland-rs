@@ -1361,6 +1361,7 @@ impl AppState<'_> {
                                         &self.rt,
                                         &self.config,
                                         self.config.get_bool("features.stocks").unwrap_or(true),
+                                        &self.stocks_wake,
                                         &self.tx,
                                     );
                                 }
