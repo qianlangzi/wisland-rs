@@ -3,20 +3,15 @@ use chrono::Local;
 use tracing::warn;
 use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{IslandGeometry, IslandMode, NAV_H, PAD};
-use wisland_core::theme::{MotionMode, ThemeMode};
+use wisland_core::theme::MotionMode;
 use wisland_render::{
-    ClipboardTarget, CompactRenderState, CompactViewMode, ControlAction,
+    ClipboardTarget, CompactRenderState, CompactViewMode,
     ExpandedRenderState, HomeLayout, HomeTarget, PageKey, StocksAction, WeatherAction,
     layout_expanded_hit_zones, stock_market_key,
 };
 use wisland_services::fund_workflows::{simulate, valid_code};
 use wisland_services::stocks::{StockService, normalize_stock_code};
 use wisland_services::translate::{LANGUAGES, TranslateEngine};
-use wisland_win32::tray::{
-    CMD_AUTOSTART, CMD_CHECK_UPDATE, CMD_EXIT, CMD_OPEN_LOGS, CMD_SETTINGS, CMD_THEME_AUTO,
-    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND,
-    CMD_TOGGLE_PASSTHROUGH,
-};
 use wisland_win32::{
     IslandWindow, MouseButton, NotificationItem, TrayMenuItem, WinEvent, clipboard_sequence,
     exe_name_of_hwnd, is_shell_flash_candidate, launch_app, pick_open_file,
@@ -30,55 +25,17 @@ use crate::config_sync::{
 use crate::frame_loop::AppState;
 use crate::funds;
 use crate::home_state;
+use crate::input_inline::open_knowledge_in_obsidian;
 use crate::knowledge_capture::{self, CaptureRequest, Material};
 use crate::weather_ui;
 use crate::workers::{
-    AsyncMsg, ControlCommand, MediaCommand, query_fund, short_clash_node, spawn_stocks,
-    spawn_translation, spawn_update_check, start_research,
+    AsyncMsg, MediaCommand, query_fund, spawn_stocks, spawn_translation, start_research,
 };
 
 pub(crate) const HOTKEY_TOGGLE_ID: i32 = 1;
 pub(crate) const HOTKEY_CLIPBOARD_ID: i32 = 2;
 pub(crate) const HOTKEY_TRANSLATE_ID: i32 = 3;
 pub(crate) const HOTKEY_KNOWLEDGE_ID: i32 = 4;
-
-fn open_knowledge_in_obsidian(
-    config: &wisland_core::config::Config,
-    task: &wisland_knowledge::KnowledgeTask,
-) {
-    let vault_dir = config
-        .get_str("knowledge.vault")
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(|v| std::path::PathBuf::from(wisland_win32::expand_env_vars(v)));
-
-    if !task.note_path.is_empty()
-        && let Some(vault) = &vault_dir
-    {
-        let full = vault.join(&task.note_path);
-        let target = std::fs::canonicalize(&full).unwrap_or(full);
-        let clean = target
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .replace('\\', "/");
-        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
-            let _ = launch_app(url.as_str());
-            return;
-        }
-    }
-
-    if task.path.exists() {
-        let _ = launch_app(&task.path.to_string_lossy());
-        return;
-    }
-
-    if let Some(vault) = &vault_dir {
-        let clean = vault.to_string_lossy().replace('\\', "/");
-        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
-            let _ = launch_app(url.as_str());
-        }
-    }
-}
 
 pub(crate) fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
     if expanded.active_tab == PageKey::Clipboard && expanded.clipboard_cards.is_empty() {
@@ -508,73 +465,7 @@ impl AppState<'_> {
                 }
                 _ => {}
             },
-            WinEvent::TrayCommand { id } => match id {
-                CMD_EXIT => self.running = false,
-                CMD_SETTINGS => self.settings_request = Some(""),
-                CMD_OPEN_LOGS => {
-                    let base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    let dir = crate::diagnostics::logs_dir(&base);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = launch_app(&dir.to_string_lossy());
-                }
-                CMD_AUTOSTART => {
-                    let next = !wisland_win32::is_autostart_enabled();
-                    let _ = wisland_win32::set_autostart_enabled(next);
-                    self.window
-                        .set_tray_menu(crate::config_sync::default_tray_items());
-                }
-                CMD_CHECK_UPDATE => {
-                    let repo = self
-                        .config
-                        .get_str("updates.github_repo")
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    if repo.is_empty() {
-                        self.settings_request = Some("system");
-                    } else {
-                        spawn_update_check(&self.rt, repo, &self.tx);
-                    }
-                }
-                CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
-                | CMD_THEME_SKY => {
-                    let mode = match id {
-                        CMD_THEME_LIGHT => "light",
-                        CMD_THEME_DARK => "dark",
-                        CMD_THEME_ROUGE => "rouge",
-                        CMD_THEME_SKY => "sky",
-                        _ => "auto",
-                    };
-                    self.theme.set_mode(ThemeMode::from_str_lossy(mode));
-                    self.config.set("island.theme", serde_json::json!(mode));
-                    if let Err(error) = self.config.save(&self.config_path) {
-                        warn!(%error, "could not save theme");
-                    }
-                    self.dirty = true;
-                }
-                CMD_TOGGLE_EXPAND => {
-                    self.geom.set_expanded(!self.geom.expanded, page_content_height(&self.expanded) * self.scale);
-                    self.dirty = true;
-                }
-                CMD_TOGGLE_PASSTHROUGH => {
-                    self.passthrough = !self.passthrough;
-                    self.window.set_passthrough(self.passthrough);
-                    self.expanded.home.passthrough = self.passthrough;
-                    self.config.set(
-                        "island.passthrough",
-                        serde_json::Value::Bool(self.passthrough),
-                    );
-                    let _ = self.config.save(&self.config_path);
-                    if self.passthrough && self.geom.expanded && !self.expanded.home.pinned {
-                        self.geom.set_expanded(
-                            false,
-                            page_content_height(&self.expanded) * self.scale,
-                        );
-                    }
-                    self.dirty = true;
-                }
-                _ => {}
-            },
+            WinEvent::TrayCommand { id } => self.handle_tray_command(id),
             WinEvent::FilesDropped(paths) => {
                 let materials = paths.into_iter().map(Material::File).collect();
                 let _ = self.capture_tx.send(CaptureRequest::new(materials, &self.config));
@@ -1760,158 +1651,7 @@ impl AppState<'_> {
                         {
                             view_text(self.window.hwnd(), "个股研究报告", report);
                         } else if let Some(action) = zones.hit_control(logical, &self.expanded.m4) {
-                            match action {
-                                ControlAction::VolumeMute => {
-                                    let next_muted = !self.expanded.m4.volume_muted;
-                                    if self.audio.set_muted(next_muted) {
-                                        self.expanded.m4.volume_muted = next_muted;
-                                        self.expanded.home.muted = next_muted;
-                                        self.compact.muted = next_muted;
-                                        self.last_vol_key = Some((self.expanded.volume_pct, next_muted));
-                                        self.dirty = true;
-                                    }
-                                }
-                                ControlAction::Volume(ratio) => {
-                                    if self.audio.set_volume(ratio) {
-                                        self.expanded.volume_pct = (ratio * 100.0).round() as u32;
-                                        if ratio > 0.001 && self.expanded.m4.volume_muted {
-                                            let _ = self.audio.set_muted(false);
-                                            self.expanded.m4.volume_muted = false;
-                                            self.expanded.home.muted = false;
-                                            self.compact.muted = false;
-                                        }
-                                        self.last_vol_key = Some((
-                                            self.expanded.volume_pct,
-                                            self.expanded.m4.volume_muted,
-                                        ));
-                                        self.dirty = true;
-                                    }
-                                }
-                                ControlAction::Brightness(ratio) => {
-                                    let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u32;
-                                    self.expanded.m4.brightness_pct = Some(pct);
-                                    let _ = self.ctrl_tx.send(ControlCommand::SetBrightness(pct));
-                                    self.dirty = true;
-                                }
-                                ControlAction::ClashOpen => {
-                                    if let Some(app) = self.config.get_str("clash.app") {
-                                        let _ = launch_app(app);
-                                    }
-                                }
-                                ControlAction::ClashMode(mode) => {
-                                    self.expanded.m4.clash_mode = mode.to_owned();
-                                    let _ = self.ctrl_tx.send(ControlCommand::SetMode(mode));
-                                    self.dirty = true;
-                                }
-                                ControlAction::ClashNodeMenu => {
-                                    if !self.clash_snapshot.nodes.is_empty() {
-                                        let mut items: Vec<TrayMenuItem> = self.clash_snapshot
-                                            .nodes
-                                            .iter()
-                                            .take(40)
-                                            .enumerate()
-                                            .map(|(i, n)| {
-                                                let mark = if *n == self.clash_snapshot.node {
-                                                    "✓ "
-                                                } else {
-                                                    "   "
-                                                };
-                                                let short = short_clash_node(n);
-                                                let label = if n.contains('@') {
-                                                    let prefix =
-                                                        n.split('@').next().unwrap_or("");
-                                                    format!("{mark}{short}  ({prefix})")
-                                                } else {
-                                                    format!("{mark}{short}")
-                                                };
-                                                TrayMenuItem::Command {
-                                                    id: (i + 1) as u16,
-                                                    label,
-                                                }
-                                            })
-                                            .collect();
-                                        let delay_id = (items.len() + 1) as u16;
-                                        items.push(TrayMenuItem::Separator);
-                                        items.push(TrayMenuItem::Command {
-                                            id: delay_id,
-                                            label: "   测试当前节点延迟".into(),
-                                        });
-                                        if let Some(choice) = self.window.choose_menu(&items) {
-                                            if choice == delay_id {
-                                                let _ = self.ctrl_tx.send(
-                                                    ControlCommand::TestDelay(
-                                                        self.clash_snapshot.node.clone(),
-                                                    ),
-                                                );
-                                            } else if let Some(node) = self.clash_snapshot
-                                                .nodes
-                                                .get((choice - 1) as usize)
-                                            {
-                                                let _ = self.ctrl_tx.send(
-                                                    ControlCommand::SelectNode(
-                                                        self.clash_snapshot.group.clone(),
-                                                        node.clone(),
-                                                    ),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                                ControlAction::ToggleWifi => {
-                                    if self.expanded.m4.wifi_available {
-                                        let next = !self.expanded.m4.wifi_on;
-                                        self.expanded.m4.wifi_on = next;
-                                        let _ = self.ctrl_tx.send(ControlCommand::SetWifi(next));
-                                        self.dirty = true;
-                                    } else {
-                                        let _ = launch_app("ms-settings:network-wifi");
-                                    }
-                                }
-                                ControlAction::ToggleBluetooth => {
-                                    if self.expanded.m4.bt_available {
-                                        let next = !self.expanded.m4.bt_on;
-                                        self.expanded.m4.bt_on = next;
-                                        let _ =
-                                            self.ctrl_tx.send(ControlCommand::SetBluetooth(next));
-                                        self.dirty = true;
-                                    } else {
-                                        let _ = launch_app("ms-settings:bluetooth");
-                                    }
-                                }
-                                ControlAction::ToggleSysProxy => {
-                                    let next = !self.expanded.m4.clash_sysproxy;
-                                    let port = self.config
-                                        .get_u64("clash.proxy_port")
-                                        .unwrap_or(7897)
-                                        as u16;
-                                    self.expanded.m4.clash_sysproxy = next;
-                                    let _ = self.ctrl_tx
-                                        .send(ControlCommand::SetSysProxy(next, port));
-                                    self.dirty = true;
-                                }
-                                ControlAction::ToggleTun => {
-                                    let next = !self.expanded.m4.clash_tun;
-                                    self.expanded.m4.clash_tun = next;
-                                    let _ = self.ctrl_tx.send(ControlCommand::SetTun(next));
-                                    self.dirty = true;
-                                }
-                                ControlAction::OpenDownloads => {
-                                    let dir = self
-                                        .download_watcher
-                                        .as_ref()
-                                        .map(|w| w.folder().to_path_buf())
-                                        .or_else(wisland_win32::downloads_folder);
-                                    if let Some(path) = dir {
-                                        let _ = launch_app(&path.to_string_lossy());
-                                    }
-                                }
-                                ControlAction::OpenTaskManager => {
-                                    let _ = launch_app("taskmgr.exe");
-                                }
-                                ControlAction::OpenWindowsSettings => {
-                                    let _ = launch_app("ms-settings:");
-                                }
-                            }
+                            self.handle_control_action(action);
                         } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
                             self.expanded.knowledge_filter = filter.to_owned();
                             self.expanded.knowledge_offset = 0;
@@ -2340,55 +2080,7 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             WinEvent::TextInput(unit) if self.expanded.knowledge_search_open => {
-                match unit {
-                    13 => {
-                        self.expanded.knowledge_search_open = false;
-                        self.expanded.knowledge_search_select_all = false;
-                        self.window.set_text_focus(false);
-                    }
-                    1 => {
-                        self.expanded.knowledge_search_select_all = true;
-                    }
-                    8 => {
-                        if self.expanded.knowledge_search_select_all {
-                            self.expanded.knowledge_query.clear();
-                            self.expanded.knowledge_search_select_all = false;
-                        } else {
-                            self.expanded.knowledge_query.pop();
-                        }
-                    }
-                    22 => {
-                        if let Some(paste) = read_clipboard_text() {
-                            if self.expanded.knowledge_search_select_all {
-                                self.expanded.knowledge_query.clear();
-                                self.expanded.knowledge_search_select_all = false;
-                            }
-                            let avail = 80usize
-                                .saturating_sub(self.expanded.knowledge_query.chars().count());
-                            self.expanded.knowledge_query.extend(
-                                paste.chars().filter(|ch| !ch.is_control()).take(avail),
-                            );
-                        }
-                    }
-                    _ => {
-                        if let Some(ch) = char::from_u32(u32::from(unit))
-                            && !ch.is_control()
-                        {
-                            if self.expanded.knowledge_search_select_all {
-                                self.expanded.knowledge_query.clear();
-                                self.expanded.knowledge_search_select_all = false;
-                            }
-                            if self.expanded.knowledge_query.chars().count() < 80 {
-                                self.expanded.knowledge_query.push(ch);
-                            }
-                        }
-                    }
-                }
-                self.expanded.knowledge_scroll = 0.0;
-                if let Some(store) = &self.knowledge_store {
-                    sync_knowledge_views(store, &mut self.expanded);
-                }
-                self.dirty = true;
+                self.handle_knowledge_search_char(unit);
             }
             WinEvent::Escape if self.expanded.knowledge_search_open => {
                 self.expanded.knowledge_search_open = false;
@@ -2398,69 +2090,7 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             WinEvent::TextInput(unit) if self.expanded.translate.editing => {
-                match unit {
-                    13 => {
-                        self.expanded.translate.editing = false;
-                        self.expanded.translate.select_all = false;
-                        self.window.set_text_focus(false);
-                        let text = self.expanded.translate.source_text.clone();
-                        if !text.trim().is_empty() {
-                            spawn_translation(
-                                &self.rt,
-                                &self.config,
-                                text,
-                                &mut self.expanded,
-                                &self.tx,
-                            );
-                        }
-                    }
-                    1 => {
-                        self.expanded.translate.select_all = true;
-                    }
-                    3 => {
-                        if !self.expanded.translate.source_text.is_empty() {
-                            let _ = write_clipboard_text(&self.expanded.translate.source_text);
-                        }
-                    }
-                    8 => {
-                        if self.expanded.translate.select_all {
-                            self.expanded.translate.source_text.clear();
-                            self.expanded.translate.select_all = false;
-                        } else {
-                            self.expanded.translate.source_text.pop();
-                        }
-                    }
-                    22 => {
-                        if let Some(paste) = read_clipboard_text() {
-                            if self.expanded.translate.select_all {
-                                self.expanded.translate.source_text.clear();
-                                self.expanded.translate.select_all = false;
-                            }
-                            let avail = 4000usize
-                                .saturating_sub(self.expanded.translate.source_text.chars().count());
-                            self.expanded.translate.source_text.extend(
-                                paste
-                                    .chars()
-                                    .filter(|ch| !ch.is_control() || *ch == '\n')
-                                    .take(avail),
-                            );
-                        }
-                    }
-                    _ => {
-                        if let Some(ch) = char::from_u32(u32::from(unit))
-                            && !ch.is_control()
-                        {
-                            if self.expanded.translate.select_all {
-                                self.expanded.translate.source_text.clear();
-                                self.expanded.translate.select_all = false;
-                            }
-                            if self.expanded.translate.source_text.chars().count() < 4000 {
-                                self.expanded.translate.source_text.push(ch);
-                            }
-                        }
-                    }
-                }
-                self.dirty = true;
+                self.handle_translate_char(unit);
             }
             WinEvent::Escape if self.expanded.translate.editing => {
                 self.expanded.translate.editing = false;
