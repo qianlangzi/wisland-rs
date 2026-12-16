@@ -219,6 +219,9 @@
   "brightness": {
     "twinkle": ""
   },
+  "system": {
+    "hardware_capsules": true
+  },
   "clash": {
     "config_dir": "%APPDATA%/io.github.clash-verge-rev.clash-verge-rev",
     "proxy_port": 7897,

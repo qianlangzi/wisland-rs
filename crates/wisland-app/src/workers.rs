@@ -604,6 +604,7 @@ impl AppState<'_> {
                         } else {
                             self.theme.palette().down
                         }),
+                        progress: None,
                     });
                     self.activity_until = Some(now + Duration::from_secs(5));
                 }
@@ -728,6 +729,7 @@ impl AppState<'_> {
                             title: format!("{} 研报完成 · {}", report.symbol, report.rating_cn),
                             sub: String::new(),
                             accent: Some(self.theme.palette().on),
+                            progress: None,
                         });
                         self.activity_until = Some(now + Duration::from_secs(6));
                         data.stock_details[3] = vec![
@@ -837,6 +839,7 @@ impl AppState<'_> {
                     title: summary,
                     sub: String::new(),
                     accent: Some(self.theme.palette().on),
+                    progress: None,
                 });
                 self.activity_until = Some(now + Duration::from_secs(4));
                 self.dirty = true;
@@ -1092,6 +1095,7 @@ impl AppState<'_> {
                         title: title.clone(),
                         sub: note.body.clone(),
                         accent: Some(kind_color(&note.kind)),
+                        progress: None,
                     });
                     if let Some(popups) = &mut self.desktop_popups {
                         popups.show(

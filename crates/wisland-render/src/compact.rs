@@ -42,6 +42,7 @@ pub struct ActivityBanner {
     pub title: String,
     pub sub: String,
     pub accent: Option<Rgba>,
+    pub progress: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -943,24 +944,85 @@ fn paint_compact_body(
                     d2d_color(acc, alpha),
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 );
-                let combined = if act.sub.is_empty() {
-                    act.title.clone()
+                if let Some(progress) = act.progress {
+                    let frac = progress.clamp(0.0, 1.0);
+                    let pct_w = if act.sub.is_empty() { 0.0 } else { 38.0 };
+                    let bar_w = 56.0_f32.min((body.w - 120.0 - pct_w).max(28.0));
+                    let bar_right = body.x + body.w - 14.0 - pct_w;
+                    let bar_left = (bar_right - bar_w).max(body.x + 104.0);
+                    let bar_h = 5.0;
+                    let bar_y = body.y + (body.h - bar_h) * 0.5;
+                    draw_text(
+                        ctx,
+                        &formats.body_medium,
+                        &act.title,
+                        D2D_RECT_F {
+                            left: body.x + 40.0,
+                            top: body.y,
+                            right: (bar_left - 8.0).max(body.x + 48.0),
+                            bottom: body.y + body.h,
+                        },
+                        text1,
+                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                    );
+                    let track_rect = RectF {
+                        x: bar_left,
+                        y: bar_y,
+                        w: (bar_right - bar_left).max(8.0),
+                        h: bar_h,
+                    };
+                    crate::expanded::fill_rounded(
+                        ctx,
+                        track_rect,
+                        2.5,
+                        d2d_color(palette.track, alpha),
+                    );
+                    if frac > 0.01 {
+                        crate::expanded::fill_rounded(
+                            ctx,
+                            RectF {
+                                w: (track_rect.w * frac).max(5.0),
+                                ..track_rect
+                            },
+                            2.5,
+                            d2d_color(acc, alpha),
+                        );
+                    }
+                    if !act.sub.is_empty() {
+                        draw_text(
+                            ctx,
+                            &formats.label_sm,
+                            &act.sub,
+                            D2D_RECT_F {
+                                left: bar_right + 4.0,
+                                top: body.y,
+                                right: body.x + body.w - 12.0,
+                                bottom: body.y + body.h,
+                            },
+                            text2,
+                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                        );
+                    }
                 } else {
-                    format!("{}  {}", act.title, act.sub)
-                };
-                draw_text(
-                    ctx,
-                    &formats.body_medium,
-                    &combined,
-                    D2D_RECT_F {
-                        left: body.x + 40.0,
-                        top: body.y,
-                        right: body.x + body.w - 14.0,
-                        bottom: body.y + body.h,
-                    },
-                    text1,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                );
+                    let combined = if act.sub.is_empty() {
+                        act.title.clone()
+                    } else {
+                        format!("{}  {}", act.title, act.sub)
+                    };
+                    draw_text(
+                        ctx,
+                        &formats.body_medium,
+                        &combined,
+                        D2D_RECT_F {
+                            left: body.x + 40.0,
+                            top: body.y,
+                            right: body.x + body.w - 14.0,
+                            bottom: body.y + body.h,
+                        },
+                        text1,
+                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                    );
+                }
             }
         }
     }

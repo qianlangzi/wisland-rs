@@ -528,6 +528,11 @@ fn main() {
     let last_sig: u64 = 0;
     let last_clip_sequence = clipboard_sequence();
     let mut last_vol_key: Option<(u32, bool)> = None;
+    let last_power = wisland_win32::query_power_status();
+    let low_battery_notified =
+        last_power.is_some_and(|p| !p.ac_online && p.percent.is_some_and(|v| v <= 20));
+    let last_caps_lock = wisland_win32::caps_lock_on();
+    let last_device_event: Option<Instant> = None;
     let activity_until: Option<Instant> = None;
     let volume_until: Option<Instant> = None;
     let clipboard_copied_until: Option<Instant> = None;
@@ -695,6 +700,10 @@ fn main() {
         last_sig,
         last_clip_sequence,
         last_vol_key,
+        last_power,
+        low_battery_notified,
+        last_caps_lock,
+        last_device_event,
         activity_until,
         volume_until,
         clipboard_copied_until,

@@ -9,6 +9,35 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use wisland_core::shape::RectF;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerStatus {
+    pub ac_online: bool,
+    pub charging: bool,
+    pub percent: Option<u8>,
+}
+
+pub fn query_power_status() -> Option<PowerStatus> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).ok()? };
+    if s.ACLineStatus == 255 && s.BatteryLifePercent == 255 {
+        return None;
+    }
+    let ac_online = s.ACLineStatus == 1;
+    let charging = (s.BatteryFlag & 8) != 0 || (ac_online && s.BatteryLifePercent < 100);
+    let percent = (s.BatteryLifePercent <= 100).then_some(s.BatteryLifePercent);
+    Some(PowerStatus {
+        ac_online,
+        charging,
+        percent,
+    })
+}
+
+pub fn caps_lock_on() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+    unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RadioState {
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,

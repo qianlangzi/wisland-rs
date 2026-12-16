@@ -268,6 +268,7 @@ const KNOWLEDGE: &[Field] = &[
     ("knowledge.organizer_enabled", "自动关联与索引", Bool),
 ];
 const SYSTEM: &[Field] = &[
+    ("system.hardware_capsules", "硬件状态胶囊提醒", Bool),
     ("clash.config_dir", "Clash Verge 配置目录", Text),
     ("clash.app", "Clash Verge 程序", Text),
 ];
@@ -542,6 +543,7 @@ fn description(key: &str) -> &'static str {
         "knowledge.ssh_remote_port" => "远端回环地址的端口。原服务 8766，Rust 并行部署 8767。",
         "knowledge.interview_mode" => "打开后新材料按面试题拆分。日常资料收集请关闭。",
         "knowledge.organizer_enabled" => "新笔记按共同主题关联，导航写入 10 Knowledge Hub/Wisland 索引.md。",
+        "system.hardware_capsules" => "插拔电源、低电量、外设连接及大写锁定切换时在灵动岛弹出胶囊提醒。",
         "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
         "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
         "!import" => "从本地 JSON 配置文件导入并立即生效。",

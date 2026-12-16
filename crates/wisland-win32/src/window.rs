@@ -117,6 +117,11 @@ pub enum WinEvent {
         hwnd: isize,
     },
     Wake,
+    PowerChanged,
+    DeviceChanged {
+        arrived: bool,
+        bluetooth: bool,
+    },
     DpiChanged {
         scale: f32,
     },
@@ -144,6 +149,7 @@ struct WindowState {
 pub struct IslandWindow {
     state: Rc<WindowState>,
     ole_drop: bool,
+    dev_notify: Option<HDEVNOTIFY>,
 }
 
 #[path = "knowledge_drop.rs"]
@@ -240,6 +246,7 @@ impl IslandWindow {
         };
         let mut window = Self {
             ole_drop: false,
+            dev_notify: None,
             state: Rc::new(WindowState {
                 panel,
                 ..Default::default()
@@ -293,6 +300,7 @@ impl IslandWindow {
             if msg != 0 && unsafe { RegisterShellHookWindow(hwnd) }.as_bool() {
                 window.state.shellhook_msg.set(msg);
             }
+            window.dev_notify = register_device_notifications(hwnd);
         }
         Ok(window)
     }
@@ -748,12 +756,90 @@ fn logical_monitor_rect(rect: RECT, dpi: f32) -> RectF {
 impl Drop for IslandWindow {
     fn drop(&mut self) {
         let hwnd = self.state.hwnd.get();
+        if let Some(handle) = self.dev_notify.take() {
+            let _ = unsafe { UnregisterDeviceNotification(handle) };
+        }
         if self.ole_drop {
             knowledge_drop::unregister(hwnd);
         }
         if !hwnd.is_invalid() {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
+    }
+}
+
+fn register_device_notifications(hwnd: HWND) -> Option<HDEVNOTIFY> {
+    #[repr(C)]
+    struct DevBroadcastDeviceInterfaceW {
+        dbcc_size: u32,
+        dbcc_devicetype: u32,
+        dbcc_reserved: u32,
+        dbcc_classguid: windows::core::GUID,
+        dbcc_name: [u16; 1],
+    }
+    const DBT_DEVTYP_DEVICEINTERFACE: u32 = 0x0000_0005;
+    let filter = DevBroadcastDeviceInterfaceW {
+        dbcc_size: size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+        dbcc_reserved: 0,
+        dbcc_classguid: windows::core::GUID::zeroed(),
+        dbcc_name: [0],
+    };
+    let flags = REGISTER_NOTIFICATION_FLAGS(
+        DEVICE_NOTIFY_WINDOW_HANDLE.0 | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES.0,
+    );
+    unsafe {
+        RegisterDeviceNotificationW(
+            HANDLE(hwnd.0),
+            (&filter as *const DevBroadcastDeviceInterfaceW).cast(),
+            flags,
+        )
+    }
+    .ok()
+}
+
+/// Returns `Some(is_bluetooth)` for real USB/Bluetooth/volume device events, or `None` to ignore.
+fn classify_device_event(lparam: LPARAM) -> Option<bool> {
+    #[repr(C)]
+    struct DevBroadcastHdr {
+        dbch_size: u32,
+        dbch_devicetype: u32,
+        dbch_reserved: u32,
+    }
+    #[repr(C)]
+    struct DevBroadcastDeviceInterfaceW {
+        dbcc_size: u32,
+        dbcc_devicetype: u32,
+        dbcc_reserved: u32,
+        dbcc_classguid: windows::core::GUID,
+        dbcc_name: [u16; 1],
+    }
+    const DBT_DEVTYP_VOLUME: u32 = 0x0000_0002;
+    const DBT_DEVTYP_DEVICEINTERFACE: u32 = 0x0000_0005;
+    if lparam.0 == 0 {
+        return None;
+    }
+    let hdr = unsafe { &*(lparam.0 as *const DevBroadcastHdr) };
+    match hdr.dbch_devicetype {
+        DBT_DEVTYP_VOLUME => Some(false),
+        DBT_DEVTYP_DEVICEINTERFACE => {
+            let iface = unsafe { &*(lparam.0 as *const DevBroadcastDeviceInterfaceW) };
+            let name_ptr = iface.dbcc_name.as_ptr();
+            let mut len = 0usize;
+            while len < 512 && unsafe { *name_ptr.add(len) } != 0 {
+                len += 1;
+            }
+            let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_ptr, len) })
+                .to_ascii_uppercase();
+            if path.contains("BTHENUM") || path.contains("BTHLE") || path.contains("BTH") {
+                Some(true)
+            } else if path.contains("USB") || path.contains("HID") || path.contains("USBSTOR") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -942,6 +1028,29 @@ unsafe extern "system" fn window_proc(
         WM_HOTKEY => WinEvent::Hotkey {
             id: wparam.0 as i32,
         },
+        WM_POWERBROADCAST => {
+            const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
+            if wparam.0 == PBT_APMPOWERSTATUSCHANGE {
+                WinEvent::PowerChanged
+            } else {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+        }
+        WM_DEVICECHANGE => {
+            const DBT_DEVICEARRIVAL: usize = 0x8000;
+            const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+            match wparam.0 {
+                DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE => {
+                    let arrived = wparam.0 == DBT_DEVICEARRIVAL;
+                    if let Some(bluetooth) = classify_device_event(lparam) {
+                        WinEvent::DeviceChanged { arrived, bluetooth }
+                    } else {
+                        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                    }
+                }
+                _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
         WM_WISLAND_WAKE => WinEvent::Wake,
         WM_WISLAND_TRAY_COMMAND => WinEvent::TrayCommand {
             id: wparam.0 as u16,

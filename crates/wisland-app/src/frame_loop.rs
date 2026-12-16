@@ -131,6 +131,10 @@ pub(crate) struct AppState<'a> {
     pub(crate) last_sig: u64,
     pub(crate) last_clip_sequence: u32,
     pub(crate) last_vol_key: Option<(u32, bool)>,
+    pub(crate) last_power: Option<wisland_win32::PowerStatus>,
+    pub(crate) low_battery_notified: bool,
+    pub(crate) last_caps_lock: bool,
+    pub(crate) last_device_event: Option<Instant>,
     pub(crate) activity_until: Option<Instant>,
     pub(crate) volume_until: Option<Instant>,
     pub(crate) clipboard_copied_until: Option<Instant>,
@@ -639,6 +643,30 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             self.last_vol_key = Some(key);
+        }
+
+        let caps_now = wisland_win32::caps_lock_on();
+        if caps_now != self.last_caps_lock {
+            self.last_caps_lock = caps_now;
+            if self.config.get_bool("system.hardware_capsules").unwrap_or(true) {
+                self.compact.activity = Some(wisland_render::ActivityBanner {
+                    glyph: if caps_now {
+                        wisland_core::theme::Glyphs::CHECK
+                    } else {
+                        wisland_core::theme::Glyphs::BOLT
+                    },
+                    title: "大写锁定".into(),
+                    sub: if caps_now { "已开启".into() } else { "已关闭".into() },
+                    accent: Some(if caps_now {
+                        self.theme.palette().on
+                    } else {
+                        self.theme.palette().text
+                    }),
+                    progress: None,
+                });
+                self.activity_until = Some(now + Duration::from_millis(1800));
+                self.dirty = true;
+            }
         }
 
         let sequence = clipboard_sequence();

@@ -1940,6 +1940,93 @@ impl AppState<'_> {
                     }
                 }
             }
+            WinEvent::PowerChanged => {
+                if self.config.get_bool("system.hardware_capsules").unwrap_or(true)
+                    && let Some(power) = wisland_win32::query_power_status()
+                {
+                    let prev = self.last_power;
+                    self.last_power = Some(power);
+                    let pct = power.percent;
+                    let sub = pct.map_or_else(String::new, |v| format!("{v}%"));
+                    let progress = pct.map(|v| v as f32 / 100.0);
+                    let ac_changed = prev.is_some_and(|p| p.ac_online != power.ac_online);
+                    if power.ac_online || pct.is_some_and(|v| v > 25) {
+                        self.low_battery_notified = false;
+                    }
+                    if ac_changed {
+                        let (title, accent, dur_ms) = if power.ac_online {
+                            let label = if pct == Some(100) { "已充满" } else { "正在充电" };
+                            let green = wisland_core::theme::Rgba::rgb(0x30d158);
+                            self.breath_color = green;
+                            self.breath_until = Some(now + Duration::from_millis(2400));
+                            self.geom.breath_alpha.to(1.0, None, None);
+                            (label, green, 3200)
+                        } else {
+                            let col = if pct.is_some_and(|v| v <= 20) {
+                                wisland_core::theme::Rgba::rgb(0xff9f0a)
+                            } else {
+                                self.theme.palette().on
+                            };
+                            ("使用电池", col, 2600)
+                        };
+                        self.compact.activity = Some(wisland_render::ActivityBanner {
+                            glyph: wisland_core::theme::Glyphs::BOLT,
+                            title: title.into(),
+                            sub,
+                            accent: Some(accent),
+                            progress,
+                        });
+                        self.activity_until = Some(now + Duration::from_millis(dur_ms));
+                        self.dirty = true;
+                    } else if !power.ac_online
+                        && pct.is_some_and(|v| v <= 20)
+                        && !self.low_battery_notified
+                    {
+                        self.low_battery_notified = true;
+                        let warn_col = wisland_core::theme::Rgba::rgb(0xff453a);
+                        self.breath_color = warn_col;
+                        self.breath_until = Some(now + Duration::from_millis(3200));
+                        self.geom.breath_alpha.to(1.0, None, None);
+                        self.compact.activity = Some(wisland_render::ActivityBanner {
+                            glyph: wisland_core::theme::Glyphs::BOLT,
+                            title: "电量偏低".into(),
+                            sub,
+                            accent: Some(warn_col),
+                            progress,
+                        });
+                        self.activity_until = Some(now + Duration::from_millis(4500));
+                        self.dirty = true;
+                    }
+                }
+            }
+            WinEvent::DeviceChanged { arrived, bluetooth } => {
+                let debounced = self
+                    .last_device_event
+                    .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(1800));
+                if !debounced
+                    && self.config.get_bool("system.hardware_capsules").unwrap_or(true)
+                {
+                    self.last_device_event = Some(now);
+                    let kind = if bluetooth { "蓝牙设备" } else { "USB 外设" };
+                    self.compact.activity = Some(wisland_render::ActivityBanner {
+                        glyph: if bluetooth {
+                            wisland_core::theme::Glyphs::BT
+                        } else {
+                            wisland_core::theme::Glyphs::OPEN
+                        },
+                        title: format!("{kind}{}", if arrived { "已连接" } else { "已断开" }),
+                        sub: String::new(),
+                        accent: Some(if arrived {
+                            wisland_core::theme::Rgba::rgb(0x30d158)
+                        } else {
+                            self.theme.palette().on
+                        }),
+                        progress: None,
+                    });
+                    self.activity_until = Some(now + Duration::from_millis(2400));
+                    self.dirty = true;
+                }
+            }
             WinEvent::Wake => {
                 if self.fs_hidden {
                     self.window.show();

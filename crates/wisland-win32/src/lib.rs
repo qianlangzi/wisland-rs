@@ -40,9 +40,9 @@ pub use notify::{
     parse_toast_xml, scan_notify_popups,
 };
 pub use system::{
-    ForegroundWindowState, RadioState, foreign_topmost_blockers, nearest_free_center,
-    query_brightness, query_foreground_state, query_radios, set_bluetooth_enabled, set_brightness,
-    set_wifi_enabled,
+    ForegroundWindowState, PowerStatus, RadioState, caps_lock_on, foreign_topmost_blockers,
+    nearest_free_center, query_brightness, query_foreground_state, query_power_status,
+    query_radios, set_bluetooth_enabled, set_brightness, set_wifi_enabled,
 };
 pub use text_dialog::{pick_open_file, prompt_list, prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
