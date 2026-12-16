@@ -97,6 +97,7 @@ pub(crate) enum AsyncMsg {
     KnowledgeChanged,
     KnowledgeHealth(u64, String),
     Media(wisland_win32::MediaState),
+    BilibiliSubtitles(crate::bilibili_bridge::BilibiliPayload),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
     ActivationDone(String, bool),
@@ -853,6 +854,53 @@ impl AppState<'_> {
                     self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
                 }
             }
+            AsyncMsg::BilibiliSubtitles(payload) => {
+                let matches_current = crate::bilibili_bridge::is_bilibili_session(
+                    &self.media_app_id,
+                    &self.compact.media_title,
+                ) || crate::bilibili_bridge::titles_match(
+                    &self.compact.media_title,
+                    &payload.title,
+                );
+                if matches_current && self.config.get_bool("media.bilibili_bridge").unwrap_or(true) {
+                    let mode = crate::bilibili_bridge::SubtitleMode::parse(
+                        self.config.get_str("media.bilibili_subtitle_mode"),
+                    );
+                    if let Some(track) = payload.build_track(mode) {
+                        if let Some(job) = self.lyrics_job.take() {
+                            job.abort();
+                        }
+                        self.lyrics_track = Some(Arc::new(track));
+                        self.line_index = None;
+                        self.dirty = true;
+                    } else if self.lyrics_track.is_none()
+                        && self.lyrics_job.is_none()
+                        && let Some(service) = &self.lyrics_service
+                    {
+                        let (song, artist) = crate::bilibili_bridge::clean_bilibili_title(
+                            &payload.title,
+                            &payload.artist,
+                        );
+                        if !song.is_empty() {
+                            let clean_key = TrackKey::new(
+                                &self.media_app_id,
+                                &song,
+                                &artist,
+                                "",
+                                payload.duration_s,
+                            );
+                            let service = Arc::clone(service);
+                            let generation = self.lyric_generation;
+                            let tx = self.tx.clone();
+                            self.lyrics_job = Some(self.rt.spawn(async move {
+                                let track = service.fetch_key(clean_key).await;
+                                let _ = tx.send(AsyncMsg::Lyrics(generation, track));
+                            }));
+                        }
+                    }
+                }
+                self.bilibili_cache = Some(payload);
+            }
             AsyncMsg::Lyrics(generation, track) => {
                 if generation == self.lyric_generation {
                     self.lyrics_job = None;
@@ -902,19 +950,62 @@ impl AppState<'_> {
                     self.compact.media_label.clear();
                     self.dirty = true;
                 }
+                let bili_enabled = self.config.get_bool("media.bilibili_bridge").unwrap_or(true);
+                let cache_matches = bili_enabled
+                    && self
+                        .bilibili_cache
+                        .as_ref()
+                        .is_some_and(|c| crate::bilibili_bridge::titles_match(&m.title, &c.title));
+                let is_bili = bili_enabled
+                    && (cache_matches
+                        || crate::bilibili_bridge::is_bilibili_session(&m.app_id, &m.title));
+                if self.lyrics_track.is_none()
+                    && cache_matches
+                    && let Some(cached) = &self.bilibili_cache
+                    && let Some(track) = cached.build_track(
+                        crate::bilibili_bridge::SubtitleMode::parse(
+                            self.config.get_str("media.bilibili_subtitle_mode"),
+                        ),
+                    )
+                {
+                    self.lyrics_track = Some(Arc::new(track));
+                    self.line_index = None;
+                    self.dirty = true;
+                }
                 if self.lyrics_track.is_none()
                     && self.lyrics_job.is_none()
                     && now >= self.retry_lyrics
-                    && m.supports_lyrics()
                     && let Some(service) = &self.lyrics_service
                 {
-                    let service = Arc::clone(service);
-                    let generation = self.lyric_generation;
-                    let tx = self.tx.clone();
-                    self.lyrics_job = Some(self.rt.spawn(async move {
-                        let track = service.fetch_key(key).await;
-                        let _ = tx.send(AsyncMsg::Lyrics(generation, track));
-                    }));
+                    let fetch_key = if m.supports_lyrics() {
+                        Some(key)
+                    } else if is_bili {
+                        let confirmed_no_sub = self.bilibili_cache.as_ref().is_some_and(|c| {
+                            !c.has_any_subtitles()
+                                && crate::bilibili_bridge::titles_match(&m.title, &c.title)
+                        });
+                        let looks_like_song = m.title.contains('《') || m.title.contains(" - ");
+                        if confirmed_no_sub || looks_like_song {
+                            let (song, artist) =
+                                crate::bilibili_bridge::clean_bilibili_title(&m.title, &m.artist);
+                            (!song.is_empty()).then(|| {
+                                TrackKey::new(&m.app_id, &song, &artist, &m.album, m.duration_s)
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(fetch_key) = fetch_key {
+                        let service = Arc::clone(service);
+                        let generation = self.lyric_generation;
+                        let tx = self.tx.clone();
+                        self.lyrics_job = Some(self.rt.spawn(async move {
+                            let track = service.fetch_key(fetch_key).await;
+                            let _ = tx.send(AsyncMsg::Lyrics(generation, track));
+                        }));
+                    }
                 }
                 let new_pos = self.media_timeline.current_position(now);
                 if self.expanded.home.duration != self.media_timeline.duration()

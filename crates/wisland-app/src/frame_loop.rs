@@ -61,6 +61,8 @@ pub(crate) struct AppState<'a> {
     pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,
     pub(crate) ctrl_tx: std::sync::mpsc::Sender<ControlCommand>,
     pub(crate) clash_snapshot: ClashSnapshot,
+    pub(crate) bilibili_bridge: tokio::task::JoinHandle<()>,
+    pub(crate) bilibili_cache: Option<crate::bilibili_bridge::BilibiliPayload>,
     pub(crate) stocks_wake: Arc<StocksWake>,
     pub(crate) stocks_worker: tokio::task::JoinHandle<()>,
     pub(crate) weather_cities: Vec<serde_json::Value>,
@@ -162,6 +164,9 @@ pub(crate) struct AppState<'a> {
     pub(crate) prev_stock_subtab: usize,
     pub(crate) stock_subtab_spring: wisland_core::spring::Spring,
     pub(crate) stock_subtab_slide_spring: wisland_core::spring::Spring,
+    pub(crate) prev_knowledge_filter: usize,
+    pub(crate) knowledge_filter_spring: wisland_core::spring::Spring,
+    pub(crate) knowledge_filter_slide_spring: wisland_core::spring::Spring,
     pub(crate) prev_stock_market: usize,
     pub(crate) stock_market_spring: wisland_core::spring::Spring,
     pub(crate) prev_research_sec: usize,
@@ -345,11 +350,42 @@ impl AppState<'_> {
         }
         self.dirty = true;
     }
+    let knowledge_filter_idx = ["全部", "图片", "文档", "文字", "音频", "视频", "回收站"]
+        .iter()
+        .position(|&f| f == self.expanded.knowledge_filter)
+        .unwrap_or(0);
+    if knowledge_filter_idx != self.prev_knowledge_filter {
+        let dir = if knowledge_filter_idx > self.prev_knowledge_filter {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+        self.prev_knowledge_filter = knowledge_filter_idx;
+        if quiet_motion {
+            self.knowledge_filter_spring
+                .snap(knowledge_filter_idx as f32);
+            self.knowledge_filter_slide_spring.snap(0.0);
+        } else {
+            self.knowledge_filter_spring
+                .to(knowledge_filter_idx as f32, None, None);
+            self.knowledge_filter_slide_spring.snap(dir);
+            self.knowledge_filter_slide_spring.to(0.0, None, None);
+        }
+        self.dirty = true;
+    }
     for (spring, field) in [
         (&mut self.stock_subtab_spring, &mut self.expanded.m4.stock_subtab_anim),
         (
             &mut self.stock_subtab_slide_spring,
             &mut self.expanded.m4.stock_subtab_slide,
+        ),
+        (
+            &mut self.knowledge_filter_spring,
+            &mut self.expanded.knowledge_filter_anim,
+        ),
+        (
+            &mut self.knowledge_filter_slide_spring,
+            &mut self.expanded.knowledge_filter_slide,
         ),
         (&mut self.stock_market_spring, &mut self.expanded.m4.stock_market_anim),
         (&mut self.research_sec_spring, &mut self.expanded.m4.research_sec_anim),
@@ -368,6 +404,11 @@ impl AppState<'_> {
 
     self.expanded.m4.stock_subtab_velocity = if self.geom.motion_mode == MotionMode::Full {
         self.stock_subtab_spring.v
+    } else {
+        0.
+    };
+    self.expanded.knowledge_filter_velocity = if self.geom.motion_mode == MotionMode::Full {
+        self.knowledge_filter_spring.v
     } else {
         0.
     };
@@ -897,6 +938,7 @@ impl AppState<'_> {
     self.geometry_in_motion = animating;
     self.previous_animation = animating || !self.nav_spring.is_at_rest() || !self.cover_hover.is_at_rest()
         || !self.stock_subtab_spring.is_at_rest() || !self.stock_market_spring.is_at_rest()
+        || !self.knowledge_filter_spring.is_at_rest() || !self.knowledge_filter_slide_spring.is_at_rest()
         || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest()
         || self.compact_switch_at.is_some() || pet_active || (animate_media && self.compact.media_playing);
     // Keep GPU DirectComposition swap chains at a fixed size so expand and
@@ -923,6 +965,7 @@ impl AppState<'_> {
     let motion_frame = animating || self.geom.mode != IslandMode::Anchored
         || !self.nav_spring.is_at_rest() || self.tab_drag.as_ref().is_some_and(|d| d.active)
         || !self.stock_subtab_spring.is_at_rest() || !self.stock_market_spring.is_at_rest()
+        || !self.knowledge_filter_spring.is_at_rest() || !self.knowledge_filter_slide_spring.is_at_rest()
         || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest();
     if motion_frame {
         self.needs_gpu_trim = true;
@@ -1068,6 +1111,8 @@ impl AppState<'_> {
             || self.compact_switch_at.is_some()
             || !self.nav_spring.is_at_rest()
             || !self.stock_subtab_spring.is_at_rest()
+            || !self.knowledge_filter_spring.is_at_rest()
+            || !self.knowledge_filter_slide_spring.is_at_rest()
             || !self.stock_market_spring.is_at_rest()
             || !self.research_sec_spring.is_at_rest()
             || !self.clash_mode_spring.is_at_rest()
@@ -1137,6 +1182,7 @@ impl AppState<'_> {
 
     fn shutdown(mut self) {
         self.hotkeys.unregister_all(self.window.hwnd());
+        self.bilibili_bridge.abort();
         self.stocks_worker.abort();
         self.weather_worker.abort();
         self.knowledge_sync.abort();

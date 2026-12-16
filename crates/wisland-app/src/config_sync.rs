@@ -719,10 +719,34 @@ impl AppState<'_> {
                     "media.priority",
                 )));
             }
+            if changed("media.bilibili_subtitle_mode")
+                && self.config.get_bool("media.bilibili_bridge").unwrap_or(true)
+                && let Some(cached) = &self.bilibili_cache
+                && crate::bilibili_bridge::titles_match(&self.compact.media_title, &cached.title)
+            {
+                let mode = crate::bilibili_bridge::SubtitleMode::parse(
+                    self.config.get_str("media.bilibili_subtitle_mode"),
+                );
+                if let Some(track) = cached.build_track(mode) {
+                    self.lyrics_track = Some(std::sync::Arc::new(track));
+                    self.line_index = None;
+                    self.dirty = true;
+                }
+            }
             if changed("media.lyrics")
+                || changed("media.bilibili_bridge")
                 || changed("media.lyrics_sources")
                 || changed("media.lyrics_custom_url")
             {
+                if changed("media.bilibili_bridge") {
+                    self.bilibili_bridge.abort();
+                    self.bilibili_cache = None;
+                    self.bilibili_bridge = crate::bilibili_bridge::spawn_bilibili_bridge(
+                        &self.rt,
+                        self.config.get_bool("media.bilibili_bridge").unwrap_or(true),
+                        &self.tx,
+                    );
+                }
                 if let Some(job) = self.lyrics_job.take() {
                     job.abort();
                 }

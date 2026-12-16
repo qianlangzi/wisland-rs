@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backdrop;
+mod bilibili_bridge;
 mod config_sync;
 mod frame_loop;
 mod funds;
@@ -369,6 +370,12 @@ fn main() {
         std::thread::spawn(move || run_controls_worker(initial_dir, ctrl_rx, &tx));
     }
 
+    let bilibili_bridge = bilibili_bridge::spawn_bilibili_bridge(
+        &rt,
+        config.get_bool("media.bilibili_bridge").unwrap_or(true),
+        &tx,
+    );
+    let bilibili_cache: Option<bilibili_bridge::BilibiliPayload> = None;
     let stocks_wake = Arc::new(StocksWake::default());
     let stocks_worker = spawn_stocks(
         &rt,
@@ -556,6 +563,9 @@ fn main() {
     let prev_stock_subtab = expanded.m4.stock_subtab;
     let stock_subtab_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
     let stock_subtab_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
+    let prev_knowledge_filter = 0usize;
+    let knowledge_filter_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
+    let knowledge_filter_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
     let prev_stock_market = expanded.m4.stock_market;
     let stock_market_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
     let prev_research_sec = expanded.m4.research_active_section;
@@ -615,6 +625,8 @@ fn main() {
         rx,
         ctrl_tx,
         clash_snapshot,
+        bilibili_bridge,
+        bilibili_cache,
         stocks_wake,
         stocks_worker,
         weather_cities,
@@ -716,6 +728,9 @@ fn main() {
         prev_stock_subtab,
         stock_subtab_spring,
         stock_subtab_slide_spring,
+        prev_knowledge_filter,
+        knowledge_filter_spring,
+        knowledge_filter_slide_spring,
         prev_stock_market,
         stock_market_spring,
         prev_research_sec,

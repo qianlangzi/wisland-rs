@@ -587,6 +587,33 @@ impl AppState<'_> {
                         continue;
                     }
                 }
+                if self.expanded.active_tab == PageKey::Knowledge {
+                    let zones = layout_expanded_hit_zones(body, &self.expanded);
+                    let rects: Vec<RectF> =
+                        zones.knowledge_filters.iter().map(|(_, r)| *r).collect();
+                    if on_tab_strip(&rects, logical) {
+                        self.wheel_remainder = 0.0;
+                        self.market_wheel_remainder = 0.0;
+                        let steps = wheel_steps(&mut self.stock_wheel_remainder, delta);
+                        let current = zones
+                            .knowledge_filters
+                            .iter()
+                            .position(|(f, _)| *f == self.expanded.knowledge_filter)
+                            .unwrap_or(0);
+                        if let Some(next) =
+                            wheel_index(zones.knowledge_filters.len(), current, steps)
+                        {
+                            self.expanded.knowledge_filter =
+                                zones.knowledge_filters[next].0.to_owned();
+                            self.expanded.knowledge_offset = 0;
+                            if let Some(store) = &self.knowledge_store {
+                                sync_knowledge_views(store, &mut self.expanded);
+                            }
+                            self.dirty = true;
+                        }
+                        continue;
+                    }
+                }
                 self.stock_wheel_remainder = 0.0;
                 self.market_wheel_remainder = 0.0;
                 if self.expanded.active_tab == PageKey::Home {

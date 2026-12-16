@@ -161,6 +161,17 @@ const LOOK: &[Field] = &[
 const MEDIA: &[Field] = &[
     ("media.auto_show", "开始播放时自动显示", Bool),
     ("media.lyrics", "显示滚动歌词", Bool),
+    ("media.bilibili_bridge", "B 站字幕 / 歌词桥接", Bool),
+    (
+        "media.bilibili_subtitle_mode",
+        "B 站字幕语言",
+        Choice(&[
+            ("zh", "优先中文（默认，简洁）"),
+            ("original", "优先外语原词"),
+            ("bilingual", "双语同显（自动滚动）"),
+        ]),
+    ),
+    ("!bilibili_bridge_setup", "安装 B 站字幕脚本", Action),
     ("media.lyrics_sources", "歌词回退顺序", Text),
     ("media.lyrics_custom_url", "自定义歌词 API", Text),
     ("media.priority", "播放器识别顺序", List),
@@ -446,6 +457,7 @@ fn section_heading(key: &str) -> Option<&'static str> {
         "island.tab_order" => "板块",
         "hotkeys.toggle" => "快捷键",
         "media.auto_show" => "播放",
+        "media.bilibili_bridge" => "B 站字幕",
         "media.lyrics_sources" => "歌词源",
         "media.priority" => "播放器识别",
         "notify.modules" => "消息模块",
@@ -504,6 +516,9 @@ fn description(key: &str) -> &'static str {
         "island.auto_cycle_s" => "时间天气与小形象的自动轮换间隔，0 表示停用。",
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
+        "media.bilibili_bridge" => "同步浏览器 B 站 CC/AI 字幕到灵动岛；无字幕的音乐视频自动清洗歌名匹配歌词。",
+        "media.bilibili_subtitle_mode" => "多轨字幕时的显示方式；单语最简洁美观，双语超宽时会自动平滑滚动。",
+        "!bilibili_bridge_setup" => "打开本地引导页一键安装油猴脚本并查看实时连接状态。",
         "media.lyrics_sources" => "按先后顺序尝试歌词源，可用 kugou、netease、lrclib 和 custom。",
         "media.priority" => "播放器同时播放时，优先显示列表里靠前的播放器。",
         "notify.modules" => "选择消息页显示的来源。",
@@ -617,6 +632,7 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             .as_f64()
             .map_or_else(|| "默认".into(), |v| format!("{v}")),
         (_, Json(_)) => "编辑".into(),
+        ("!bilibili_bridge_setup", _) => "打开引导页".into(),
         (_, Action) if key.starts_with('!') => "打开".into(),
         _ => raw
             .as_str()
@@ -674,6 +690,11 @@ pub fn edit(
 ) -> Result<(), String> {
     let cfg = &mut draft.config;
     match key {
+        "!bilibili_bridge_setup" => {
+            if !launch_app(crate::bilibili_bridge::BRIDGE_URL) {
+                return Err("无法打开 B 站字幕脚本引导页".into());
+            }
+        }
         "!open" => {
             if !path.is_file() {
                 return Err("请先保存设置以生成配置文件".into());

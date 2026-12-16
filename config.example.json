@@ -38,6 +38,8 @@
   "media": {
     "auto_show": true,
     "lyrics": true,
+    "bilibili_bridge": true,
+    "bilibili_subtitle_mode": "zh",
     "netease_log": true,
     "lyrics_sources": "kugou,netease,lrclib,custom",
     "lyrics_custom_url": "",

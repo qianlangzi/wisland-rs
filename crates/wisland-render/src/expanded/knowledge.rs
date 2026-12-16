@@ -7,6 +7,7 @@ use wisland_core::theme::{Palette, Rgba};
 
 use crate::compact::{TextFormats, d2d_color};
 use crate::home_images::HomeImages;
+use crate::pages::primitives::{sliding_rect, stroke_rr};
 
 use super::{
     ExpandedHitZones, ExpandedRenderState, contains, draw_aspect_fit_rounded, draw_text_aligned,
@@ -87,19 +88,41 @@ pub(super) fn paint_knowledge_page(
 ) {
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
-    let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
-    // Filter chips strip
+    // Segmented filter bar with 165Hz elastic sliding pill (matching Stocks subtabs)
+    if let (Some(&(_, first)), Some(&(_, last))) =
+        (zones.knowledge_filters.first(), zones.knowledge_filters.last())
+    {
+        let track_r = RectF {
+            x: first.x - 2.0,
+            y: first.y - 2.0,
+            w: (last.x + last.w - first.x) + 4.0,
+            h: first.h + 4.0,
+        };
+        fill_rounded(ctx, track_r, 14.0, d2d_color(palette.track, alpha));
+        let rects: Vec<RectF> = zones.knowledge_filters.iter().map(|(_, r)| *r).collect();
+        let step_x = rects
+            .get(1)
+            .map_or(first.w + 6.0, |second| second.x - first.x);
+        let active_pill = super::elastic_pill(
+            sliding_rect(&rects, state.knowledge_filter_anim),
+            step_x * state.knowledge_filter_velocity,
+        );
+        fill_rounded(ctx, active_pill, 13.0, d2d_color(palette.pill, alpha));
+        stroke_rr(
+            ctx,
+            active_pill,
+            13.0,
+            d2d_color(palette.rim1, 0.42 * alpha),
+            1.0,
+        );
+    }
     for &(f, r) in &zones.knowledge_filters {
         let active = state.knowledge_filter == f;
         let hov = !active && state.hover_pos.is_some_and(|p| contains(r, p));
-        let bg = if active {
-            d2d_color(palette.pill, alpha)
-        } else if hov {
-            d2d_color(palette.hover, 0.9 * alpha)
-        } else {
-            d2d_color(palette.card, 0.75 * alpha)
-        };
+        if hov {
+            fill_rounded(ctx, r, 13.0, d2d_color(palette.hover, 0.75 * alpha));
+        }
         let fg = if active {
             d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha)
         } else if hov {
@@ -107,7 +130,6 @@ pub(super) fn paint_knowledge_page(
         } else {
             text2
         };
-        fill_rounded(ctx, r, 13.0, bg);
         draw_text_aligned(
             ctx,
             if active { &formats.nav_bold } else { &formats.body_sub },
@@ -118,14 +140,20 @@ pub(super) fn paint_knowledge_page(
         );
     }
 
+    let slide_dx = state.knowledge_filter_slide * 18.0;
+    let body_alpha = alpha * (1.0 - state.knowledge_filter_slide.abs() * 0.35).clamp(0.45, 1.0);
+    let text1 = d2d_color(palette.text, body_alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * body_alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * body_alpha);
+
     if state.knowledge_cards.is_empty() {
         let empty = RectF {
-            x: content.x,
+            x: content.x + slide_dx,
             y: content.y + 42.0,
             w: content.w,
             h: (content.h - 46.0).max(80.0),
         };
-        fill_rounded(ctx, empty, 14.0, d2d_color(palette.card, 0.7 * alpha));
+        fill_rounded(ctx, empty, 14.0, d2d_color(palette.card, 0.7 * body_alpha));
         draw_text_aligned(
             ctx,
             &formats.body_medium,
@@ -143,7 +171,12 @@ pub(super) fn paint_knowledge_page(
         return;
     }
 
-    for (card, (_, r)) in state.knowledge_cards.iter().zip(&zones.knowledge_cards) {
+    for (card, (_, base_r)) in state.knowledge_cards.iter().zip(&zones.knowledge_cards) {
+        let r = &RectF {
+            x: base_r.x + slide_dx,
+            ..*base_r
+        };
+        let alpha = body_alpha;
         fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
         let mut text_rect = *r;
         if let Some(path) = &card.image_path {
