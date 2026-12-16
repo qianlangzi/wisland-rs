@@ -351,17 +351,17 @@ pub(crate) fn choose_menu(hwnd: HWND, items: &[TrayMenuItem]) -> Option<u16> {
     }
     let total_h = y + pad_y;
     // Leave room for both actions, the separator and ten complete previews.
+    let work = monitor_work_at(cursor);
+    let screen_cap = (work.bottom - work.top - s(24.0)).max(s(320.0));
     let max_h = if items
         .iter()
         .any(|i| matches!(i, TrayMenuItem::Font { .. } | TrayMenuItem::Color { .. }))
     {
-        2 * pad_y + 12 * item_h + sep_h
+        (2 * pad_y + 12 * item_h + sep_h).min(screen_cap)
     } else {
-        s(380.0)
+        s(560.0).min(screen_cap)
     };
     let win_h = total_h.min(max_h);
-
-    let work = monitor_work_at(cursor);
     let x = if cursor.x + win_w <= work.right - 6 {
         cursor.x.max(work.left + 6)
     } else {
