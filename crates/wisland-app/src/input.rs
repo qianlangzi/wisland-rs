@@ -1905,6 +1905,12 @@ impl AppState<'_> {
                                         let _ = launch_app(&path.to_string_lossy());
                                     }
                                 }
+                                ControlAction::OpenTaskManager => {
+                                    let _ = launch_app("taskmgr.exe");
+                                }
+                                ControlAction::OpenWindowsSettings => {
+                                    let _ = launch_app("ms-settings:");
+                                }
                             }
                         } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
                             self.expanded.knowledge_filter = filter.to_owned();

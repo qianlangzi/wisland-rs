@@ -24,6 +24,8 @@ pub enum ControlAction {
     ToggleSysProxy,
     ToggleTun,
     OpenDownloads,
+    OpenTaskManager,
+    OpenWindowsSettings,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +162,19 @@ impl ControlsLayout {
         }
     }
 
+    pub fn quick_tool_buttons(&self) -> [RectF; 3] {
+        let gap = 8.0;
+        let inner_w = (self.clash_card.w - 24.0 - gap * 2.0).max(90.0);
+        let bw = inner_w / 3.0;
+        let y = self.clash_card.y + 42.0;
+        std::array::from_fn(|i| RectF {
+            x: self.clash_card.x + 12.0 + i as f32 * (bw + gap),
+            y,
+            w: bw,
+            h: 28.0,
+        })
+    }
+
     pub fn hit(&self, pt: wisland_core::shape::PointF, d: &M4PagesData) -> Option<ControlAction> {
         let hit = |r: RectF| pt.x >= r.x && pt.x < r.x + r.w && pt.y >= r.y && pt.y < r.y + r.h;
         if !d.download_name.is_empty() && hit(self.download_card) {
@@ -176,10 +191,10 @@ impl ControlsLayout {
             let ratio = ((pt.x - self.bri_slider.x) / self.bri_slider.w).clamp(0.0, 1.0);
             return Some(ControlAction::Brightness(ratio));
         }
-        if hit(self.clash_open) {
-            return Some(ControlAction::ClashOpen);
-        }
         if d.clash_ok {
+            if hit(self.clash_open) {
+                return Some(ControlAction::ClashOpen);
+            }
             for (mode, r) in self.clash_modes {
                 if hit(r) {
                     return Some(ControlAction::ClashMode(mode));
@@ -187,6 +202,17 @@ impl ControlsLayout {
             }
             if hit(self.clash_node) {
                 return Some(ControlAction::ClashNodeMenu);
+            }
+        } else {
+            let [b0, b1, b2] = self.quick_tool_buttons();
+            if hit(b0) {
+                return Some(ControlAction::OpenTaskManager);
+            }
+            if hit(b1) {
+                return Some(ControlAction::OpenDownloads);
+            }
+            if hit(b2) {
+                return Some(ControlAction::OpenWindowsSettings);
             }
         }
         if hit(self.tiles[0]) {
@@ -272,49 +298,87 @@ pub fn paint_controls_page(
     // 3. Clash Verge Card (h=82, r=18)
     let clash_r = layout.clash_card;
     fill_rr(ctx, clash_r, 18.0, d2d_color(palette.card, alpha));
-    draw_txt(
-        ctx,
-        &formats.nav_bold,
-        if d.clash_ok {
-            "Clash Verge"
-        } else {
-            "Clash 未运行"
-        },
-        RectF {
-            x: clash_r.x + 14.0,
-            y: clash_r.y + 8.0,
-            w: 112.0,
-            h: 26.0,
-        },
-        text1,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    );
-    if d.clash_ok && !d.clash_speed.is_empty() {
+    if !d.clash_ok {
         draw_txt(
             ctx,
-            &formats.label_sm,
-            &d.clash_speed,
+            &formats.nav_bold,
+            "系统快捷工具",
             RectF {
-                x: clash_r.x + 116.0,
+                x: clash_r.x + 14.0,
                 y: clash_r.y + 8.0,
-                w: (clash_r.w - 156.0).max(40.0),
+                w: clash_r.w - 28.0,
                 h: 26.0,
             },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            text1,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-    }
-    draw_txt(
-        ctx,
-        &formats.icon_sm,
-        &Glyphs::OPEN.to_string(),
-        layout.clash_open,
-        text2,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-    );
+        for (btn_r, label) in layout
+            .quick_tool_buttons()
+            .into_iter()
+            .zip(["任务管理器", "下载目录", "系统设置"])
+        {
+            let hov = is_hovered(state, btn_r);
+            fill_rr(
+                ctx,
+                btn_r,
+                14.0,
+                d2d_color(if hov { palette.hover } else { palette.track }, alpha),
+            );
+            stroke_rr(
+                ctx,
+                btn_r,
+                14.0,
+                d2d_color(palette.text, (if hov { 0.24 } else { 0.12 }) * alpha),
+                1.0,
+            );
+            draw_txt(
+                ctx,
+                &formats.body_sub,
+                label,
+                btn_r,
+                if hov { text1 } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    } else {
+        draw_txt(
+            ctx,
+            &formats.nav_bold,
+            "Clash Verge",
+            RectF {
+                x: clash_r.x + 14.0,
+                y: clash_r.y + 8.0,
+                w: 112.0,
+                h: 26.0,
+            },
+            text1,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        if !d.clash_speed.is_empty() {
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                &d.clash_speed,
+                RectF {
+                    x: clash_r.x + 116.0,
+                    y: clash_r.y + 8.0,
+                    w: (clash_r.w - 156.0).max(40.0),
+                    h: 26.0,
+                },
+                text2,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
+        }
+        draw_txt(
+            ctx,
+            &formats.icon_sm,
+            &Glyphs::OPEN.to_string(),
+            layout.clash_open,
+            text2,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
 
-    // Segmented mode selector with smooth spring-sliding active pill
-    if d.clash_ok {
+        // Segmented mode selector with smooth spring-sliding active pill
         let mode_rects = [
             layout.clash_modes[0].1,
             layout.clash_modes[1].1,
@@ -323,76 +387,76 @@ pub fn paint_controls_page(
         let mp = sliding_rect(&mode_rects, d.clash_mode_anim);
         fill_rr(ctx, mp, 14.0, d2d_color(palette.pill, alpha));
         stroke_rr(ctx, mp, 14.0, d2d_color(palette.rim1, 0.35 * alpha), 1.0);
-    }
-    for ((key, item_r), label) in layout
-        .clash_modes
-        .into_iter()
-        .zip(["规则", "全局", "直连"])
-    {
-        let active = d.clash_ok && d.clash_mode.eq_ignore_ascii_case(key);
-        let hov = !active && is_hovered(state, item_r);
-        if hov {
-            fill_rr(ctx, item_r, 14.0, d2d_color(palette.hover, 0.7 * alpha));
+        for ((key, item_r), label) in layout
+            .clash_modes
+            .into_iter()
+            .zip(["规则", "全局", "直连"])
+        {
+            let active = d.clash_mode.eq_ignore_ascii_case(key);
+            let hov = !active && is_hovered(state, item_r);
+            if hov {
+                fill_rr(ctx, item_r, 14.0, d2d_color(palette.hover, 0.7 * alpha));
+            }
+            draw_txt(
+                ctx,
+                if active { &formats.nav_bold } else { &formats.body_sub },
+                label,
+                item_r,
+                if active {
+                    pill_fg
+                } else if hov {
+                    text1
+                } else {
+                    text2
+                },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+
+        // Current node pill button on the right of the Clash card
+        let node_r = layout.clash_node;
+        let node_hov = is_hovered(state, node_r);
+        fill_rr(
+            ctx,
+            node_r,
+            14.0,
+            d2d_color(palette.hover, if node_hov { 1.0 } else { 0.82 } * alpha),
+        );
+        if node_hov {
+            stroke_rr(ctx, node_r, 14.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
         }
         draw_txt(
             ctx,
-            if active { &formats.nav_bold } else { &formats.body_sub },
-            label,
-            item_r,
-            if active {
-                pill_fg
-            } else if hov {
-                text1
-            } else {
-                text2
+            &formats.icon_sm,
+            &Glyphs::GLOBE.to_string(),
+            RectF {
+                x: node_r.x + 8.0,
+                y: node_r.y,
+                w: 18.0,
+                h: node_r.h,
             },
+            text1,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
+        let node_label = if !d.clash_node.is_empty() {
+            d.clash_node.as_str()
+        } else {
+            "—"
+        };
+        draw_txt(
+            ctx,
+            &formats.body_sub,
+            node_label,
+            RectF {
+                x: node_r.x + 28.0,
+                y: node_r.y,
+                w: (node_r.w - 36.0).max(20.0),
+                h: node_r.h,
+            },
+            text1,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
     }
-
-    // Current node pill button on the right of the Clash card
-    let node_r = layout.clash_node;
-    let node_hov = is_hovered(state, node_r);
-    fill_rr(
-        ctx,
-        node_r,
-        14.0,
-        d2d_color(palette.hover, if node_hov { 1.0 } else { 0.82 } * alpha),
-    );
-    if node_hov {
-        stroke_rr(ctx, node_r, 14.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
-    }
-    draw_txt(
-        ctx,
-        &formats.icon_sm,
-        &Glyphs::GLOBE.to_string(),
-        RectF {
-            x: node_r.x + 8.0,
-            y: node_r.y,
-            w: 18.0,
-            h: node_r.h,
-        },
-        text1,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-    );
-    let node_label = if d.clash_ok && !d.clash_node.is_empty() {
-        d.clash_node.as_str()
-    } else {
-        "—"
-    };
-    draw_txt(
-        ctx,
-        &formats.body_sub,
-        node_label,
-        RectF {
-            x: node_r.x + 28.0,
-            y: node_r.y,
-            w: (node_r.w - 36.0).max(20.0),
-            h: node_r.h,
-        },
-        text1,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    );
 
     // 3b. Subscription usage bar below Clash card (when quota is available)
     if d.clash_ok && d.clash_sub_total > 0 {
