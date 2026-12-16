@@ -586,6 +586,7 @@ fn main() {
     let flash_processes = extract_flash_processes(&config);
     let last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
     let pet = home_state::PetController::new(Instant::now());
+    let pomodoro = home_state::PomodoroTimer::default();
     let cover_hover = wisland_core::spring::Spring::new(0.0, 260.0, 0.6, 0.004);
     let media_timeline = home_state::MediaTimeline::new(Instant::now());
     if let Some(vol) = audio.volume_status() {
@@ -755,6 +756,7 @@ fn main() {
         flash_processes,
         last_flash_by_kind,
         pet,
+        pomodoro,
         cover_hover,
         media_timeline,
         sample_at,

@@ -12,7 +12,7 @@ pub mod popup;
 pub mod settings_view;
 mod weather_view;
 
-pub use compact::{ActivityBanner, CompactRenderState, CompactViewMode};
+pub use compact::{ActivityBanner, CompactRenderState, CompactTimerView, CompactViewMode};
 pub use d2d::{
     GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, blur_backdrop, probe_adapter_name,
 };

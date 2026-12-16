@@ -60,6 +60,7 @@ pub struct HomeView {
     pub pinned: bool,
     pub passthrough: bool,
     pub muted: bool,
+    pub timer: Option<crate::compact::CompactTimerView>,
     pub launcher: Vec<LauncherTileView>,
     pub launcher_scroll: f32,
     pub hover: Option<HomeTarget>,
@@ -77,6 +78,9 @@ pub enum HomeTarget {
     Passthrough,
     Mute,
     Settings,
+    TimerPreset(u32),
+    TimerToggle,
+    TimerReset,
     AddLauncher,
     Launcher(usize),
 }
@@ -89,6 +93,7 @@ pub struct HomeLayout {
     pub next: RectF,
     pub seek: RectF,
     pub pet: RectF,
+    pub timer_bar: RectF,
     pub launcher_strip: RectF,
     actions: [RectF; 4],
 }
@@ -103,16 +108,51 @@ impl HomeLayout {
             w: 70.0,
             h: 58.0,
         });
+        let pet_w = (content.w - 374.0).max(0.0);
         Self {
             media: RectF { w: 200.0, h: 172.0, ..content },
             previous: RectF { x: cx - 62.0, y: controls_y + 3.0, w: 34.0, h: 34.0 },
             play: RectF { x: cx - 20.0, y: controls_y, w: 40.0, h: 40.0 },
             next: RectF { x: cx + 28.0, y: controls_y + 3.0, w: 34.0, h: 34.0 },
             seek: RectF { x: cx - 90.0, y: content.y + 96.0, w: 180.0, h: 24.0 },
-            pet: RectF { x: content.x + 212.0, y: content.y + 12.0, w: (content.w - 374.0).max(0.0), h: 145.0 },
+            pet: RectF { x: content.x + 212.0, y: content.y + 8.0, w: pet_w, h: 132.0 },
+            timer_bar: RectF { x: content.x + 214.0, y: content.y + 146.0, w: (pet_w - 4.0).max(0.0), h: 28.0 },
             launcher_strip: RectF { y: content.y + 184.0, h: 46.0, ..content },
             actions,
         }
+    }
+
+    fn timer_preset_rects(&self) -> [(u32, RectF); 3] {
+        let gap = 5.0;
+        let w = ((self.timer_bar.w - gap * 2.0) / 3.0).max(20.0);
+        let presets = [25_u32, 5, 0];
+        std::array::from_fn(|i| {
+            (
+                presets[i],
+                RectF {
+                    x: self.timer_bar.x + i as f32 * (w + gap),
+                    y: self.timer_bar.y,
+                    w,
+                    h: self.timer_bar.h,
+                },
+            )
+        })
+    }
+
+    fn timer_active_rects(&self) -> (RectF, RectF) {
+        let reset = RectF {
+            x: self.timer_bar.x + self.timer_bar.w - 28.0,
+            y: self.timer_bar.y,
+            w: 28.0,
+            h: self.timer_bar.h,
+        };
+        let toggle = RectF {
+            x: self.timer_bar.x,
+            y: self.timer_bar.y,
+            w: (self.timer_bar.w - 32.0).max(20.0),
+            h: self.timer_bar.h,
+        };
+        (toggle, reset)
     }
 
     pub fn max_scroll(&self, count: usize) -> f32 {
@@ -140,6 +180,23 @@ impl HomeLayout {
         if let Some((target, _)) = controls.into_iter().find(|(_, rect)| Self::contains(*rect, ptr)) {
             return Some(target);
         }
+        if Self::contains(self.timer_bar, ptr) {
+            if view.timer.is_some() {
+                let (toggle, reset) = self.timer_active_rects();
+                if Self::contains(reset, ptr) {
+                    return Some(TimerReset);
+                }
+                if Self::contains(toggle, ptr) {
+                    return Some(TimerToggle);
+                }
+            } else {
+                for (mins, rect) in self.timer_preset_rects() {
+                    if Self::contains(rect, ptr) {
+                        return Some(TimerPreset(mins));
+                    }
+                }
+            }
+        }
         if view.can_seek && Self::contains(self.seek, ptr) {
             return Some(Seek);
         }
@@ -166,6 +223,7 @@ pub(crate) fn paint_home_page(
 ) {
     paint_player(ctx, formats, images, layout, palette, view, alpha);
     paint_pet(ctx, formats, layout.pet.center(), palette, view, alpha);
+    paint_timer_bar(ctx, formats, layout, palette, view, alpha);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
             if view.pinned { "常驻展开" } else { "悬停展开" }, view.pinned),
@@ -186,6 +244,105 @@ pub(crate) fn paint_home_page(
             DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     paint_launchers(ctx, formats, images, layout, palette, view, alpha);
+}
+
+fn paint_timer_bar(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    layout: HomeLayout,
+    palette: &Palette,
+    view: &HomeView,
+    alpha: f32,
+) {
+    if layout.timer_bar.w < 60.0 {
+        return;
+    }
+    if let Some(timer) = &view.timer {
+        let (toggle_r, reset_r) = layout.timer_active_rects();
+        let accent = if !timer.running {
+            Rgba::rgb(0x8e8e93)
+        } else if timer.is_break {
+            Rgba::rgb(0x30d158)
+        } else {
+            Rgba::rgb(0xff9f0a)
+        };
+        let bg = if view.hover == Some(HomeTarget::TimerToggle) {
+            palette.hover
+        } else {
+            palette.card
+        };
+        fill_rr(ctx, toggle_r, 14.0, d2d_color(bg, alpha));
+        crate::compact::paint_timer_ring(
+            ctx,
+            toggle_r.x + 15.0,
+            toggle_r.center().y,
+            7.5,
+            timer.progress,
+            accent,
+            palette,
+            alpha,
+        );
+        let hrs = timer.remaining_s / 3600;
+        let mins = (timer.remaining_s % 3600) / 60;
+        let secs = timer.remaining_s % 60;
+        let state_lbl = if !timer.running {
+            "暂停"
+        } else if timer.is_break {
+            "休息"
+        } else {
+            "专注"
+        };
+        let text = if hrs > 0 {
+            format!("{state_lbl} {hrs}:{mins:02}:{secs:02}")
+        } else {
+            format!("{state_lbl} {mins:02}:{secs:02}")
+        };
+        draw_txt(
+            ctx,
+            &formats.label_sm,
+            &text,
+            RectF {
+                x: toggle_r.x + 28.0,
+                w: (toggle_r.w - 34.0).max(10.0),
+                ..toggle_r
+            },
+            d2d_color(palette.text, alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+        let reset_bg = if view.hover == Some(HomeTarget::TimerReset) {
+            palette.hover
+        } else {
+            palette.card
+        };
+        fill_rr(ctx, reset_r, 14.0, d2d_color(reset_bg, alpha));
+        draw_txt(
+            ctx,
+            &formats.icon_sm,
+            &Glyphs::CLOSE.to_string(),
+            reset_r,
+            d2d_color(palette.text, palette.t2 * alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    } else {
+        for (mins, rect) in layout.timer_preset_rects() {
+            let hovered = view.hover == Some(HomeTarget::TimerPreset(mins));
+            let bg = if hovered { palette.hover } else { palette.card };
+            fill_rr(ctx, rect, 14.0, d2d_color(bg, 0.85 * alpha));
+            let label = match mins {
+                25 => "25m 专注",
+                5 => "5m 休息",
+                _ => "自定义",
+            };
+            draw_txt(
+                ctx,
+                &formats.label_sm,
+                label,
+                rect,
+                d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
 }
 
 fn paint_player(

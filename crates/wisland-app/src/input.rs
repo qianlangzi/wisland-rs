@@ -1289,6 +1289,37 @@ impl AppState<'_> {
                                 HomeTarget::Settings => {
                                     self.settings_request = Some("");
                                 }
+                                HomeTarget::TimerPreset(mins) => {
+                                    let chosen = if mins > 0 {
+                                        Some((mins * 60, mins == 5))
+                                    } else {
+                                        wisland_win32::prompt_duration(
+                                            self.window.hwnd(),
+                                            15 * 60,
+                                        )
+                                        .map(|secs| (secs, false))
+                                    };
+                                    if let Some((total_s, is_break)) = chosen {
+                                        self.pomodoro.start_seconds(total_s, is_break, now);
+                                        let view = self.pomodoro.view();
+                                        self.compact.timer = view.clone();
+                                        self.expanded.home.timer = view;
+                                        self.dirty = true;
+                                    }
+                                }
+                                HomeTarget::TimerToggle => {
+                                    self.pomodoro.toggle_pause(now);
+                                    let view = self.pomodoro.view();
+                                    self.compact.timer = view.clone();
+                                    self.expanded.home.timer = view;
+                                    self.dirty = true;
+                                }
+                                HomeTarget::TimerReset => {
+                                    self.pomodoro.reset();
+                                    self.compact.timer = None;
+                                    self.expanded.home.timer = None;
+                                    self.dirty = true;
+                                }
                                 HomeTarget::AddLauncher => {
                                     if let Some(path) =
                                         pick_open_file(self.window.hwnd(), "添加应用或文件")

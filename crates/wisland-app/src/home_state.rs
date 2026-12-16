@@ -251,6 +251,84 @@ impl PetFrame {
     }
 }
 
+#[derive(Default)]
+pub struct PomodoroTimer {
+    total_s: u32,
+    remaining_s: f64,
+    running: bool,
+    is_break: bool,
+    last_tick: Option<Instant>,
+}
+
+impl PomodoroTimer {
+    pub fn start_seconds(&mut self, total_s: u32, is_break: bool, now: Instant) {
+        let secs = total_s.clamp(1, 86_399);
+        self.total_s = secs;
+        self.remaining_s = secs as f64;
+        self.running = true;
+        self.is_break = is_break;
+        self.last_tick = Some(now);
+    }
+
+    pub fn toggle_pause(&mut self, now: Instant) {
+        if self.total_s == 0 {
+            return;
+        }
+        if self.running {
+            self.tick(now);
+            self.running = false;
+            self.last_tick = None;
+        } else {
+            self.running = true;
+            self.last_tick = Some(now);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.total_s = 0;
+        self.remaining_s = 0.0;
+        self.running = false;
+        self.is_break = false;
+        self.last_tick = None;
+    }
+
+    pub fn is_focus_running(&self) -> bool {
+        self.running && !self.is_break && self.total_s > 0
+    }
+
+    /// Advances the timer; returns `Some(was_break)` on the tick it completes.
+    pub fn tick(&mut self, now: Instant) -> Option<bool> {
+        if !self.running || self.total_s == 0 {
+            return None;
+        }
+        if let Some(prev) = self.last_tick {
+            let dt = now.saturating_duration_since(prev).as_secs_f64();
+            self.remaining_s = (self.remaining_s - dt).max(0.0);
+        }
+        self.last_tick = Some(now);
+        if self.remaining_s <= 0.001 {
+            let was_break = self.is_break;
+            self.reset();
+            return Some(was_break);
+        }
+        None
+    }
+
+    pub fn view(&self) -> Option<wisland_render::CompactTimerView> {
+        if self.total_s == 0 {
+            return None;
+        }
+        let remaining_s = self.remaining_s.ceil() as u32;
+        let progress = (self.remaining_s / self.total_s as f64).clamp(0.0, 1.0) as f32;
+        Some(wisland_render::CompactTimerView {
+            remaining_s,
+            progress,
+            running: self.running,
+            is_break: self.is_break,
+        })
+    }
+}
+
 pub struct MediaTimeline {
     position_s: f64,
     duration_s: f64,

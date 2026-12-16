@@ -9,6 +9,7 @@ pub mod hotkey;
 pub mod media;
 pub mod notify;
 pub mod system;
+mod duration_dialog;
 mod material;
 mod text_dialog;
 pub mod tray;
@@ -44,6 +45,7 @@ pub use system::{
     nearest_free_center, query_brightness, query_foreground_state, query_power_status,
     query_radios, set_bluetooth_enabled, set_brightness, set_wifi_enabled,
 };
+pub use duration_dialog::prompt_duration;
 pub use text_dialog::{pick_open_file, prompt_list, prompt_secret, prompt_text, view_text};
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{

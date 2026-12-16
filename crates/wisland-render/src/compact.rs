@@ -1,9 +1,9 @@
 use wisland_core::shape::{Edge, RectF};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_BLACK,
@@ -34,6 +34,14 @@ pub enum CompactViewMode {
     Media,
     Activity,
     Volume,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactTimerView {
+    pub remaining_s: u32,
+    pub progress: f32,
+    pub running: bool,
+    pub is_break: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,6 +82,7 @@ pub struct CompactRenderState {
     pub volume: f32,
     pub muted: bool,
     pub activity: Option<ActivityBanner>,
+    pub timer: Option<CompactTimerView>,
     pub badges: Vec<String>,
     pub anim_time_s: f32,
     pub pet_look: (f32, f32),
@@ -110,6 +119,7 @@ impl Default for CompactRenderState {
             volume: 0.5,
             muted: false,
             activity: None,
+            timer: None,
             badges: Vec::new(),
             anim_time_s: 0.0,
             pet_look: (0.0, 0.0),
@@ -130,10 +140,10 @@ impl CompactRenderState {
         }
         let rect = self.media_play_rect(body, edge);
         let (left, right, top, bottom) = if edge.is_horizontal() {
-            let right = if self.badges.is_empty() {
+            let right = if self.badges.is_empty() && self.timer.is_none() {
                 (rect.x + rect.w + 8.0).max(body.x + body.w)
             } else {
-                // Stop before the notification badges rendered to the right of the play button.
+                // Stop before the notification badges or timer ring to the right of the play button.
                 rect.x + rect.w + 2.0
             };
             (rect.x - 6.0, right, rect.y - 8.0, rect.y + rect.h + 8.0)
@@ -153,6 +163,17 @@ impl CompactRenderState {
         self.can_play_pause && self.switch_from.is_none() && self.in_play_zone(body, edge, point)
     }
 
+    fn timer_extra_horizontal(&self) -> f32 {
+        if self.timer.is_none() {
+            return 0.0;
+        }
+        match self.mode {
+            CompactViewMode::Media => 28.0,
+            CompactViewMode::Clock | CompactViewMode::Pet => 66.0,
+            CompactViewMode::Volume | CompactViewMode::Activity => 0.0,
+        }
+    }
+
     pub fn media_play_rect(&self, body: RectF, edge: Edge) -> RectF {
         if edge.is_horizontal() {
             let count = self.badges.len().min(6) as f32;
@@ -161,8 +182,9 @@ impl CompactRenderState {
             } else {
                 0.0
             };
+            let timer_w = if self.timer.is_some() { 28.0 } else { 0.0 };
             RectF {
-                x: body.x + body.w - 36.0 - badges,
+                x: body.x + body.w - 36.0 - badges - timer_w,
                 y: body.center().y - 14.0,
                 w: 28.0,
                 h: 28.0,
@@ -227,6 +249,7 @@ impl CompactRenderState {
         } else {
             0.0
         };
+        let timer_extra = self.timer_extra_horizontal();
         match self.mode {
             CompactViewMode::Volume => (260.0, 40.0),
             CompactViewMode::Activity => {
@@ -239,7 +262,7 @@ impl CompactRenderState {
             }
             CompactViewMode::Media => {
                 if !self.media_playing && self.media_title.is_empty() {
-                    (190.0, 36.0)
+                    (190.0 + timer_extra, 36.0)
                 } else if let Some(line) = &self.lyric_line {
                     let width = if self.label_width > 0. {
                         self.label_width
@@ -247,19 +270,19 @@ impl CompactRenderState {
                         line.chars().count() as f32 * 13.
                     };
                     let est = (136.0 + width).clamp(300.0, 440.0);
-                    (est + badge_extra, 36.0)
+                    (est + badge_extra + timer_extra, 36.0)
                 } else {
-                    (334.0 + badge_extra, 36.0)
+                    (334.0 + badge_extra + timer_extra, 36.0)
                 }
             }
-            CompactViewMode::Pet => (150.0 + badge_extra, 34.0),
+            CompactViewMode::Pet => (150.0 + badge_extra + timer_extra, 34.0),
             CompactViewMode::Clock => {
                 let base = if self.weather_temp.is_some() {
                     214.0
                 } else {
                     150.0
                 };
-                (base + badge_extra, 34.0)
+                (base + badge_extra + timer_extra, 34.0)
             }
         }
     }
@@ -655,11 +678,13 @@ fn paint_compact_body(
             );
 
             // Center: unread notification source brand chips
-            let right_w = if state.weather_temp.is_some() {
-                72.0
-            } else {
-                14.0
-            };
+            let timer_w = if state.timer.is_some() { 66.0 } else { 0.0 };
+            let right_w = timer_w
+                + if state.weather_temp.is_some() {
+                    72.0
+                } else {
+                    14.0
+                };
             paint_badges(
                 ctx,
                 brands,
@@ -682,9 +707,9 @@ fn paint_compact_body(
                     &formats.icon_sm,
                     &g_str,
                     D2D_RECT_F {
-                        left: body.x + body.w - 64.0,
+                        left: body.x + body.w - 64.0 - timer_w,
                         top: body.y,
-                        right: body.x + body.w - 44.0,
+                        right: body.x + body.w - 44.0 - timer_w,
                         bottom: body.y + body.h,
                     },
                     text2,
@@ -695,13 +720,25 @@ fn paint_compact_body(
                     &formats.body_medium,
                     temp,
                     D2D_RECT_F {
-                        left: body.x + body.w - 44.0,
+                        left: body.x + body.w - 44.0 - timer_w,
                         top: body.y,
-                        right: body.x + body.w - 16.0,
+                        right: body.x + body.w - 16.0 - timer_w,
                         bottom: body.y + body.h,
                     },
                     text1,
                     DWRITE_TEXT_ALIGNMENT_TRAILING,
+                );
+            }
+            if let Some(timer) = &state.timer {
+                paint_compact_timer_pill(
+                    ctx,
+                    formats,
+                    timer,
+                    body.x + body.w - 70.0,
+                    body.y + body.h * 0.5,
+                    true,
+                    palette,
+                    alpha,
                 );
             }
         }
@@ -813,17 +850,18 @@ fn paint_compact_body(
             } else {
                 0.0
             };
+            let timer_w = if state.timer.is_some() { 28.0 } else { 0.0 };
 
             let label_bounds = D2D_RECT_F {
                 left: cover_rect.x + cover_rect.w + 10.,
                 top: body.y,
-                right: body.x + body.w - 78. - badge_w,
+                right: body.x + body.w - 78. - badge_w - timer_w,
                 bottom: body.y + body.h,
             };
             paint_media_label(ctx, formats, state, label_bounds, text1);
 
-            // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional badges
-            let eq_x = body.x + body.w - 68.0 - badge_w;
+            // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional timer ring + optional badges
+            let eq_x = body.x + body.w - 68.0 - badge_w - timer_w;
             paint_equalizer(
                 ctx,
                 eq_x,
@@ -832,6 +870,18 @@ fn paint_compact_body(
                 bar_color(state, palette, alpha),
             );
             paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Top),palette,alpha);
+            if let Some(timer) = &state.timer {
+                paint_compact_timer_pill(
+                    ctx,
+                    formats,
+                    timer,
+                    body.x + body.w - badge_w - 28.0,
+                    body.y + body.h * 0.5,
+                    false,
+                    palette,
+                    alpha,
+                );
+            }
             if badge_w > 0.0 {
                 paint_badges(
                     ctx,
@@ -1023,6 +1073,123 @@ fn paint_compact_body(
                         DWRITE_TEXT_ALIGNMENT_LEADING,
                     );
                 }
+            }
+        }
+    }
+}
+
+fn paint_compact_timer_pill(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    timer: &CompactTimerView,
+    x: f32,
+    cy: f32,
+    show_clock: bool,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let accent = if !timer.running {
+        Rgba::rgb(0x8e8e93)
+    } else if timer.is_break {
+        Rgba::rgb(0x30d158)
+    } else {
+        Rgba::rgb(0xff9f0a)
+    };
+    let r = 9.0_f32;
+    let cx = x + r + 2.0;
+    paint_timer_ring(ctx, cx, cy, r, timer.progress, accent, palette, alpha);
+    if show_clock {
+        let hrs = timer.remaining_s / 3600;
+        let mins = (timer.remaining_s % 3600) / 60;
+        let secs = timer.remaining_s % 60;
+        let label = if hrs > 0 {
+            format!("{hrs}:{mins:02}:{secs:02}")
+        } else {
+            format!("{mins:02}:{secs:02}")
+        };
+        draw_text(
+            ctx,
+            &formats.label_sm,
+            &label,
+            D2D_RECT_F {
+                left: cx + r + 4.0,
+                top: cy - 10.0,
+                right: cx + r + 52.0,
+                bottom: cy + 10.0,
+            },
+            d2d_color(palette.text, alpha),
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+    } else {
+        let label = if timer.remaining_s < 60 {
+            format!("{}", timer.remaining_s)
+        } else {
+            format!("{}", timer.remaining_s.div_ceil(60).min(99))
+        };
+        draw_text(
+            ctx,
+            &formats.home_number,
+            &label,
+            D2D_RECT_F {
+                left: cx - r,
+                top: cy - r,
+                right: cx + r,
+                bottom: cy + r,
+            },
+            d2d_color(palette.text, alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    }
+}
+
+pub(crate) fn paint_timer_ring(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    progress: f32,
+    accent: Rgba,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let track = d2d_color(palette.track, alpha);
+    let fg = d2d_color(accent, alpha);
+    let ellipse = D2D1_ELLIPSE {
+        point: D2D_POINT_2F { x: cx, y: cy },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &track) {
+            ctx.DrawEllipse(&ellipse, &brush, 2.2, None);
+        }
+        let frac = progress.clamp(0.0, 1.0);
+        if frac <= 0.01 {
+            return;
+        }
+        if frac >= 0.995 {
+            if let Some(brush) = crate::d2d::solid_brush(ctx, &fg) {
+                ctx.DrawEllipse(&ellipse, &brush, 2.2, None);
+            }
+            return;
+        }
+        // Approximate circular arc with short polyline segments (zero factory allocation overhead).
+        let steps = ((frac * 28.0).ceil() as usize).max(3);
+        let start = -std::f32::consts::FRAC_PI_2;
+        let sweep = frac * std::f32::consts::TAU;
+        if let Some(brush) = crate::d2d::solid_brush(ctx, &fg) {
+            let mut prev = D2D_POINT_2F {
+                x: cx + radius * start.cos(),
+                y: cy + radius * start.sin(),
+            };
+            for i in 1..=steps {
+                let a = start + sweep * (i as f32 / steps as f32);
+                let next = D2D_POINT_2F {
+                    x: cx + radius * a.cos(),
+                    y: cy + radius * a.sin(),
+                };
+                ctx.DrawLine(prev, next, &brush, 2.2, None);
+                prev = next;
             }
         }
     }

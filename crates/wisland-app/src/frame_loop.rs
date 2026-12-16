@@ -186,6 +186,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) flash_processes: BTreeMap<String, ToastApp>,
     pub(crate) last_flash_by_kind: BTreeMap<String, Instant>,
     pub(crate) pet: home_state::PetController,
+    pub(crate) pomodoro: home_state::PomodoroTimer,
     pub(crate) cover_hover: wisland_core::spring::Spring,
     pub(crate) media_timeline: home_state::MediaTimeline,
     pub(crate) sample_at: Instant,
@@ -643,6 +644,39 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             self.last_vol_key = Some(key);
+        }
+
+        if let Some(was_break) = self.pomodoro.tick(now) {
+            self.pet.surprise(now);
+            let col = if was_break {
+                wisland_core::theme::Rgba::rgb(0xff9f0a)
+            } else {
+                wisland_core::theme::Rgba::rgb(0x30d158)
+            };
+            self.breath_color = col;
+            self.breath_until = Some(now + Duration::from_millis(3600));
+            self.geom.breath_alpha.to(1.0, None, None);
+            self.compact.activity = Some(wisland_render::ActivityBanner {
+                glyph: wisland_core::theme::Glyphs::CHECK,
+                title: if was_break { "休息结束" } else { "专注完成" }.into(),
+                sub: if was_break { "准备开始吧" } else { "休息一下吧" }.into(),
+                accent: Some(col),
+                progress: None,
+            });
+            self.activity_until = Some(now + Duration::from_secs(5));
+            self.dirty = true;
+        }
+        let timer_view = self.pomodoro.view();
+        if timer_view != self.compact.timer {
+            self.compact.timer = timer_view.clone();
+            self.expanded.home.timer = timer_view;
+            self.dirty = true;
+        }
+        if self.pomodoro.is_focus_running()
+            && self.expanded.home.pet_mood == wisland_render::PetMood::Idle
+        {
+            self.expanded.home.pet_mood = wisland_render::PetMood::Squint;
+            self.expanded.home.pet_expression = 0.65;
         }
 
         let caps_now = wisland_win32::caps_lock_on();
