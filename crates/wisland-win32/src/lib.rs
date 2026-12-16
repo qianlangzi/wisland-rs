@@ -5,8 +5,10 @@ pub mod clash_client;
 pub mod clash_launch;
 pub mod clipboard;
 pub mod dcomp;
+pub mod downloads;
 pub mod hotkey;
 pub mod media;
+pub mod monitor;
 pub mod notify;
 pub mod system;
 mod duration_dialog;
@@ -33,8 +35,14 @@ pub use clipboard::{
     write_clipboard_text,
 };
 pub use dcomp::DirectCompositionHost;
+pub use downloads::{
+    ActiveDownload, CompletedDownload, DownloadSnapshot, DownloadWatcher, downloads_folder,
+};
 pub use hotkey::{HotkeyManager, parse_hotkey};
 pub use media::{MediaController, MediaState, select_session_index};
+pub use monitor::{
+    SystemMonitorSampler, SystemMonitorSnapshot, format_bytes_short, format_speed_compact,
+};
 pub use notify::{
     NotificationItem, ToastApp, WpnDbPoller, cursor_in_system_tray, exe_name_of_hwnd,
     extract_toast_texts, foreground_exe_name, is_shell_flash_candidate, open_or_focus_app,

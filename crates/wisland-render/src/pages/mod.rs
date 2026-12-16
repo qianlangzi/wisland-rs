@@ -65,4 +65,11 @@ pub struct M4PagesData {
     pub clash_node: String,
     pub clash_sub_used: u64,
     pub clash_sub_total: u64,
+    pub sys_cpu_pct: u8,
+    pub sys_ram_pct: u8,
+    pub sys_ram_text: String,
+    pub sys_down_text: String,
+    pub sys_up_text: String,
+    pub download_name: String,
+    pub download_meta: String,
 }

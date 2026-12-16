@@ -587,6 +587,15 @@ fn main() {
     let last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
     let pet = home_state::PetController::new(Instant::now());
     let pomodoro = home_state::PomodoroTimer::default();
+    let monitor_sampler = wisland_win32::SystemMonitorSampler::new();
+    let monitor_active = false;
+    let last_monitor_sample = Instant::now() - Duration::from_secs(2);
+    let download_watcher = if benchmark_mode {
+        None
+    } else {
+        wisland_win32::DownloadWatcher::start()
+    };
+    let activity_open_path: Option<PathBuf> = None;
     let cover_hover = wisland_core::spring::Spring::new(0.0, 260.0, 0.6, 0.004);
     let media_timeline = home_state::MediaTimeline::new(Instant::now());
     if let Some(vol) = audio.volume_status() {
@@ -757,6 +766,11 @@ fn main() {
         last_flash_by_kind,
         pet,
         pomodoro,
+        monitor_sampler,
+        monitor_active,
+        last_monitor_sample,
+        download_watcher,
+        activity_open_path,
         cover_hover,
         media_timeline,
         sample_at,

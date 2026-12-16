@@ -187,6 +187,11 @@ pub(crate) struct AppState<'a> {
     pub(crate) last_flash_by_kind: BTreeMap<String, Instant>,
     pub(crate) pet: home_state::PetController,
     pub(crate) pomodoro: home_state::PomodoroTimer,
+    pub(crate) monitor_sampler: wisland_win32::SystemMonitorSampler,
+    pub(crate) monitor_active: bool,
+    pub(crate) last_monitor_sample: Instant,
+    pub(crate) download_watcher: Option<wisland_win32::DownloadWatcher>,
+    pub(crate) activity_open_path: Option<PathBuf>,
     pub(crate) cover_hover: wisland_core::spring::Spring,
     pub(crate) media_timeline: home_state::MediaTimeline,
     pub(crate) sample_at: Instant,
@@ -698,9 +703,96 @@ impl AppState<'_> {
                     }),
                     progress: None,
                 });
+                self.activity_open_path = None;
                 self.activity_until = Some(now + Duration::from_millis(1800));
                 self.dirty = true;
             }
+        }
+
+        // Zero-plugin Downloads watcher updates (event-driven background thread, 0% CPU when idle).
+        if let Some(snap) = self.download_watcher.as_ref().and_then(|w| w.drain_latest()) {
+            let next_dl = snap.active.map(|dl| {
+                let speed = wisland_win32::format_speed_compact(dl.speed_bps);
+                let size = wisland_win32::format_bytes_short(dl.downloaded_bytes);
+                let label = if dl.active_count > 1 {
+                    format!("{} (+{})", dl.display_name, dl.active_count - 1)
+                } else {
+                    dl.display_name
+                };
+                self.expanded.m4.download_name = label.clone();
+                self.expanded.m4.download_meta = format!("{size} · {speed}/s");
+                wisland_render::CompactDownloadView {
+                    name: label,
+                    speed_text: speed,
+                    size_text: size,
+                    count: dl.active_count,
+                }
+            });
+            if next_dl.is_none() && !self.expanded.m4.download_name.is_empty() {
+                self.expanded.m4.download_name.clear();
+                self.expanded.m4.download_meta.clear();
+                self.dirty = true;
+            }
+            if next_dl != self.compact.download {
+                self.compact.download = next_dl;
+                self.dirty = true;
+            }
+            if let Some(done) = snap.completed {
+                let green = wisland_core::theme::Rgba::rgb(0x30d158);
+                self.breath_color = green;
+                self.breath_started = Some(now);
+                self.breath_until = Some(now + Duration::from_millis(3200));
+                self.geom.breath_alpha.to(1.0, None, None);
+                self.compact.activity = Some(wisland_render::ActivityBanner {
+                    glyph: wisland_core::theme::Glyphs::CHECK,
+                    title: "下载完成 · 点击打开".into(),
+                    sub: format!(
+                        "{} ({})",
+                        done.filename,
+                        wisland_win32::format_bytes_short(done.size_bytes)
+                    ),
+                    accent: Some(green),
+                    progress: None,
+                });
+                self.activity_open_path = Some(done.folder);
+                self.activity_until = Some(now + Duration::from_millis(5500));
+                self.dirty = true;
+            }
+        }
+
+        // On-demand lightweight System Monitor (1s cadence ONLY when Monitor view or Controls tab is visible).
+        let compact_is_mini = self.minimized_for_maximize && !self.show_normal_compact;
+        let want_monitor = !self.fs_hidden
+            && ((self.geom.expanded && self.expanded.active_tab == PageKey::Controls)
+                || (!self.geom.expanded
+                    && !compact_is_mini
+                    && self.compact.mode == CompactViewMode::Monitor));
+        if want_monitor {
+            if !self.monitor_active || now.duration_since(self.last_monitor_sample) >= Duration::from_secs(1) {
+                let snap = self.monitor_sampler.sample();
+                let down = wisland_win32::format_speed_compact(snap.net_down_bps);
+                let up = wisland_win32::format_speed_compact(snap.net_up_bps);
+                let cpu_pct = snap.cpu_percent.round().clamp(0.0, 100.0) as u8;
+                let ram_pct = snap.ram_percent.round().clamp(0.0, 100.0) as u8;
+                self.compact.monitor = wisland_render::CompactMonitorView {
+                    down_text: format!("↓{down}"),
+                    up_text: format!("↑{up}"),
+                    cpu_pct,
+                    ram_pct,
+                };
+                self.expanded.m4.sys_cpu_pct = cpu_pct;
+                self.expanded.m4.sys_ram_pct = ram_pct;
+                self.expanded.m4.sys_ram_text =
+                    format!("{:.1}/{:.0}G", snap.ram_used_gb, snap.ram_total_gb);
+                self.expanded.m4.sys_down_text = format!("{down}/s");
+                self.expanded.m4.sys_up_text = format!("{up}/s");
+                self.monitor_active = true;
+                self.last_monitor_sample = now;
+                self.dirty = true;
+            }
+        } else if self.monitor_active {
+            self.monitor_sampler.reset();
+            self.monitor_active = false;
         }
 
         let sequence = clipboard_sequence();
@@ -774,19 +866,22 @@ impl AppState<'_> {
         CompactViewMode::Volume
     } else if self.activity_until.is_some_and(|t| now < t) {
         CompactViewMode::Activity
-    } else if self.media_auto_show
-        && !self.suppress_media_auto_show
-        && (self.compact.media_playing
-            || (self.compact.mode == CompactViewMode::Media
-                && (play_zone_hover
-                    || self.compact.play_hover
-                    || self.compact.play_pressed
-                    || self.resume_until.is_some_and(|until| now < until))))
-        && !self.compact.media_title.is_empty()
-    {
-        CompactViewMode::Media
     } else {
-        self.base_view
+        self.activity_open_path = None;
+        if self.media_auto_show
+            && !self.suppress_media_auto_show
+            && (self.compact.media_playing
+                || (self.compact.mode == CompactViewMode::Media
+                    && (play_zone_hover
+                        || self.compact.play_hover
+                        || self.compact.play_pressed
+                        || self.resume_until.is_some_and(|until| now < until))))
+            && !self.compact.media_title.is_empty()
+        {
+            CompactViewMode::Media
+        } else {
+            self.base_view
+        }
     };
     if let Some(start) = self.compact_switch_at {
         let elapsed = now.duration_since(start).as_secs_f32();

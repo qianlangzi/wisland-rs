@@ -343,10 +343,11 @@ pub(crate) fn play_target(
 }
 
 pub(crate) fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
-    const ORDER: [CompactViewMode; 3] = [
+    const ORDER: [CompactViewMode; 4] = [
         CompactViewMode::Clock,
         CompactViewMode::Pet,
         CompactViewMode::Media,
+        CompactViewMode::Monitor,
     ];
     let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
     let next = if forward {
@@ -397,6 +398,7 @@ pub(crate) fn compact_view(value: &str) -> CompactViewMode {
     match value {
         "pet" => CompactViewMode::Pet,
         "media" | "music" => CompactViewMode::Media,
+        "monitor" => CompactViewMode::Monitor,
         _ => CompactViewMode::Clock,
     }
 }
@@ -519,7 +521,10 @@ impl AppState<'_> {
                 let previous = self.compact.mode;
                 let selected = if matches!(
                     previous,
-                    CompactViewMode::Clock | CompactViewMode::Pet | CompactViewMode::Media
+                    CompactViewMode::Clock
+                        | CompactViewMode::Pet
+                        | CompactViewMode::Media
+                        | CompactViewMode::Monitor
                 ) {
                     previous
                 } else {
@@ -531,6 +536,7 @@ impl AppState<'_> {
                 let key = match self.base_view {
                     CompactViewMode::Media => "music",
                     CompactViewMode::Pet => "pet",
+                    CompactViewMode::Monitor => "monitor",
                     _ => "clock",
                 };
                 self.config.set("island.compact_view", serde_json::json!(key));
@@ -1785,6 +1791,16 @@ impl AppState<'_> {
                                     let _ = self.ctrl_tx.send(ControlCommand::SetTun(next));
                                     self.dirty = true;
                                 }
+                                ControlAction::OpenDownloads => {
+                                    let dir = self
+                                        .download_watcher
+                                        .as_ref()
+                                        .map(|w| w.folder().to_path_buf())
+                                        .or_else(wisland_win32::downloads_folder);
+                                    if let Some(path) = dir {
+                                        let _ = launch_app(&path.to_string_lossy());
+                                    }
+                                }
                             }
                         } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
                             self.expanded.knowledge_filter = filter.to_owned();
@@ -1884,6 +1900,12 @@ impl AppState<'_> {
                                 self.dirty = true;
                             }
                         }
+                    } else if self.compact.mode == CompactViewMode::Activity
+                        && let Some(path) = self.activity_open_path.take()
+                    {
+                        let _ = launch_app(&path.to_string_lossy());
+                        self.activity_until = None;
+                        self.dirty = true;
                     } else if self.minimized_for_maximize && !self.show_normal_compact {
                         self.show_normal_compact = true;
                         self.dirty = true;

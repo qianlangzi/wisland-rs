@@ -23,10 +23,13 @@ pub enum ControlAction {
     ToggleBluetooth,
     ToggleSysProxy,
     ToggleTun,
+    OpenDownloads,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ControlsLayout {
+    pub metric_cards: [RectF; 3],
+    pub download_card: RectF,
     pub vol_slider: RectF,
     pub vol_icon: RectF,
     pub bri_slider: RectF,
@@ -118,9 +121,24 @@ impl ControlsLayout {
             h: 24.0,
         };
         let gx = content.x + content.w - right_w;
+        let metric_h = 48.0;
+        let metric_gap = 8.0;
+        let metric_w = (right_w - metric_gap * 2.0) / 3.0;
+        let metric_cards = std::array::from_fn(|i| RectF {
+            x: gx + i as f32 * (metric_w + metric_gap),
+            y: content.y,
+            w: metric_w,
+            h: metric_h,
+        });
+        let download_card = RectF {
+            x: gx,
+            y: content.y,
+            w: right_w,
+            h: metric_h,
+        };
         let tw = 131.0;
-        let th = 68.0;
-        let gy = content.y + ((content.h - (th * 2.0 + 8.0)) * 0.5).max(0.0);
+        let th = 66.0;
+        let gy = content.y + metric_h + 8.0;
         let tiles = std::array::from_fn(|i| RectF {
             x: gx + (i % 2) as f32 * (tw + 8.0),
             y: gy + (i / 2) as f32 * (th + 8.0),
@@ -128,6 +146,8 @@ impl ControlsLayout {
             h: th,
         });
         Self {
+            metric_cards,
+            download_card,
             vol_slider,
             vol_icon,
             bri_slider,
@@ -142,6 +162,9 @@ impl ControlsLayout {
 
     pub fn hit(&self, pt: wisland_core::shape::PointF, d: &M4PagesData) -> Option<ControlAction> {
         let hit = |r: RectF| pt.x >= r.x && pt.x < r.x + r.w && pt.y >= r.y && pt.y < r.y + r.h;
+        if !d.download_name.is_empty() && hit(self.download_card) {
+            return Some(ControlAction::OpenDownloads);
+        }
         if hit(self.vol_icon) {
             return Some(ControlAction::VolumeMute);
         }
@@ -198,6 +221,9 @@ pub fn paint_controls_page(
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
     let d = &state.m4;
     let layout = ControlsLayout::new(content);
+
+    // 0. Top System Monitor / Active Download status bar (h=34, r=14)
+    paint_status_bar(ctx, formats, &layout, d, state, palette, alpha);
 
     // 1. Thick pill Volume slider (h=36, r=18)
     let vol_glyph = if d.volume_muted || state.volume_pct == 0 {
@@ -611,4 +637,211 @@ fn paint_thick_slider(
         val_fg,
         DWRITE_TEXT_ALIGNMENT_TRAILING,
     );
+}
+
+fn paint_status_bar(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    layout: &ControlsLayout,
+    d: &M4PagesData,
+    state: &ExpandedRenderState,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let text1 = d2d_color(palette.text, alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let green = d2d_color(Rgba::rgb(0x30D158), alpha);
+    let cyan = d2d_color(Rgba::rgb(0x64D2FF), alpha);
+    let warn = d2d_color(Rgba::rgb(0xFF9F0A), alpha);
+
+    if !d.download_name.is_empty() {
+        let dl_r = layout.download_card;
+        let hov = is_hovered(state, dl_r);
+        fill_rr(ctx, dl_r, 15.0, d2d_color(palette.card, alpha));
+        if hov {
+            fill_rr(ctx, dl_r, 15.0, d2d_color(palette.hover, 0.85 * alpha));
+            stroke_rr(ctx, dl_r, 15.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+        }
+        draw_txt(
+            ctx,
+            &formats.nav_bold,
+            &format!("↓ {}", d.download_name),
+            RectF {
+                x: dl_r.x + 12.0,
+                y: dl_r.y + 6.0,
+                w: dl_r.w - 24.0,
+                h: 18.0,
+            },
+            green,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        draw_txt(
+            ctx,
+            &formats.label_sm,
+            &d.download_meta,
+            RectF {
+                x: dl_r.x + 12.0,
+                y: dl_r.y + 25.0,
+                w: dl_r.w - 86.0,
+                h: 16.0,
+            },
+            text2,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        draw_txt(
+            ctx,
+            &formats.label_sm,
+            "打开目录",
+            RectF {
+                x: dl_r.x + dl_r.w - 72.0,
+                y: dl_r.y + 25.0,
+                w: 60.0,
+                h: 16.0,
+            },
+            if hov { text1 } else { text2 },
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        );
+        return;
+    }
+
+    // Card 0: CPU % with sleek mini bar
+    let cpu_r = layout.metric_cards[0];
+    fill_rr(ctx, cpu_r, 15.0, d2d_color(palette.card, alpha));
+    let cpu_high = d.sys_cpu_pct >= 80;
+    draw_txt(
+        ctx,
+        &formats.label_sm,
+        "CPU",
+        RectF {
+            x: cpu_r.x + 10.0,
+            y: cpu_r.y + 8.0,
+            w: 32.0,
+            h: 16.0,
+        },
+        text2,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+    );
+    draw_txt(
+        ctx,
+        &formats.nav_bold,
+        &format!("{}%", d.sys_cpu_pct),
+        RectF {
+            x: cpu_r.x + 36.0,
+            y: cpu_r.y + 7.0,
+            w: cpu_r.w - 46.0,
+            h: 18.0,
+        },
+        if cpu_high { warn } else { text1 },
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+    );
+    paint_mini_meter(
+        ctx,
+        RectF {
+            x: cpu_r.x + 10.0,
+            y: cpu_r.y + 34.0,
+            w: cpu_r.w - 20.0,
+            h: 4.0,
+        },
+        d.sys_cpu_pct as f32 / 100.0,
+        if cpu_high { warn } else { d2d_color(palette.on, alpha) },
+        palette,
+        alpha,
+    );
+
+    // Card 1: RAM % with sleek mini bar
+    let ram_r = layout.metric_cards[1];
+    fill_rr(ctx, ram_r, 15.0, d2d_color(palette.card, alpha));
+    let ram_high = d.sys_ram_pct >= 85;
+    draw_txt(
+        ctx,
+        &formats.label_sm,
+        "内存",
+        RectF {
+            x: ram_r.x + 10.0,
+            y: ram_r.y + 8.0,
+            w: 32.0,
+            h: 16.0,
+        },
+        text2,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+    );
+    draw_txt(
+        ctx,
+        &formats.nav_bold,
+        &format!("{}%", d.sys_ram_pct),
+        RectF {
+            x: ram_r.x + 36.0,
+            y: ram_r.y + 7.0,
+            w: ram_r.w - 46.0,
+            h: 18.0,
+        },
+        if ram_high { warn } else { text1 },
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+    );
+    paint_mini_meter(
+        ctx,
+        RectF {
+            x: ram_r.x + 10.0,
+            y: ram_r.y + 34.0,
+            w: ram_r.w - 20.0,
+            h: 4.0,
+        },
+        d.sys_ram_pct as f32 / 100.0,
+        if ram_high { warn } else { d2d_color(Rgba::rgb(0x64D2FF), alpha) },
+        palette,
+        alpha,
+    );
+
+    // Card 2: Stacked ↓ / ↑ live network speed
+    let net_r = layout.metric_cards[2];
+    fill_rr(ctx, net_r, 15.0, d2d_color(palette.card, alpha));
+    let down_s = if d.sys_down_text.is_empty() {
+        "↓ 0K".to_string()
+    } else {
+        format!("↓ {}", d.sys_down_text.trim_end_matches("/s"))
+    };
+    let up_s = if d.sys_up_text.is_empty() {
+        "↑ 0K".to_string()
+    } else {
+        format!("↑ {}", d.sys_up_text.trim_end_matches("/s"))
+    };
+    draw_txt(
+        ctx,
+        &formats.label_sm,
+        &down_s,
+        RectF {
+            x: net_r.x + 8.0,
+            y: net_r.y + 7.0,
+            w: net_r.w - 16.0,
+            h: 16.0,
+        },
+        green,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    );
+    draw_txt(
+        ctx,
+        &formats.label_sm,
+        &up_s,
+        RectF {
+            x: net_r.x + 8.0,
+            y: net_r.y + 25.0,
+            w: net_r.w - 16.0,
+            h: 16.0,
+        },
+        cyan,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    );
+}
+
+fn paint_mini_meter(
+    ctx: &ID2D1DeviceContext,
+    r: RectF,
+    ratio: f32,
+    fill: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    palette: &Palette,
+    alpha: f32,
+) {
+    fill_rr(ctx, r, 2.0, d2d_color(palette.track, alpha));
+    let w = (r.w * ratio.clamp(0.0, 1.0)).max(3.0).min(r.w);
+    fill_rr(ctx, RectF { w, ..r }, 2.0, fill);
 }

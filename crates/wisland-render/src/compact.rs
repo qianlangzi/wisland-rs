@@ -32,8 +32,25 @@ pub enum CompactViewMode {
     Clock,
     Pet,
     Media,
+    Monitor,
     Activity,
     Volume,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompactMonitorView {
+    pub down_text: String,
+    pub up_text: String,
+    pub cpu_pct: u8,
+    pub ram_pct: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompactDownloadView {
+    pub name: String,
+    pub speed_text: String,
+    pub size_text: String,
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +100,8 @@ pub struct CompactRenderState {
     pub muted: bool,
     pub activity: Option<ActivityBanner>,
     pub timer: Option<CompactTimerView>,
+    pub monitor: CompactMonitorView,
+    pub download: Option<CompactDownloadView>,
     pub badges: Vec<String>,
     pub anim_time_s: f32,
     pub pet_look: (f32, f32),
@@ -120,6 +139,8 @@ impl Default for CompactRenderState {
             muted: false,
             activity: None,
             timer: None,
+            monitor: CompactMonitorView::default(),
+            download: None,
             badges: Vec::new(),
             anim_time_s: 0.0,
             pet_look: (0.0, 0.0),
@@ -140,10 +161,10 @@ impl CompactRenderState {
         }
         let rect = self.media_play_rect(body, edge);
         let (left, right, top, bottom) = if edge.is_horizontal() {
-            let right = if self.badges.is_empty() && self.timer.is_none() {
+            let right = if self.badges.is_empty() && self.timer.is_none() && self.download.is_none() {
                 (rect.x + rect.w + 8.0).max(body.x + body.w)
             } else {
-                // Stop before the notification badges or timer ring to the right of the play button.
+                // Stop before the notification badges, timer ring, or download pill to the right of the play button.
                 rect.x + rect.w + 2.0
             };
             (rect.x - 6.0, right, rect.y - 8.0, rect.y + rect.h + 8.0)
@@ -163,15 +184,21 @@ impl CompactRenderState {
         self.can_play_pause && self.switch_from.is_none() && self.in_play_zone(body, edge, point)
     }
 
-    fn timer_extra_horizontal(&self) -> f32 {
-        if self.timer.is_none() {
-            return 0.0;
+    fn side_extra_horizontal(&self) -> f32 {
+        if self.timer.is_some() {
+            return match self.mode {
+                CompactViewMode::Media => 28.0,
+                CompactViewMode::Clock | CompactViewMode::Pet | CompactViewMode::Monitor => 66.0,
+                CompactViewMode::Volume | CompactViewMode::Activity => 0.0,
+            };
         }
-        match self.mode {
-            CompactViewMode::Media => 28.0,
-            CompactViewMode::Clock | CompactViewMode::Pet => 66.0,
-            CompactViewMode::Volume | CompactViewMode::Activity => 0.0,
+        if self.download.is_some() {
+            return match self.mode {
+                CompactViewMode::Media | CompactViewMode::Clock | CompactViewMode::Pet => 66.0,
+                CompactViewMode::Monitor | CompactViewMode::Volume | CompactViewMode::Activity => 0.0,
+            };
         }
+        0.0
     }
 
     pub fn media_play_rect(&self, body: RectF, edge: Edge) -> RectF {
@@ -182,9 +209,15 @@ impl CompactRenderState {
             } else {
                 0.0
             };
-            let timer_w = if self.timer.is_some() { 28.0 } else { 0.0 };
+            let side_w = if self.timer.is_some() {
+                28.0
+            } else if self.download.is_some() {
+                66.0
+            } else {
+                0.0
+            };
             RectF {
-                x: body.x + body.w - 36.0 - badges - timer_w,
+                x: body.x + body.w - 36.0 - badges - side_w,
                 y: body.center().y - 14.0,
                 w: 28.0,
                 h: 28.0,
@@ -233,6 +266,7 @@ impl CompactRenderState {
                     }
                 }
                 CompactViewMode::Pet => (50.0, 100.0 + extra),
+                CompactViewMode::Monitor => (52.0, 128.0 + extra),
                 CompactViewMode::Clock => {
                     let h = if self.weather_temp.is_some() {
                         (18.0 + 5.0 + strip + 5.0 + 14.0 + 10.0).max(100.0)
@@ -249,9 +283,10 @@ impl CompactRenderState {
         } else {
             0.0
         };
-        let timer_extra = self.timer_extra_horizontal();
+        let timer_extra = self.side_extra_horizontal();
         match self.mode {
             CompactViewMode::Volume => (260.0, 40.0),
+            CompactViewMode::Monitor => (284.0 + badge_extra + timer_extra, 34.0),
             CompactViewMode::Activity => {
                 let chars = self
                     .activity
@@ -678,8 +713,12 @@ fn paint_compact_body(
             );
 
             // Center: unread notification source brand chips
-            let timer_w = if state.timer.is_some() { 66.0 } else { 0.0 };
-            let right_w = timer_w
+            let side_w = if state.timer.is_some() || state.download.is_some() {
+                66.0
+            } else {
+                0.0
+            };
+            let right_w = side_w
                 + if state.weather_temp.is_some() {
                     72.0
                 } else {
@@ -707,9 +746,9 @@ fn paint_compact_body(
                     &formats.icon_sm,
                     &g_str,
                     D2D_RECT_F {
-                        left: body.x + body.w - 64.0 - timer_w,
+                        left: body.x + body.w - 64.0 - side_w,
                         top: body.y,
-                        right: body.x + body.w - 44.0 - timer_w,
+                        right: body.x + body.w - 44.0 - side_w,
                         bottom: body.y + body.h,
                     },
                     text2,
@@ -720,9 +759,9 @@ fn paint_compact_body(
                     &formats.body_medium,
                     temp,
                     D2D_RECT_F {
-                        left: body.x + body.w - 44.0 - timer_w,
+                        left: body.x + body.w - 44.0 - side_w,
                         top: body.y,
-                        right: body.x + body.w - 16.0 - timer_w,
+                        right: body.x + body.w - 16.0 - side_w,
                         bottom: body.y + body.h,
                     },
                     text1,
@@ -737,6 +776,16 @@ fn paint_compact_body(
                     body.x + body.w - 70.0,
                     body.y + body.h * 0.5,
                     true,
+                    palette,
+                    alpha,
+                );
+            } else if let Some(dl) = &state.download {
+                paint_compact_download_pill(
+                    ctx,
+                    formats,
+                    dl,
+                    body.x + body.w - 72.0,
+                    body.y + body.h * 0.5,
                     palette,
                     alpha,
                 );
@@ -850,18 +899,24 @@ fn paint_compact_body(
             } else {
                 0.0
             };
-            let timer_w = if state.timer.is_some() { 28.0 } else { 0.0 };
+            let side_w = if state.timer.is_some() {
+                28.0
+            } else if state.download.is_some() {
+                66.0
+            } else {
+                0.0
+            };
 
             let label_bounds = D2D_RECT_F {
                 left: cover_rect.x + cover_rect.w + 10.,
                 top: body.y,
-                right: body.x + body.w - 78. - badge_w - timer_w,
+                right: body.x + body.w - 78. - badge_w - side_w,
                 bottom: body.y + body.h,
             };
             paint_media_label(ctx, formats, state, label_bounds, text1);
 
-            // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional timer ring + optional badges
-            let eq_x = body.x + body.w - 68.0 - badge_w - timer_w;
+            // Right: 4-bar live WASAPI equalizer + play/pause glyph + optional timer ring / download pill + optional badges
+            let eq_x = body.x + body.w - 68.0 - badge_w - side_w;
             paint_equalizer(
                 ctx,
                 eq_x,
@@ -881,6 +936,16 @@ fn paint_compact_body(
                     palette,
                     alpha,
                 );
+            } else if let Some(dl) = &state.download {
+                paint_compact_download_pill(
+                    ctx,
+                    formats,
+                    dl,
+                    body.x + body.w - badge_w - 70.0,
+                    body.y + body.h * 0.5,
+                    palette,
+                    alpha,
+                );
             }
             if badge_w > 0.0 {
                 paint_badges(
@@ -893,6 +958,89 @@ fn paint_compact_body(
                         h: body.h,
                     },
                     &state.badges,
+                    alpha,
+                );
+            }
+        }
+        CompactViewMode::Monitor => {
+            let m = &state.monitor;
+            let down = if m.down_text.is_empty() { "↓0K" } else { m.down_text.as_str() };
+            let up = if m.up_text.is_empty() { "↑0K" } else { m.up_text.as_str() };
+            let down_col = d2d_color(Rgba::rgb(0x30D158), alpha);
+            let up_col = d2d_color(Rgba::rgb(0x64D2FF), alpha);
+            let cpu_col = if m.cpu_pct >= 80 {
+                d2d_color(Rgba::rgb(0xFF9F0A), alpha)
+            } else {
+                text1
+            };
+            let ram_col = if m.ram_pct >= 85 {
+                d2d_color(Rgba::rgb(0xFF9F0A), alpha)
+            } else {
+                text2
+            };
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                down,
+                D2D_RECT_F {
+                    left: body.x + 14.0,
+                    top: body.y,
+                    right: body.x + 74.0,
+                    bottom: body.y + body.h,
+                },
+                down_col,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                up,
+                D2D_RECT_F {
+                    left: body.x + 74.0,
+                    top: body.y,
+                    right: body.x + 132.0,
+                    bottom: body.y + body.h,
+                },
+                up_col,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            let cpu_s = format!("CPU {}%", m.cpu_pct);
+            let ram_s = format!("RAM {}%", m.ram_pct);
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                &cpu_s,
+                D2D_RECT_F {
+                    left: body.x + 138.0,
+                    top: body.y,
+                    right: body.x + 206.0,
+                    bottom: body.y + body.h,
+                },
+                cpu_col,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            draw_text(
+                ctx,
+                &formats.label_sm,
+                &ram_s,
+                D2D_RECT_F {
+                    left: body.x + 206.0,
+                    top: body.y,
+                    right: body.x + 274.0,
+                    bottom: body.y + body.h,
+                },
+                ram_col,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
+            if let Some(timer) = &state.timer {
+                paint_compact_timer_pill(
+                    ctx,
+                    formats,
+                    timer,
+                    body.x + body.w - 70.0,
+                    body.y + body.h * 0.5,
+                    true,
+                    palette,
                     alpha,
                 );
             }
@@ -1142,6 +1290,43 @@ fn paint_compact_timer_pill(
     }
 }
 
+fn paint_compact_download_pill(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    dl: &CompactDownloadView,
+    x: f32,
+    cy: f32,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let pill = RectF {
+        x,
+        y: cy - 10.5,
+        w: 62.0,
+        h: 21.0,
+    };
+    let accent = Rgba::rgb(0x30D158);
+    crate::expanded::fill_rounded(ctx, pill, 10.5, d2d_color(accent, 0.20 * alpha));
+    let label = if dl.speed_text.is_empty() {
+        "↓下载".to_string()
+    } else {
+        format!("↓{}", dl.speed_text)
+    };
+    draw_text(
+        ctx,
+        &formats.label_sm,
+        &label,
+        D2D_RECT_F {
+            left: pill.x + 2.0,
+            top: pill.y,
+            right: pill.x + pill.w - 2.0,
+            bottom: pill.y + pill.h,
+        },
+        d2d_color(palette.text, alpha),
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    );
+}
+
 pub(crate) fn paint_timer_ring(
     ctx: &ID2D1DeviceContext,
     cx: f32,
@@ -1280,6 +1465,37 @@ fn paint_compact_vertical(
                 palette,
                 alpha,
             );
+            paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
+        }
+        CompactViewMode::Monitor => {
+            let m = &state.monitor;
+            let down = if m.down_text.is_empty() { "↓0K" } else { m.down_text.as_str() };
+            let up = if m.up_text.is_empty() { "↑0K" } else { m.up_text.as_str() };
+            let cpu_s = format!("C{}%", m.cpu_pct);
+            let ram_s = format!("R{}%", m.ram_pct);
+            let lines = [
+                (down, d2d_color(Rgba::rgb(0x30D158), alpha)),
+                (up, d2d_color(Rgba::rgb(0x64D2FF), alpha)),
+                (cpu_s.as_str(), text1),
+                (ram_s.as_str(), text2),
+            ];
+            let mut y = body.y + 14.0;
+            for (txt, col) in lines {
+                draw_text(
+                    ctx,
+                    &formats.label_sm,
+                    txt,
+                    D2D_RECT_F {
+                        left: body.x + 2.0,
+                        top: y,
+                        right: body.x + body.w - 2.0,
+                        bottom: y + 18.0,
+                    },
+                    col,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+                y += 22.0;
+            }
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Media => {
