@@ -140,6 +140,12 @@ cargo build --release -p wisland-app
 
 ---
 
+## 🙏 致谢
+
+本项目灵感与产品原型来自 [AsamiAkito/wisland](https://github.com/AsamiAkito/wisland)（MIT License），在此基础上使用纯 Rust + Win32 / Direct2D / DirectComposition 原生重构，并进行了性能优化与功能扩展。
+
+---
+
 ## 📄 License
 
-本项目基于 [MIT License](LICENSE) 开源（如未单独声明）。欢迎提交 Issue 与 Pull Request！
+本项目基于 [MIT License](LICENSE) 开源，并保留原项目版权声明。欢迎提交 Issue 与 Pull Request！
