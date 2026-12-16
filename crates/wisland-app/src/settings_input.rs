@@ -8,7 +8,7 @@ use wisland_core::config::Config;
 use wisland_render::{
     SETTINGS_CATEGORIES, SettingRowView, SettingsViewState, settings_view::SettingControl,
 };
-use wisland_services::translate::{builtin_platforms, validate_extra_headers};
+use wisland_services::translate::{LANGUAGES, language_label};
 use wisland_win32::{
     HotkeyManager, IslandWindow, TrayMenuItem, launch_app, parse_hotkey, prompt_list,
     prompt_secret, prompt_text,
@@ -17,10 +17,13 @@ use wisland_win32::{
 #[path = "typography.rs"]
 mod typography;
 
-use crate::{HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID};
+use crate::{
+    HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID,
+};
 
 const HOTKEYS: &[(&str, &str, i32)] = &[
     ("hotkeys.toggle", "展开 / 收起", HOTKEY_TOGGLE_ID),
+    ("hotkeys.translate", "快速翻译剪贴板", HOTKEY_TRANSLATE_ID),
     ("hotkeys.clipboard", "打开剪贴板", HOTKEY_CLIPBOARD_ID),
     (
         "hotkeys.knowledge_capture",
@@ -153,6 +156,7 @@ const LOOK: &[Field] = &[
         Toggles(&[
             ("stock", "股票"),
             ("weather", "天气"),
+            ("trans", "翻译"),
             ("ctl", "控制"),
             ("clip", "剪贴板"),
             ("knowledge", "知识"),
@@ -268,6 +272,21 @@ const KNOWLEDGE: &[Field] = &[
     ("knowledge.interview_mode", "面试模式", Bool),
     ("knowledge.organizer_enabled", "自动关联与索引", Bool),
 ];
+const TRANSLATE: &[Field] = &[
+    (
+        "translate.engine",
+        "默认翻译引擎",
+        Choice(&[
+            ("auto", "自动（Google 优先 · Bing 直连兜底）"),
+            ("google", "Google Translate（130+ 语种 + 词典）"),
+            ("bing", "Bing 微软翻译（国内直连 · 156 语种）"),
+            ("mymemory", "MyMemory（官方免费兜底）"),
+        ]),
+    ),
+    ("translate.source_language", "默认源语言", Action),
+    ("translate.target_language", "默认目标语言", Action),
+    ("translate.smart_flip", "中外智能互译", Bool),
+];
 const SYSTEM: &[Field] = &[
     ("system.hardware_capsules", "硬件状态胶囊提醒", Bool),
     ("clash.config_dir", "Clash Verge 配置目录", Text),
@@ -321,6 +340,7 @@ fn fields(category: &str, _config: &Config) -> Vec<Field> {
         "notify" => NOTIFY.to_vec(),
         "stocks" => STOCKS.to_vec(),
         "weather" => WEATHER.to_vec(),
+        "translate" => TRANSLATE.to_vec(),
         "launcher" => LAUNCHER.to_vec(),
         "knowledge" => KNOWLEDGE.to_vec(),
         "system" => SYSTEM.to_vec(),
@@ -434,7 +454,6 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
                 Bool => SettingControl::Toggle(cfg.get_bool(key).unwrap_or(false)),
                 Choice(_) | Toggles(_) => SettingControl::Select,
                 List | Json(_) | Secret => SettingControl::Dialog,
-                Action if key == "translate.api_key" => SettingControl::Dialog,
                 Action if !key.starts_with('!') => SettingControl::Select,
                 Action => SettingControl::Action,
                 _ => SettingControl::Text,
@@ -472,9 +491,8 @@ fn section_heading(key: &str) -> Option<&'static str> {
         "stocks.research.api_url" => "个股研究",
         "weather.api_key" => "数据源",
         "weather.city" => "城市",
-        "translate.target_language" => "文本翻译",
-        "translate.platform" => "平台与模型",
-        "translate.base_url" => "自定义接口",
+        "translate.engine" => "免费翻译引擎",
+        "translate.source_language" => "语言与互译",
         "live.audio.source" => "声音来源",
         "live.models_dir" => "日语识别",
         "live.translate.enabled" => "字幕翻译",
@@ -533,9 +551,10 @@ fn description(key: &str) -> &'static str {
         "weather.city" => "自动定位失败时使用的默认城市。",
         "weather.cities" => "可增删城市，也可选填纬度、经度。",
         "weather.pinned_city" => "绑定后，收起态持续显示这座城市的天气。",
-        "translate.platform" => "选择内置平台、自定义接口或沿用旧配置。",
-        "translate.model" => "使用平台预设，或手动输入模型 ID。",
-        "translate.api_key" => "只显示配置状态，密钥保存在本机配置。",
+        "translate.engine" => "无需 API Key，自动模式优先走极速 Google，失败自动回退国内直连的 Bing 微软翻译与 MyMemory。",
+        "translate.source_language" => "通常保持「自动检测」即可，也可在翻译页顶部一键切换。",
+        "translate.target_language" => "支持简体中文、英语、日语、韩语、法语、德语等 20 种常用语种。",
+        "translate.smart_flip" => "源语言为自动检测时，输入中文自动翻英语，输入外文自动翻中文。",
         "clipboard.max" => "置顶记录不计入保留条数。",
         "launcher" => "添加应用、快捷方式或文件到主页启动器。",
         "knowledge.vault" => "选择包含 .obsidian 的仓库根目录。",
@@ -563,13 +582,8 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             "关闭"
         }
         .into(),
-        (_, Secret) | ("translate.api_key", _) => {
-            let key = if key == "translate.api_key" {
-                secret_key(config)
-            } else {
-                key.into()
-            };
-            let value = config.get_str(&key);
+        (_, Secret) => {
+            let value = config.get_str(key);
             if value.is_some_and(|v| !v.is_empty()) {
                 "已配置"
             } else {
@@ -590,35 +604,12 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
         }
         ("island.font_family", _) => typography::font_label(raw.as_str().unwrap_or_default()),
         ("island.font_color", _) => config.island().font_color.to_hex(),
-        ("translate.platform", _) => {
-            if config.get_bool("translate.custom_enabled") == Some(true) {
-                "自定义接口".into()
-            } else {
-                builtin_platforms()
-                    .iter()
-                    .find(|p| Some(p.id) == raw.as_str())
-                    .map_or_else(
-                        || {
-                            raw.as_str()
-                                .filter(|v| !v.is_empty())
-                                .unwrap_or("沿用旧配置")
-                                .into()
-                        },
-                        |p| p.name.into(),
-                    )
-            }
+        ("translate.source_language", _) => {
+            language_label(raw.as_str().unwrap_or("auto"))
         }
-        ("translate.model", _) => config
-            .get_str(model_key(config))
-            .filter(|v| !v.is_empty())
-            .or_else(|| {
-                builtin_platforms()
-                    .iter()
-                    .find(|p| config.get_str("translate.platform") == Some(p.id))
-                    .map(|p| p.default_model)
-            })
-            .unwrap_or("默认")
-            .into(),
+        ("translate.target_language", _) => {
+            language_label(raw.as_str().unwrap_or("zh-CN"))
+        }
         ("weather.cities" | "launcher" | "mail.imap", _) | (_, List | Toggles(_)) => {
             match raw.as_array().map_or(0, Vec::len) {
                 0 => "未添加".into(),
@@ -642,32 +633,6 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             .filter(|v| !v.is_empty())
             .unwrap_or("未设置")
             .into(),
-    }
-}
-
-fn use_platform(config: &Config) -> bool {
-    config.get_bool("translate.custom_enabled") != Some(true)
-        && config
-            .get_str("translate.platform")
-            .is_some_and(|platform| !platform.is_empty())
-}
-
-fn model_key(config: &Config) -> &'static str {
-    if use_platform(config) {
-        "translate.platform_model"
-    } else {
-        "translate.model"
-    }
-}
-
-fn secret_key(config: &Config) -> String {
-    if use_platform(config) {
-        format!(
-            "translate.keys.{}",
-            config.get_str("translate.platform").unwrap_or_default()
-        )
-    } else {
-        "translate.api_key".into()
     }
 }
 
@@ -779,76 +744,22 @@ pub fn edit(
         "weather.pinned_city" => crate::weather_ui::choose_pin(owner, cfg),
         "mail.imap" => edit_mail(owner, cfg)?,
         "launcher" => edit_launcher(owner, cfg)?,
-        "translate.platform" => {
-            let mut choices = vec!["沿用旧配置".into(), "自定义接口".into()];
-            choices.extend(builtin_platforms().iter().map(|p| p.name.into()));
+        "translate.source_language" => {
+            let mut choices = vec!["自动检测".to_owned()];
+            choices.extend(LANGUAGES.iter().map(|l| l.label.to_owned()));
             if let Some(index) = choose(owner, &choices) {
-                cfg.set("translate.custom_enabled", json!(index == 1));
-                if index != 1 {
-                    let platform = if index == 0 {
-                        ""
-                    } else {
-                        builtin_platforms()[index - 2].id
-                    };
-                    if cfg.get_str("translate.platform") != Some(platform) {
-                        cfg.set("translate.platform", json!(platform));
-                        cfg.set("translate.platform_model", json!(""));
-                    }
-                }
-            }
-        }
-        "translate.model" => {
-            let choices = model_choices(cfg);
-            if let Some(index) = choose(owner, &choices) {
-                let key = model_key(cfg);
-                let value = if index == 0 {
-                    prompt_text(
-                        owner.hwnd(),
-                        "模型 ID",
-                        cfg.get_str(key).unwrap_or_default(),
-                        false,
-                    )
+                let code = if index == 0 {
+                    "auto"
                 } else {
-                    Some(choices[index].clone())
+                    LANGUAGES[index - 1].code
                 };
-                if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
-                    cfg.set(key, json!(value.trim()));
-                }
+                cfg.set(key, json!(code));
             }
         }
         "translate.target_language" => {
-            let choices = [
-                "简体中文",
-                "繁体中文",
-                "英语",
-                "日语",
-                "韩语",
-                "法语",
-                "德语",
-                "西班牙语",
-                "手动输入",
-            ]
-            .map(str::to_owned);
+            let choices: Vec<String> = LANGUAGES.iter().map(|l| l.label.to_owned()).collect();
             if let Some(index) = choose(owner, &choices) {
-                let value = if index == choices.len() - 1 {
-                    prompt_text(
-                        owner.hwnd(),
-                        "目标语言",
-                        cfg.get_str(key).unwrap_or_default(),
-                        false,
-                    )
-                } else {
-                    Some(choices[index].clone())
-                };
-                if let Some(value) = value {
-                    cfg.set(key, json!(value.trim()));
-                }
-            }
-        }
-        "translate.api_key" => {
-            if let Some(key) = prompt_secret(owner.hwnd(), "当前接口的 API Key")
-            {
-                cfg.set(&secret_key(cfg), json!(key.trim()));
+                cfg.set(key, json!(LANGUAGES[index].code));
             }
         }
         _ => {
@@ -871,33 +782,6 @@ pub fn edit(
         }
     }
     Ok(())
-}
-
-fn model_choices(config: &Config) -> Vec<String> {
-    let mut labels = vec!["手动填写模型 ID".into()];
-    if use_platform(config) {
-        let models: &[&str] = match config.get_str("translate.platform").unwrap_or_default() {
-            "deepseek" => &["deepseek-flash", "deepseek-v4-pro"],
-            "kimi" => &[
-                "kimi-for-coding",
-                "k3-256k",
-                "k3",
-                "k3.1-pro",
-                "k3.1-pro-highspeed",
-                "kimi-for-coding-highspeed",
-            ],
-            "moonshot" => &["kimi-k3", "kimi-k2.5"],
-            "minimax" => &["MiniMax-M3.1-Flash", "MiniMax-M3"],
-            "alibaba" => &["qwen3.8-flash", "qwen3.8-max"],
-            "gemini" => &["gemini-3.8-flash"],
-            "grok" => &["grok-4.7"],
-            "doubao" => &["doubao-seed-2-1-pro-260915", "doubao-seed-2-0-lite-260428"],
-            "opencodego" => &["glm-5.3-flash", "glm-5.3", "kimi-k3"],
-            _ => &[],
-        };
-        labels.extend(models.iter().map(|model| (*model).into()));
-    }
-    labels
 }
 
 fn field_value(
@@ -1132,30 +1016,6 @@ fn validate(config: &Config, previous: &Config) -> Result<(), String> {
                 .is_dir()
         {
             return Err("请选择包含 .obsidian 的仓库目录".into());
-        }
-    }
-    if config.get("translate.custom_headers") != previous.get("translate.custom_headers") {
-        let headers = serde_json::from_value(
-            config
-                .get("translate.custom_headers")
-                .cloned()
-                .unwrap_or(json!({})),
-        )
-        .map_err(|_| "请求头需要文本键和值")?;
-        validate_extra_headers(&headers).map_err(|error| error.to_string())?;
-    }
-    if config.get("translate.base_url") != previous.get("translate.base_url")
-        && config.get_bool("translate.custom_enabled") == Some(true)
-    {
-        let url = reqwest::Url::parse(config.get_str("translate.base_url").unwrap_or_default())
-            .map_err(|_| "自定义接口地址格式无效")?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.has_host()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-        {
-            return Err("请输入有效的 HTTP 或 HTTPS 地址".into());
         }
     }
     Ok(())

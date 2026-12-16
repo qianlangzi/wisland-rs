@@ -501,9 +501,17 @@ impl AppState<'_> {
             }
         }
     }
+    if self.expanded.translate.editing
+        && (!self.geom.expanded || self.expanded.active_tab != PageKey::Translate)
+    {
+        self.expanded.translate.editing = false;
+        self.expanded.translate.select_all = false;
+        self.window.set_text_focus(false);
+    }
     if let Some(t) = self.hover_leave_at {
         if self.geom.mode != IslandMode::Dragging
             && self.pointer_press.is_none()
+            && !self.expanded.translate.editing
             && now.duration_since(t) >= Duration::from_millis(self.collapse_delay_ms)
         {
             self.hover_leave_at = None;

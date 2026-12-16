@@ -29,6 +29,7 @@ pub const SETTINGS_CATEGORIES: &[(&str, &str, char, u32)] = &[
     ("notify", "消息与提醒", Glyphs::MESSAGE, 0x10B981),
     ("stocks", "自选股与行情", Glyphs::STOCK, 0xEF4444),
     ("weather", "天气", Glyphs::CLOUD, 0x0EA5E9),
+    ("translate", "翻译", Glyphs::TRANSLATE, 0x38BDF8),
     ("launcher", "剪贴板与启动器", Glyphs::CLIP, 0xF97316),
     ("knowledge", "知识收集", Glyphs::BOLT, 0x6366F1),
     ("system", "系统与控制", Glyphs::SLIDERS, 0x94A3B8),
@@ -36,9 +37,9 @@ pub const SETTINGS_CATEGORIES: &[(&str, &str, char, u32)] = &[
     ("about", "关于 Wisland", Glyphs::INFO, 0x60CDFF),
 ];
 
-const CATEGORY_SECTIONS: &[(usize, &str)] = &[(0, "常规"), (3, "功能模块"), (8, "系统")];
+const CATEGORY_SECTIONS: &[(usize, &str)] = &[(0, "常规"), (3, "功能模块"), (9, "系统")];
 
-const CATEGORY_INFO: [(&str, &str); 11] = [
+const CATEGORY_INFO: [(&str, &str); 12] = [
     (
         "位置、展开交互、主题配色、显卡渲染与收起态视图。",
         "位置 屏幕 吸附 置顶 全屏 主题 配色 动效 字体 字体颜色 文字 色值 截图 录屏 毛玻璃 展开 收起 小胶囊 板块 渲染器 gpu 显卡 低内存",
@@ -62,6 +63,10 @@ const CATEGORY_INFO: [(&str, &str); 11] = [
     (
         "天气数据源、默认城市、多城市列表与收起态绑定城市。",
         "天气 城市 温度 openweather",
+    ),
+    (
+        "免费免 Key 多引擎翻译（Google / Bing / MyMemory）、目标语言与智能互译。",
+        "翻译 translate google bing mymemory 语种 词典 音标 互译",
     ),
     ("剪贴板保留条数与主页快捷应用启动器。", "剪贴板 启动器 应用"),
     (
@@ -234,7 +239,7 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
     let show_sections = query.is_empty();
     let mut nav_y = w.y + HEADER + 54.0;
     // Keep all sections reachable down to the 540 DIP minimum panel height.
-    let step = ((w.h - 200.0) / SETTINGS_CATEGORIES.len() as f32).clamp(30.0, 38.0);
+    let step = ((w.h - 200.0) / SETTINGS_CATEGORIES.len() as f32).clamp(27.0, 38.0);
     let item_h = step - 2.0;
     for (i, &(key, title, _, _)) in SETTINGS_CATEGORIES.iter().enumerate() {
         let matches = query.split_whitespace().all(|word| {

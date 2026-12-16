@@ -31,7 +31,7 @@ use windows::{
                 SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
             },
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+                GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
                 TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
@@ -139,6 +139,7 @@ struct WindowState {
     tracking: Cell<bool>,
     releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
+    text_focus: Cell<bool>,
     panel: bool,
     shellhook_msg: Cell<u32>,
     hit_test: RefCell<Option<HitTestFn>>,
@@ -562,6 +563,33 @@ impl IslandWindow {
         };
     }
 
+    pub fn set_text_focus(&self, active: bool) {
+        if self.state.panel {
+            return;
+        }
+        let hwnd = self.state.hwnd.get();
+        if hwnd.0.is_null() {
+            return;
+        }
+        self.state.text_focus.set(active);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if active {
+                let next = ex & !WS_EX_NOACTIVATE.0;
+                if next != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(hwnd);
+            } else {
+                let next = ex | WS_EX_NOACTIVATE.0;
+                if next != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+                }
+            }
+        }
+    }
+
     pub fn set_passthrough(&self, on: bool) {
         self.state.passthrough.set(on);
         let hwnd = self.state.hwnd.get();
@@ -893,8 +921,21 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_SIZE if state.panel => WinEvent::Resized,
-        WM_CHAR if state.panel => WinEvent::TextInput(wparam.0 as u16),
-        WM_KEYDOWN if state.panel && wparam.0 as u32 == 0x1b => WinEvent::Escape,
+        WM_CHAR if state.panel || state.text_focus.get() => WinEvent::TextInput(wparam.0 as u16),
+        WM_KEYDOWN if (state.panel || state.text_focus.get()) && wparam.0 as u32 == 0x1b => {
+            WinEvent::Escape
+        }
+        WM_KILLFOCUS if !state.panel && state.text_focus.get() => {
+            state.text_focus.set(false);
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                let next = ex | WS_EX_NOACTIVATE.0;
+                if next != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+                }
+            }
+            WinEvent::Escape
+        }
         WM_KEYDOWN
             if state.panel
                 && wparam.0 as u32 == 0x53
@@ -943,7 +984,9 @@ unsafe extern "system" fn window_proc(
                 });
             return LRESULT((if hit { HTCLIENT as i32 } else { HTTRANSPARENT }) as isize);
         }
-        WM_MOUSEACTIVATE if !state.panel => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if !state.panel && !state.text_focus.get() => {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
         | WM_MBUTTONDOWN | WM_MBUTTONUP => {
             let client = message_point(lparam);

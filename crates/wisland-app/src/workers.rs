@@ -17,7 +17,7 @@ use wisland_services::fund_workflows::{PublishedNav, resolve_and_fetch_nav};
 use wisland_services::{
     lyrics::{LyricsService, LyricsTrack, TrackKey},
     stocks::StockService,
-    translate::TranslateService,
+    translate::{TranslationResult, shared_translate_service},
 };
 use wisland_win32::{
     ClashClient, ClashSnapshot, MediaController, NotificationItem, RadioState, WpnDbPoller,
@@ -88,7 +88,7 @@ pub(crate) enum AsyncMsg {
     StockSearchAdded(Result<(String, String, String), String>),
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
-    Translated(Result<String, String>),
+    Translated(Result<TranslationResult, String>),
     Clash(ClashSnapshot),
     ClashDelay(String, Option<u32>),
     Brightness(Option<u32>),
@@ -296,29 +296,25 @@ pub(crate) fn spawn_translation(
     if expanded.translate.busy || text.trim().is_empty() {
         return;
     }
+    let req = translation::resolve(config);
+    translation::sync_view(config, &mut expanded.translate);
     expanded.translate.source_text = text.clone();
+    expanded.translate.detected_lang = None;
+    expanded.translate.effective_target = None;
+    expanded.translate.engine_used = None;
+    expanded.translate.phonetic = None;
+    expanded.translate.dict_lines.clear();
     expanded.translate.can_copy = false;
-    let (cfg, label) = match translation::resolve(config) {
-        Ok((cfg, label)) if !cfg.api_key.is_empty() => (cfg, label),
-        Ok(_) => {
-            expanded.translate.result_text = "请为当前翻译接口配置 API Key".into();
-            return;
-        }
-        Err(error) => {
-            expanded.translate.result_text = error;
-            return;
-        }
-    };
-    expanded.translate.platform_label = label;
-    expanded.translate.target_lang.clone_from(&cfg.target_lang);
+    expanded.translate.copied = false;
+    expanded.translate.result_scroll = 0.0;
     expanded.translate.busy = true;
     expanded.translate.result_text = "正在翻译…".into();
     let tx = tx.clone();
     rt.spawn(async move {
-        let res = match TranslateService::new() {
-            Ok(svc) => svc.translate(&cfg, &text).await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
+        let res = shared_translate_service()
+            .translate(&req, &text)
+            .await
+            .map_err(|e| e.to_string());
         let _ = tx.send(AsyncMsg::Translated(res));
     });
 }
@@ -823,11 +819,36 @@ impl AppState<'_> {
             }
             AsyncMsg::Translated(res) => {
                 self.expanded.translate.busy = false;
-                self.expanded.translate.can_copy = res.is_ok();
-                self.expanded.translate.result_text = match res {
-                    Ok(t) => t,
-                    Err(e) => format!("翻译失败：{e}"),
-                };
+                self.expanded.translate.copied = false;
+                self.expanded.translate.result_scroll = 0.0;
+                match res {
+                    Ok(out) => {
+                        self.expanded.translate.can_copy = true;
+                        self.expanded.translate.result_text = out.translated_text;
+                        self.expanded.translate.detected_lang = out.detected_lang;
+                        self.expanded.translate.effective_target = Some(out.effective_target);
+                        self.expanded.translate.engine_used =
+                            Some(out.engine_used.label().to_owned());
+                        self.expanded.translate.phonetic = out.phonetic;
+                        self.expanded.translate.dict_lines = out
+                            .dict
+                            .into_iter()
+                            .map(|entry| {
+                                if entry.pos.is_empty() {
+                                    entry.terms.join("；")
+                                } else {
+                                    format!("{} {}", entry.pos, entry.terms.join("；"))
+                                }
+                            })
+                            .collect();
+                    }
+                    Err(e) => {
+                        self.expanded.translate.can_copy = false;
+                        self.expanded.translate.result_text = format!("翻译失败：{e}");
+                        self.expanded.translate.phonetic = None;
+                        self.expanded.translate.dict_lines.clear();
+                    }
+                }
                 self.dirty = true;
             }
             AsyncMsg::Captured(summary, saved) => {

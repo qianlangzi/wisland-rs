@@ -228,29 +228,10 @@
     "app": ""
   },
   "translate": {
-    "target_language": "简体中文",
-    "api_key": "",
-    "base_url": "https://api.deepseek.com",
-    "model": "deepseek-flash",
-    "import_from": "",
-    "custom_enabled": false,
-    "custom_protocol": "openai",
-    "custom_auth": "x-api-key",
-    "custom_headers": {},
-    "platform": "",
-    "platform_model": "",
-    "region": "cn",
-    "keys": {
-      "deepseek": "",
-      "kimi": "",
-      "moonshot": "",
-      "minimax": "",
-      "alibaba": "",
-      "gemini": "",
-      "grok": "",
-      "doubao": "",
-      "opencodego": ""
-    }
+    "engine": "auto",
+    "source_language": "auto",
+    "target_language": "zh-CN",
+    "smart_flip": true
   },
   "apps": {
     "restore_hotkey": {

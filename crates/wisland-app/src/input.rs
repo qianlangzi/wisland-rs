@@ -11,6 +11,7 @@ use wisland_render::{
 };
 use wisland_services::fund_workflows::{simulate, valid_code};
 use wisland_services::stocks::{StockService, normalize_stock_code};
+use wisland_services::translate::{LANGUAGES, TranslateEngine};
 use wisland_win32::tray::{
     CMD_EXIT, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE,
     CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
@@ -649,6 +650,18 @@ impl AppState<'_> {
                     }
                     continue;
                 }
+                if self.expanded.active_tab == PageKey::Translate {
+                    let zones = layout_expanded_hit_zones(body, &self.expanded);
+                    if zones.translate_result_max_scroll > 0.0 {
+                        let next = (self.expanded.translate.result_scroll - delta * 40.0)
+                            .clamp(0.0, zones.translate_result_max_scroll);
+                        if (next - self.expanded.translate.result_scroll).abs() > 0.1 {
+                            self.expanded.translate.result_scroll = next;
+                            self.dirty = true;
+                        }
+                    }
+                    continue;
+                }
                 if self.expanded.active_tab == PageKey::Clipboard {
                     let zones = layout_expanded_hit_zones(body, &self.expanded);
                     if zones.clipboard_max_scroll > 0.0 {
@@ -994,9 +1007,16 @@ impl AppState<'_> {
                                 zones.hit_message_action(p),
                                 zones.hit_knowledge_filter(p),
                                 zones.hit_knowledge_card(p),
-                                zones.hit_translate_source(p),
-                                zones.hit_translate_clipboard(p),
-                                zones.hit_translate_copy(p),
+                                (
+                                    zones.hit_translate_src_lang(p),
+                                    zones.hit_translate_swap(p),
+                                    zones.hit_translate_dst_lang(p),
+                                    zones.hit_translate_engine(p),
+                                    zones.hit_translate_submit(p),
+                                    zones.hit_translate_source(p),
+                                    zones.hit_translate_clipboard(p),
+                                    zones.hit_translate_copy(p),
+                                ),
                             ),
                             (
                                 zones.hit_stocks(p),
@@ -1877,27 +1897,144 @@ impl AppState<'_> {
                                     }
                                 }
                             }
+                        } else if zones.hit_translate_src_lang(logical)
+                            && !self.expanded.translate.busy
+                        {
+                            let mut labels: Vec<String> = Vec::with_capacity(LANGUAGES.len() + 1);
+                            labels.push("自动检测".to_owned());
+                            labels.extend(LANGUAGES.iter().map(|l| l.label.to_owned()));
+                            if let Some(idx) = crate::settings_input::choose(&self.window, &labels) {
+                                let code = if idx == 0 {
+                                    "auto"
+                                } else {
+                                    LANGUAGES[idx - 1].code
+                                };
+                                self.config
+                                    .set("translate.source_language", serde_json::json!(code));
+                                let _ = self.config.save(&self.config_path);
+                                crate::translation::sync_view(&self.config, &mut self.expanded.translate);
+                                let src = self.expanded.translate.source_text.clone();
+                                if !src.trim().is_empty() {
+                                    spawn_translation(
+                                        &self.rt,
+                                        &self.config,
+                                        src,
+                                        &mut self.expanded,
+                                        &self.tx,
+                                    );
+                                }
+                                self.dirty = true;
+                            }
+                        } else if zones.hit_translate_dst_lang(logical)
+                            && !self.expanded.translate.busy
+                        {
+                            let labels: Vec<String> =
+                                LANGUAGES.iter().map(|l| l.label.to_owned()).collect();
+                            if let Some(idx) = crate::settings_input::choose(&self.window, &labels) {
+                                let code = LANGUAGES[idx].code;
+                                self.config
+                                    .set("translate.target_language", serde_json::json!(code));
+                                let _ = self.config.save(&self.config_path);
+                                crate::translation::sync_view(&self.config, &mut self.expanded.translate);
+                                let src = self.expanded.translate.source_text.clone();
+                                if !src.trim().is_empty() {
+                                    spawn_translation(
+                                        &self.rt,
+                                        &self.config,
+                                        src,
+                                        &mut self.expanded,
+                                        &self.tx,
+                                    );
+                                }
+                                self.dirty = true;
+                            }
+                        } else if zones.hit_translate_swap(logical)
+                            && !self.expanded.translate.busy
+                        {
+                            let cur_src = self.expanded.translate.source_lang_code.clone();
+                            let cur_dst = self.expanded.translate.target_lang_code.clone();
+                            let (new_src, new_dst) = if cur_src == "auto" {
+                                let flipped = if matches!(cur_dst.as_str(), "zh-CN" | "zh-TW") {
+                                    "en"
+                                } else {
+                                    "zh-CN"
+                                };
+                                ("auto".to_owned(), flipped.to_owned())
+                            } else {
+                                (cur_dst, cur_src)
+                            };
+                            self.config
+                                .set("translate.source_language", serde_json::json!(new_src));
+                            self.config
+                                .set("translate.target_language", serde_json::json!(new_dst));
+                            let _ = self.config.save(&self.config_path);
+                            crate::translation::sync_view(&self.config, &mut self.expanded.translate);
+                            let src = self.expanded.translate.source_text.clone();
+                            if !src.trim().is_empty() {
+                                spawn_translation(
+                                    &self.rt,
+                                    &self.config,
+                                    src,
+                                    &mut self.expanded,
+                                    &self.tx,
+                                );
+                            }
+                            self.dirty = true;
+                        } else if zones.hit_translate_engine(logical)
+                            && !self.expanded.translate.busy
+                        {
+                            let next = TranslateEngine::from_id(&self.expanded.translate.engine_id)
+                                .next();
+                            self.config
+                                .set("translate.engine", serde_json::json!(next.id()));
+                            let _ = self.config.save(&self.config_path);
+                            crate::translation::sync_view(&self.config, &mut self.expanded.translate);
+                            let src = self.expanded.translate.source_text.clone();
+                            if !src.trim().is_empty() {
+                                spawn_translation(
+                                    &self.rt,
+                                    &self.config,
+                                    src,
+                                    &mut self.expanded,
+                                    &self.tx,
+                                );
+                            }
+                            self.dirty = true;
                         } else if zones.hit_translate_copy(logical) {
                             if write_clipboard_text(&self.expanded.translate.result_text) {
-                                self.last_clip_sequence = clipboard_sequence();
+                                self.expanded.translate.copied = true;
+                                self.dirty = true;
                             }
+                        } else if zones.hit_translate_submit(logical)
+                            && !self.expanded.translate.busy
+                        {
+                            self.expanded.translate.editing = false;
+                            self.expanded.translate.select_all = false;
+                            self.window.set_text_focus(false);
+                            let text = self.expanded.translate.source_text.clone();
+                            spawn_translation(&self.rt, &self.config, text, &mut self.expanded, &self.tx);
+                            self.dirty = true;
                         } else if zones.hit_translate_source(logical)
                             && !self.expanded.translate.busy
                         {
-                            if let Some(text) = prompt_text(
-                                self.window.hwnd(),
-                                "输入要翻译的文字",
-                                &self.expanded.translate.source_text,
-                                true,
-                            ) {
-                                spawn_translation(&self.rt, &self.config, text, &mut self.expanded, &self.tx);
-                                self.dirty = true;
-                            }
+                            self.expanded.translate.editing = true;
+                            self.expanded.translate.select_all = false;
+                            self.hover_leave_at = None;
+                            self.window.set_text_focus(true);
+                            self.dirty = true;
                         } else if zones.hit_translate_clipboard(logical) {
+                            self.expanded.translate.editing = false;
+                            self.expanded.translate.select_all = false;
+                            self.window.set_text_focus(false);
                             if let Some(txt) = read_clipboard_text() {
                                 spawn_translation(&self.rt, &self.config, txt, &mut self.expanded, &self.tx);
                                 self.dirty = true;
                             }
+                        } else if self.expanded.translate.editing {
+                            self.expanded.translate.editing = false;
+                            self.expanded.translate.select_all = false;
+                            self.window.set_text_focus(false);
+                            self.dirty = true;
                         }
                     } else if self.compact.mode == CompactViewMode::Activity
                         && let Some(path) = self.activity_open_path.take()
@@ -1953,6 +2090,7 @@ impl AppState<'_> {
                 self.hover_enter_at = None;
                 if (self.geom.expanded || (self.minimized_for_maximize && self.show_normal_compact))
                     && self.geom.mode != IslandMode::Dragging
+                    && !self.expanded.translate.editing
                     && self.isl_cfg.expand_mode == "hover"
                 {
                     self.hover_leave_at = Some(now);
@@ -2095,6 +2233,77 @@ impl AppState<'_> {
                 self.hover_enter_at = None;
                 self.hover_leave_at = None;
                 self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
+                self.dirty = true;
+            }
+            WinEvent::TextInput(unit) if self.expanded.translate.editing => {
+                match unit {
+                    13 => {
+                        self.expanded.translate.editing = false;
+                        self.expanded.translate.select_all = false;
+                        self.window.set_text_focus(false);
+                        let text = self.expanded.translate.source_text.clone();
+                        if !text.trim().is_empty() {
+                            spawn_translation(
+                                &self.rt,
+                                &self.config,
+                                text,
+                                &mut self.expanded,
+                                &self.tx,
+                            );
+                        }
+                    }
+                    1 => {
+                        self.expanded.translate.select_all = true;
+                    }
+                    3 => {
+                        if !self.expanded.translate.source_text.is_empty() {
+                            let _ = write_clipboard_text(&self.expanded.translate.source_text);
+                        }
+                    }
+                    8 => {
+                        if self.expanded.translate.select_all {
+                            self.expanded.translate.source_text.clear();
+                            self.expanded.translate.select_all = false;
+                        } else {
+                            self.expanded.translate.source_text.pop();
+                        }
+                    }
+                    22 => {
+                        if let Some(paste) = read_clipboard_text() {
+                            if self.expanded.translate.select_all {
+                                self.expanded.translate.source_text.clear();
+                                self.expanded.translate.select_all = false;
+                            }
+                            let avail = 4000usize
+                                .saturating_sub(self.expanded.translate.source_text.chars().count());
+                            self.expanded.translate.source_text.extend(
+                                paste
+                                    .chars()
+                                    .filter(|ch| !ch.is_control() || *ch == '\n')
+                                    .take(avail),
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some(ch) = char::from_u32(u32::from(unit))
+                            && !ch.is_control()
+                        {
+                            if self.expanded.translate.select_all {
+                                self.expanded.translate.source_text.clear();
+                                self.expanded.translate.select_all = false;
+                            }
+                            if self.expanded.translate.source_text.chars().count() < 4000 {
+                                self.expanded.translate.source_text.push(ch);
+                            }
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+            WinEvent::Escape if self.expanded.translate.editing => {
+                self.expanded.translate.editing = false;
+                self.expanded.translate.select_all = false;
+                self.window.set_text_focus(false);
                 self.dirty = true;
             }
             _ => {}

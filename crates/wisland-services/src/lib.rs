@@ -28,6 +28,6 @@ pub fn shared_http_client() -> reqwest::Client {
 }
 
 pub use translate::{
-    PlatformPreset, TranslateConfig, TranslateError, TranslateProtocol, TranslateService,
-    build_translate_request, builtin_platforms, extract_translated_text, validate_extra_headers,
+    DictEntry, LANGUAGES, LanguageOption, TranslateEngine, TranslateError, TranslateRequest,
+    TranslateService, TranslationResult, find_language, language_label, shared_translate_service,
 };

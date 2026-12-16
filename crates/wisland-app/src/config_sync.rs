@@ -802,10 +802,7 @@ impl AppState<'_> {
             );
         }
         if changed("translate") {
-            if let Ok((settings, label)) = translation::resolve(&self.config) {
-                self.expanded.translate.platform_label = label;
-                self.expanded.translate.target_lang = settings.target_lang;
-            }
+            translation::sync_view(&self.config, &mut self.expanded.translate);
         }
         if changed("launcher") {
             self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);

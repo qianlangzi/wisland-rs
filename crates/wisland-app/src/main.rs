@@ -236,12 +236,7 @@ fn main() {
         .copied()
         .find(|page| Some(page.as_str()) == preferred)
         .unwrap_or_default();
-    if let Some(lang) = config.get_str("translate.target_language") {
-        expanded.translate.target_lang = lang.to_owned();
-    }
-    if let Ok((_, label)) = translation::resolve(&config) {
-        expanded.translate.platform_label = label;
-    }
+    translation::sync_view(&config, &mut expanded.translate);
     expanded.home.launcher = home_state::extract_home_launchers(&config);
     expanded.home.pinned = isl_cfg.expand_mode == "always";
     expanded.home.passthrough = isl_cfg.passthrough;

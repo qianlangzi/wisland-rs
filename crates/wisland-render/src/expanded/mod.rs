@@ -177,14 +177,7 @@ impl Default for ExpandedRenderState {
             clipboard_scroll: 0.0,
             clipboard_hover: None,
             clipboard_copied_id: None,
-            translate: TranslatePageView {
-                platform_label: "DeepSeek · deepseek-flash".into(),
-                target_lang: "简体中文".into(),
-                source_text: String::new(),
-                result_text: String::new(),
-                busy: false,
-                can_copy: false,
-            },
+            translate: TranslatePageView::default(),
             media_summary: "暂无正在播放的媒体".into(),
             volume_pct: 50,
             m4: M4PagesData::default(),
@@ -208,8 +201,15 @@ pub struct ExpandedHitZones {
     pub clipboard_deletes: Vec<(String, RectF)>,
     pub knowledge_cards: Vec<(String, RectF)>,
     pub knowledge_filters: Vec<(&'static str, RectF)>,
+    pub translate_src_lang_btn: Option<RectF>,
+    pub translate_swap_btn: Option<RectF>,
+    pub translate_dst_lang_btn: Option<RectF>,
+    pub translate_engine_btn: Option<RectF>,
     pub translate_clip_btn: Option<RectF>,
+    pub translate_submit_btn: Option<RectF>,
     pub translate_source: Option<RectF>,
+    pub translate_result: Option<RectF>,
+    pub translate_result_max_scroll: f32,
     pub translate_copy_btn: Option<RectF>,
     pub media_prev: Option<RectF>,
     pub media_play: Option<RectF>,
@@ -365,6 +365,22 @@ impl ExpandedHitZones {
         self.media_next.is_some_and(|r| contains(r, pt))
     }
 
+    pub fn hit_translate_src_lang(&self, pt: PointF) -> bool {
+        self.translate_src_lang_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_swap(&self, pt: PointF) -> bool {
+        self.translate_swap_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_dst_lang(&self, pt: PointF) -> bool {
+        self.translate_dst_lang_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_engine(&self, pt: PointF) -> bool {
+        self.translate_engine_btn.is_some_and(|r| contains(r, pt))
+    }
+
     pub fn hit_translate_clipboard(&self, pt: PointF) -> bool {
         self.translate_clip_btn.is_some_and(|r| contains(r, pt))
     }
@@ -373,8 +389,16 @@ impl ExpandedHitZones {
         self.search_btn.is_some_and(|r| contains(r, pt))
     }
 
+    pub fn hit_translate_submit(&self, pt: PointF) -> bool {
+        self.translate_submit_btn.is_some_and(|r| contains(r, pt))
+    }
+
     pub fn hit_translate_source(&self, pt: PointF) -> bool {
         self.translate_source.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_translate_result(&self, pt: PointF) -> bool {
+        self.translate_result.is_some_and(|r| contains(r, pt))
     }
 
     pub fn hit_translate_copy(&self, pt: PointF) -> bool {
