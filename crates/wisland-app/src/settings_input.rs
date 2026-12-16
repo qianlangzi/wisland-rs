@@ -288,7 +288,9 @@ const TRANSLATE: &[Field] = &[
     ("translate.smart_flip", "中外智能互译", Bool),
 ];
 const SYSTEM: &[Field] = &[
+    ("system.autostart", "开机自动启动", Bool),
     ("system.hardware_capsules", "硬件状态胶囊提醒", Bool),
+    ("updates.github_repo", "更新源（GitHub owner/repo）", Text),
     ("clash.config_dir", "Clash Verge 配置目录", Text),
     ("clash.app", "Clash Verge 程序", Text),
 ];
@@ -452,7 +454,11 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
             item.group = group;
             item.description = description(key);
             item.control = match input {
-                Bool => SettingControl::Toggle(cfg.get_bool(key).unwrap_or(false)),
+                Bool => SettingControl::Toggle(if key == "system.autostart" {
+                    wisland_win32::is_autostart_enabled()
+                } else {
+                    cfg.get_bool(key).unwrap_or(false)
+                }),
                 Choice(_) | Toggles(_) => SettingControl::Select,
                 List | Json(_) | Secret => SettingControl::Dialog,
                 Action if !key.starts_with('!') => SettingControl::Select,
@@ -564,7 +570,9 @@ fn description(key: &str) -> &'static str {
         "knowledge.ssh_remote_port" => "远端回环地址的端口。原服务 8766，Rust 并行部署 8767。",
         "knowledge.interview_mode" => "打开后新材料按面试题拆分。日常资料收集请关闭。",
         "knowledge.organizer_enabled" => "新笔记按共同主题关联，导航写入 10 Knowledge Hub/Wisland 索引.md。",
+        "system.autostart" => "随 Windows 登录自动在后台启动 Wisland（写入当前用户启动项，无需管理员权限）。",
         "system.hardware_capsules" => "插拔电源、低电量、外设连接及大写锁定切换时在灵动岛弹出胶囊提醒。",
+        "updates.github_repo" => "留空表示完全不联网检查更新；填写如 owner/wisland-rs 后可在托盘一键检查新版本。",
         "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
         "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
         "!diagnostics" => "导出含版本、脱敏配置与最近日志的诊断报告，并打开 logs 目录。",
@@ -770,6 +778,11 @@ pub fn edit(
             if let Some(index) = choose(owner, &choices) {
                 cfg.set(key, json!(LANGUAGES[index].code));
             }
+        }
+        "system.autostart" => {
+            let next = !wisland_win32::is_autostart_enabled();
+            wisland_win32::set_autostart_enabled(next)?;
+            cfg.set(key, json!(next));
         }
         _ => {
             let Some((_, label, input)) = fields(category(view.category_idx), cfg)

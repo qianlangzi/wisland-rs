@@ -13,7 +13,7 @@ use wisland_render::{
     CardTone, ClipboardCardView, CompactRenderState, ExpandedRenderState,
     HomeLayout, KnowledgeCardView, LiquidGlassRenderer, PageKey,
 };
-use wisland_win32::tray::{CMD_EXIT, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH};
+use wisland_win32::tray::{CMD_AUTOSTART, CMD_CHECK_UPDATE, CMD_EXIT, CMD_OPEN_LOGS, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH};
 use wisland_win32::{
     ClipboardStore, DirectCompositionHost, IslandWindow, ToastApp, TrayMenuItem, expand_env_vars,
     open_or_focus_app,
@@ -541,6 +541,23 @@ pub(crate) fn default_tray_items() -> Vec<TrayMenuItem> {
         TrayMenuItem::Command {
             id: CMD_THEME_SKY,
             label: "主题：晴空渐变".into(),
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
+            id: CMD_AUTOSTART,
+            label: if wisland_win32::is_autostart_enabled() {
+                "✓ 开机自动启动".into()
+            } else {
+                "开机自动启动".into()
+            },
+        },
+        TrayMenuItem::Command {
+            id: CMD_CHECK_UPDATE,
+            label: "检查更新".into(),
+        },
+        TrayMenuItem::Command {
+            id: CMD_OPEN_LOGS,
+            label: "打开日志目录".into(),
         },
         TrayMenuItem::Separator,
         TrayMenuItem::Command {

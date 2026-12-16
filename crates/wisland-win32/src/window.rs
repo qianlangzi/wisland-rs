@@ -747,6 +747,10 @@ impl IslandWindow {
         self.state.events.take()
     }
 
+    pub fn set_tray_menu(&self, items: Vec<TrayMenuItem>) {
+        *self.state.tray_menu.borrow_mut() = Some(items.into());
+    }
+
     pub fn show_context_menu(&self) {
         let menu = self.state.tray_menu.borrow().clone();
         if let Some(menu) = menu {

@@ -7,6 +7,7 @@ pub mod funds;
 pub mod lyrics;
 pub mod stocks;
 pub mod translate;
+pub mod updater;
 pub mod weather;
 
 /// Process-wide shared HTTP client for standard read-only services (stocks,
@@ -31,3 +32,4 @@ pub use translate::{
     DictEntry, LANGUAGES, LanguageOption, TranslateEngine, TranslateError, TranslateRequest,
     TranslateService, TranslationResult, find_language, language_label, shared_translate_service,
 };
+pub use updater::{UpdateInfo, UpdateStatus, check_github_release, is_newer_version};

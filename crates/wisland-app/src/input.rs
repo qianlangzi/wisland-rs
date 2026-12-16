@@ -13,8 +13,9 @@ use wisland_services::fund_workflows::{simulate, valid_code};
 use wisland_services::stocks::{StockService, normalize_stock_code};
 use wisland_services::translate::{LANGUAGES, TranslateEngine};
 use wisland_win32::tray::{
-    CMD_EXIT, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE,
-    CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH,
+    CMD_AUTOSTART, CMD_CHECK_UPDATE, CMD_EXIT, CMD_OPEN_LOGS, CMD_SETTINGS, CMD_THEME_AUTO,
+    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND,
+    CMD_TOGGLE_PASSTHROUGH,
 };
 use wisland_win32::{
     IslandWindow, MouseButton, NotificationItem, TrayMenuItem, WinEvent, clipboard_sequence,
@@ -33,7 +34,7 @@ use crate::knowledge_capture::{self, CaptureRequest, Material};
 use crate::weather_ui;
 use crate::workers::{
     AsyncMsg, ControlCommand, MediaCommand, query_fund, short_clash_node, spawn_stocks,
-    spawn_translation, start_research,
+    spawn_translation, spawn_update_check, start_research,
 };
 
 pub(crate) const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -510,6 +511,31 @@ impl AppState<'_> {
             WinEvent::TrayCommand { id } => match id {
                 CMD_EXIT => self.running = false,
                 CMD_SETTINGS => self.settings_request = Some(""),
+                CMD_OPEN_LOGS => {
+                    let base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+                    let dir = crate::diagnostics::logs_dir(&base);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = launch_app(&dir.to_string_lossy());
+                }
+                CMD_AUTOSTART => {
+                    let next = !wisland_win32::is_autostart_enabled();
+                    let _ = wisland_win32::set_autostart_enabled(next);
+                    self.window
+                        .set_tray_menu(crate::config_sync::default_tray_items());
+                }
+                CMD_CHECK_UPDATE => {
+                    let repo = self
+                        .config
+                        .get_str("updates.github_repo")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    if repo.is_empty() {
+                        self.settings_request = Some("system");
+                    } else {
+                        spawn_update_check(&self.rt, repo, &self.tx);
+                    }
+                }
                 CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
                 | CMD_THEME_SKY => {
                     let mode = match id {

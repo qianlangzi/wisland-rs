@@ -1,5 +1,6 @@
 mod kugou;
 pub mod audio;
+pub mod autostart;
 pub mod capture;
 pub mod clash_client;
 pub mod clash_launch;
@@ -18,6 +19,7 @@ pub mod tray;
 pub mod window;
 
 pub use audio::{AudioEndpoint, AudioStatus};
+pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use capture::{
     CapturedBackdrop, capture_screen_region, capture_screen_region_for_window,
     compute_luminance_and_sig,

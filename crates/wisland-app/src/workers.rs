@@ -18,6 +18,7 @@ use wisland_services::{
     lyrics::{LyricsService, LyricsTrack, TrackKey},
     stocks::StockService,
     translate::{TranslationResult, shared_translate_service},
+    updater::{UpdateStatus, check_github_release},
 };
 use wisland_win32::{
     ClashClient, ClashSnapshot, MediaController, NotificationItem, RadioState, WpnDbPoller,
@@ -89,6 +90,7 @@ pub(crate) enum AsyncMsg {
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
     Translated(Result<TranslationResult, String>),
+    UpdateChecked(Result<UpdateStatus, String>),
     Clash(ClashSnapshot),
     ClashDelay(String, Option<u32>),
     Brightness(Option<u32>),
@@ -284,6 +286,18 @@ pub(crate) fn run_media_worker(
             return;
         }
     }
+}
+
+pub(crate) fn spawn_update_check(
+    rt: &tokio::runtime::Runtime,
+    repo: String,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+) {
+    let tx = tx.clone();
+    rt.spawn(async move {
+        let res = check_github_release(&repo, env!("CARGO_PKG_VERSION")).await;
+        let _ = tx.send(AsyncMsg::UpdateChecked(res));
+    });
 }
 
 pub(crate) fn spawn_translation(
@@ -815,6 +829,44 @@ impl AppState<'_> {
                     Err(error) => error,
                 };
                 self.weather_status_until = Some(now + Duration::from_secs(4));
+                self.dirty = true;
+            }
+            AsyncMsg::UpdateChecked(res) => {
+                match res {
+                    Ok(UpdateStatus::Available(info)) => {
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::BOLT,
+                            title: format!("发现新版本 {}", info.version),
+                            sub: "点击前往下载".into(),
+                            accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
+                            progress: None,
+                        });
+                        self.activity_open_path = Some(std::path::PathBuf::from(info.url));
+                        self.activity_until = Some(now + Duration::from_secs(8));
+                    }
+                    Ok(UpdateStatus::UpToDate(ver)) => {
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::CHECK,
+                            title: format!("已是最新版本 v{ver}"),
+                            sub: String::new(),
+                            accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
+                            progress: None,
+                        });
+                        self.activity_open_path = None;
+                        self.activity_until = Some(now + Duration::from_secs(3));
+                    }
+                    Err(err) => {
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::INFO,
+                            title: "检查更新".into(),
+                            sub: err,
+                            accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
+                            progress: None,
+                        });
+                        self.activity_open_path = None;
+                        self.activity_until = Some(now + Duration::from_secs(4));
+                    }
+                }
                 self.dirty = true;
             }
             AsyncMsg::Translated(res) => {
