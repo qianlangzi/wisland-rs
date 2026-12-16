@@ -105,11 +105,11 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
         _ => None,
     };
     let removed = expanded.knowledge_filter == "回收站";
-    let page = match store.card_page(
+    let page = match store.card_list(
         &expanded.knowledge_query,
         kind_filter,
         removed,
-        expanded.knowledge_offset,
+        60,
     ) {
         Ok(tasks) => tasks,
         Err(error) => {
@@ -149,7 +149,7 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
                 } else {
                     t.name
                 },
-                preview: preview_src.chars().take(44).collect(),
+                preview: preview_src.chars().take(140).collect(),
                 kind_label: if t.kind == "image" { "图片".into() } else { t.kind },
                 state_label: if removed {
                     "右键恢复"

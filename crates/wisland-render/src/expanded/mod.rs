@@ -135,6 +135,10 @@ pub struct ExpandedRenderState {
     pub knowledge_filter_velocity: f32,
     pub knowledge_filter_slide: f32,
     pub knowledge_query: String,
+    pub knowledge_search_open: bool,
+    pub knowledge_search_select_all: bool,
+    pub knowledge_ime_preedit: String,
+    pub knowledge_scroll: f32,
     pub knowledge_cards: Vec<KnowledgeCardView>,
     pub clipboard_cards: Vec<ClipboardCardView>,
     pub knowledge_offset: usize,
@@ -170,6 +174,10 @@ impl Default for ExpandedRenderState {
             knowledge_filter_velocity: 0.0,
             knowledge_filter_slide: 0.0,
             knowledge_query: String::new(),
+            knowledge_search_open: false,
+            knowledge_search_select_all: false,
+            knowledge_ime_preedit: String::new(),
+            knowledge_scroll: 0.0,
             knowledge_cards: Vec::new(),
             clipboard_cards: Vec::new(),
             knowledge_offset: 0,
@@ -201,6 +209,10 @@ pub struct ExpandedHitZones {
     pub clipboard_deletes: Vec<(String, RectF)>,
     pub knowledge_cards: Vec<(String, RectF)>,
     pub knowledge_filters: Vec<(&'static str, RectF)>,
+    pub knowledge_viewport: Option<RectF>,
+    pub knowledge_max_scroll: f32,
+    pub knowledge_search_btn: Option<RectF>,
+    pub knowledge_search_clear_btn: Option<RectF>,
     pub translate_src_lang_btn: Option<RectF>,
     pub translate_swap_btn: Option<RectF>,
     pub translate_dst_lang_btn: Option<RectF>,
@@ -386,7 +398,12 @@ impl ExpandedHitZones {
     }
 
     pub fn hit_search(&self, pt: PointF) -> bool {
-        self.search_btn.is_some_and(|r| contains(r, pt))
+        self.knowledge_search_btn.is_some_and(|r| contains(r, pt))
+            || self.search_btn.is_some_and(|r| contains(r, pt))
+    }
+
+    pub fn hit_knowledge_search_clear(&self, pt: PointF) -> bool {
+        self.knowledge_search_clear_btn.is_some_and(|r| contains(r, pt))
     }
 
     pub fn hit_translate_submit(&self, pt: PointF) -> bool {
@@ -477,14 +494,6 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         h: btn_s,
     };
     zones.settings_btn = Some(settings_r);
-    if state.active_tab == PageKey::Knowledge {
-        zones.search_btn = Some(RectF {
-            x: settings_r.x - 4.0 - btn_s,
-            y: btn_y,
-            w: btn_s,
-            h: btn_s,
-        });
-    }
 
     layout_nav(body, state, state.active_tab, &mut zones);
 
@@ -643,7 +652,7 @@ fn visible_images(state: &ExpandedRenderState, zones: &ExpandedHitZones) -> Vec<
         state
             .knowledge_cards
             .iter()
-            .take(zones.knowledge_cards.len())
+            .filter(|card| zones.knowledge_cards.iter().any(|(id, _)| id == &card.id))
             .filter_map(|card| card.image_path.clone())
             .collect()
     } else {
@@ -883,7 +892,20 @@ mod motion_and_preview_tests {
         );
         assert_eq!(
             visible_images(&state, &zones),
-            ["2.png", "3.png", "4.png", "5.png", "6.png", "7.png"]
+            ["2.png", "3.png", "4.png", "5.png"]
         );
+        state.knowledge_scroll = zones.knowledge_max_scroll;
+        let scrolled = layout_expanded_hit_zones(
+            RectF {
+                x: 0.,
+                y: 0.,
+                w: 640.,
+                h: 466.,
+            },
+            &state,
+        );
+        let scrolled_imgs = visible_images(&state, &scrolled);
+        assert!(scrolled_imgs.iter().any(|p| p == "6.png"));
+        assert!(scrolled_imgs.iter().any(|p| p == "7.png"));
     }
 }

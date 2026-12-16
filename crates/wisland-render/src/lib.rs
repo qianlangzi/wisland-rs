@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_nav_places_search_left_of_settings_on_knowledge_tab() {
+    fn expanded_nav_places_search_on_knowledge_filter_row() {
         use crate::{ExpandedRenderState, PageKey, layout_expanded_hit_zones};
         let body = RectF {
             x: 130.0,
@@ -166,13 +166,14 @@ mod tests {
         let mut state = ExpandedRenderState::default();
         state.active_tab = PageKey::Knowledge;
         let zones = layout_expanded_hit_zones(body, &state);
-        let search = zones.search_btn.expect("search button on knowledge tab");
-        let settings = zones.settings_btn.expect("settings button");
-        assert!(search.x + search.w < settings.x);
-        assert_eq!(zones.tabs.len(), 8);
+        assert!(zones.search_btn.is_none());
+        let search = zones.knowledge_search_btn.expect("inline search button on knowledge filter row");
         let (label, rect) = zones.knowledge_filters.last().unwrap();
         assert_eq!(*label, "回收站");
-        assert!(rect.x + rect.w <= body.x + body.w);
+        assert!(rect.x + rect.w < search.x);
+        assert!((search.y - rect.y).abs() <= 4.0);
+        assert!(search.x + search.w <= body.x + body.w);
+        assert_eq!(zones.tabs.len(), 8);
         let center = wisland_core::shape::PointF::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
         assert_eq!(zones.hit_knowledge_filter(center), Some("回收站"));
     }

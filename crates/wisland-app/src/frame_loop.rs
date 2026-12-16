@@ -506,12 +506,22 @@ impl AppState<'_> {
     {
         self.expanded.translate.editing = false;
         self.expanded.translate.select_all = false;
+        self.expanded.translate.ime_preedit.clear();
+        self.window.set_text_focus(false);
+    }
+    if self.expanded.knowledge_search_open
+        && (!self.geom.expanded || self.expanded.active_tab != PageKey::Knowledge)
+    {
+        self.expanded.knowledge_search_open = false;
+        self.expanded.knowledge_search_select_all = false;
+        self.expanded.knowledge_ime_preedit.clear();
         self.window.set_text_focus(false);
     }
     if let Some(t) = self.hover_leave_at {
         if self.geom.mode != IslandMode::Dragging
             && self.pointer_press.is_none()
             && !self.expanded.translate.editing
+            && !self.expanded.knowledge_search_open
             && now.duration_since(t) >= Duration::from_millis(self.collapse_delay_ms)
         {
             self.hover_leave_at = None;

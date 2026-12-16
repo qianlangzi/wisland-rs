@@ -267,6 +267,7 @@ impl SettingsPanel {
                         self.edit("!open", path, config);
                     } else if zones.hit_search(logical) {
                         self.view.search_focused = true;
+                        self.window.set_ime_position(logical.x, logical.y + 18.0);
                     } else {
                         self.view.search_focused = false;
                         if let Some(index) = zones.hit_category(logical) {
@@ -285,6 +286,7 @@ impl SettingsPanel {
                                 self.view.editing = Some((key.into(), text));
                                 self.select_all = true;
                                 self.view.status.clear();
+                                self.window.set_ime_position(logical.x, logical.y + 18.0);
                             } else {
                                 if self.view.rows.iter().any(|row| {
                                     row.key == key && row.control == SettingControl::Dialog

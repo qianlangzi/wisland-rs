@@ -41,6 +41,44 @@ pub(crate) const HOTKEY_CLIPBOARD_ID: i32 = 2;
 pub(crate) const HOTKEY_TRANSLATE_ID: i32 = 3;
 pub(crate) const HOTKEY_KNOWLEDGE_ID: i32 = 4;
 
+fn open_knowledge_in_obsidian(
+    config: &wisland_core::config::Config,
+    task: &wisland_knowledge::KnowledgeTask,
+) {
+    let vault_dir = config
+        .get_str("knowledge.vault")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| std::path::PathBuf::from(wisland_win32::expand_env_vars(v)));
+
+    if !task.note_path.is_empty()
+        && let Some(vault) = &vault_dir
+    {
+        let full = vault.join(&task.note_path);
+        let target = std::fs::canonicalize(&full).unwrap_or(full);
+        let clean = target
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
+            let _ = launch_app(url.as_str());
+            return;
+        }
+    }
+
+    if task.path.exists() {
+        let _ = launch_app(&task.path.to_string_lossy());
+        return;
+    }
+
+    if let Some(vault) = &vault_dir {
+        let clean = vault.to_string_lossy().replace('\\', "/");
+        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
+            let _ = launch_app(url.as_str());
+        }
+    }
+}
+
 pub(crate) fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
     if expanded.active_tab == PageKey::Clipboard && expanded.clipboard_cards.is_empty() {
         150.0
@@ -613,6 +651,7 @@ impl AppState<'_> {
                             self.expanded.knowledge_filter =
                                 zones.knowledge_filters[next].0.to_owned();
                             self.expanded.knowledge_offset = 0;
+                            self.expanded.knowledge_scroll = 0.0;
                             if let Some(store) = &self.knowledge_store {
                                 sync_knowledge_views(store, &mut self.expanded);
                             }
@@ -674,27 +713,19 @@ impl AppState<'_> {
                     }
                     continue;
                 }
-                let (offset, count) = match self.expanded.active_tab {
-                    PageKey::Knowledge => (
-                        &mut self.expanded.knowledge_offset,
-                        self.expanded.knowledge_total,
-                    ),
-                    _ => continue,
-                };
-                let old = *offset;
-                *offset = if delta > 0.0 {
-                    offset.saturating_sub(2)
-                } else {
-                    offset
-                        .saturating_add(2)
-                        .min(count.saturating_sub(6).div_ceil(2) * 2)
-                };
-                if old != *offset
-                    && let Some(store) = &self.knowledge_store
-                {
-                    sync_knowledge_views(store, &mut self.expanded);
-                    self.dirty = true;
+                if self.expanded.active_tab == PageKey::Knowledge {
+                    let zones = layout_expanded_hit_zones(body, &self.expanded);
+                    if zones.knowledge_max_scroll > 0.0 {
+                        let next = (self.expanded.knowledge_scroll - delta * 64.0)
+                            .clamp(0.0, zones.knowledge_max_scroll);
+                        if (next - self.expanded.knowledge_scroll).abs() > 0.1 {
+                            self.expanded.knowledge_scroll = next;
+                            self.dirty = true;
+                        }
+                    }
+                    continue;
                 }
+                continue;
             }
             WinEvent::MouseUp {
                 button: MouseButton::Right,
@@ -864,7 +895,7 @@ impl AppState<'_> {
                                 });
                                 self.dirty = true;
                             }
-                        } else if zones.hit_settings(logical) || zones.hit_search(logical) {
+                        } else if zones.hit_settings(logical) {
                             nav_hit = true;
                         }
                     }
@@ -1003,6 +1034,7 @@ impl AppState<'_> {
                             (
                                 zones.hit_settings(p),
                                 zones.hit_search(p),
+                                zones.hit_knowledge_search_clear(p),
                                 zones.hit_message(p),
                                 zones.hit_message_action(p),
                                 zones.hit_knowledge_filter(p),
@@ -1131,20 +1163,27 @@ impl AppState<'_> {
                                 } else {
                                     ""
                                 });
-                        } else if zones.hit_search(logical) {
-                            if let Some(query) = prompt_text(
-                                self.window.hwnd(),
-                                "搜索知识材料",
-                                &self.expanded.knowledge_query,
-                                false,
-                            ) {
-                                self.expanded.knowledge_query = query;
-                                self.expanded.knowledge_offset = 0;
-                                if let Some(store) = &self.knowledge_store {
-                                    sync_knowledge_views(store, &mut self.expanded);
-                                }
-                                self.dirty = true;
+                        } else if zones.hit_knowledge_search_clear(logical) {
+                            self.expanded.knowledge_query.clear();
+                            self.expanded.knowledge_search_open = false;
+                            self.expanded.knowledge_search_select_all = false;
+                            self.expanded.knowledge_scroll = 0.0;
+                            self.window.set_text_focus(false);
+                            if let Some(store) = &self.knowledge_store {
+                                sync_knowledge_views(store, &mut self.expanded);
                             }
+                            self.dirty = true;
+                        } else if zones.hit_search(logical) {
+                            self.expanded.knowledge_search_open = true;
+                            self.expanded.knowledge_search_select_all = false;
+                            self.hover_leave_at = None;
+                            if let Some(sr) = zones.knowledge_search_btn {
+                                // Anchor IME below the expanded search input box.
+                                let x = (sr.x + sr.w - 160.0).max(16.0);
+                                self.window.set_ime_position(x, sr.y + sr.h + 4.0);
+                            }
+                            self.window.set_text_focus(true);
+                            self.dirty = true;
                         } else if zones.hit_tab(logical).is_some() {
                             // Ignore releases which started outside the navigation strip.
                             continue;
@@ -1824,6 +1863,7 @@ impl AppState<'_> {
                         } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
                             self.expanded.knowledge_filter = filter.to_owned();
                             self.expanded.knowledge_offset = 0;
+                            self.expanded.knowledge_scroll = 0.0;
                             if let Some(store) = &self.knowledge_store {
                                 sync_knowledge_views(store, &mut self.expanded);
                             }
@@ -1833,23 +1873,13 @@ impl AppState<'_> {
                                 .as_ref()
                                 .and_then(|store| store.get(id).ok().flatten())
                         {
-                            let result: serde_json::Value =
-                                serde_json::from_str(&task.result).unwrap_or_default();
-                            let text = [
-                                task.edited_body.as_deref().unwrap_or(&task.body),
-                                result["summary"].as_str().unwrap_or_default(),
-                                task.error.as_str(),
-                            ]
-                            .into_iter()
-                            .filter(|item| !item.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                            let text = if text.trim().is_empty() {
-                                task.path.display().to_string()
-                            } else {
-                                text
-                            };
-                            view_text(self.window.hwnd(), &task.name, &text);
+                            if self.expanded.knowledge_search_open {
+                                self.expanded.knowledge_search_open = false;
+                                self.expanded.knowledge_search_select_all = false;
+                                self.window.set_text_focus(false);
+                            }
+                            open_knowledge_in_obsidian(&self.config, &task);
+                            self.dirty = true;
                         } else if let Some(target) = zones.hit_clipboard_target(logical) {
                             if let Some(store) = &mut self.clip_store {
                                 match target {
@@ -2020,6 +2050,9 @@ impl AppState<'_> {
                             self.expanded.translate.editing = true;
                             self.expanded.translate.select_all = false;
                             self.hover_leave_at = None;
+                            if let Some(src_r) = zones.translate_source {
+                                self.window.set_ime_position(src_r.x + 16.0, src_r.y + 54.0);
+                            }
                             self.window.set_text_focus(true);
                             self.dirty = true;
                         } else if zones.hit_translate_clipboard(logical) {
@@ -2030,9 +2063,11 @@ impl AppState<'_> {
                                 spawn_translation(&self.rt, &self.config, txt, &mut self.expanded, &self.tx);
                                 self.dirty = true;
                             }
-                        } else if self.expanded.translate.editing {
+                        } else if self.expanded.translate.editing || self.expanded.knowledge_search_open {
                             self.expanded.translate.editing = false;
                             self.expanded.translate.select_all = false;
+                            self.expanded.knowledge_search_open = false;
+                            self.expanded.knowledge_search_select_all = false;
                             self.window.set_text_focus(false);
                             self.dirty = true;
                         }
@@ -2091,6 +2126,7 @@ impl AppState<'_> {
                 if (self.geom.expanded || (self.minimized_for_maximize && self.show_normal_compact))
                     && self.geom.mode != IslandMode::Dragging
                     && !self.expanded.translate.editing
+                    && !self.expanded.knowledge_search_open
                     && self.isl_cfg.expand_mode == "hover"
                 {
                     self.hover_leave_at = Some(now);
@@ -2235,6 +2271,80 @@ impl AppState<'_> {
                 self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
                 self.dirty = true;
             }
+            WinEvent::ImePreedit(preedit) if self.expanded.knowledge_search_open => {
+                if !preedit.is_empty() && self.expanded.knowledge_search_select_all {
+                    self.expanded.knowledge_query.clear();
+                    self.expanded.knowledge_search_select_all = false;
+                }
+                self.expanded.knowledge_ime_preedit = preedit;
+                self.dirty = true;
+            }
+            WinEvent::ImePreedit(preedit) if self.expanded.translate.editing => {
+                if !preedit.is_empty() && self.expanded.translate.select_all {
+                    self.expanded.translate.source_text.clear();
+                    self.expanded.translate.select_all = false;
+                }
+                self.expanded.translate.ime_preedit = preedit;
+                self.dirty = true;
+            }
+            WinEvent::TextInput(unit) if self.expanded.knowledge_search_open => {
+                match unit {
+                    13 => {
+                        self.expanded.knowledge_search_open = false;
+                        self.expanded.knowledge_search_select_all = false;
+                        self.window.set_text_focus(false);
+                    }
+                    1 => {
+                        self.expanded.knowledge_search_select_all = true;
+                    }
+                    8 => {
+                        if self.expanded.knowledge_search_select_all {
+                            self.expanded.knowledge_query.clear();
+                            self.expanded.knowledge_search_select_all = false;
+                        } else {
+                            self.expanded.knowledge_query.pop();
+                        }
+                    }
+                    22 => {
+                        if let Some(paste) = read_clipboard_text() {
+                            if self.expanded.knowledge_search_select_all {
+                                self.expanded.knowledge_query.clear();
+                                self.expanded.knowledge_search_select_all = false;
+                            }
+                            let avail = 80usize
+                                .saturating_sub(self.expanded.knowledge_query.chars().count());
+                            self.expanded.knowledge_query.extend(
+                                paste.chars().filter(|ch| !ch.is_control()).take(avail),
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some(ch) = char::from_u32(u32::from(unit))
+                            && !ch.is_control()
+                        {
+                            if self.expanded.knowledge_search_select_all {
+                                self.expanded.knowledge_query.clear();
+                                self.expanded.knowledge_search_select_all = false;
+                            }
+                            if self.expanded.knowledge_query.chars().count() < 80 {
+                                self.expanded.knowledge_query.push(ch);
+                            }
+                        }
+                    }
+                }
+                self.expanded.knowledge_scroll = 0.0;
+                if let Some(store) = &self.knowledge_store {
+                    sync_knowledge_views(store, &mut self.expanded);
+                }
+                self.dirty = true;
+            }
+            WinEvent::Escape if self.expanded.knowledge_search_open => {
+                self.expanded.knowledge_search_open = false;
+                self.expanded.knowledge_search_select_all = false;
+                self.expanded.knowledge_ime_preedit.clear();
+                self.window.set_text_focus(false);
+                self.dirty = true;
+            }
             WinEvent::TextInput(unit) if self.expanded.translate.editing => {
                 match unit {
                     13 => {
@@ -2303,6 +2413,7 @@ impl AppState<'_> {
             WinEvent::Escape if self.expanded.translate.editing => {
                 self.expanded.translate.editing = false;
                 self.expanded.translate.select_all = false;
+                self.expanded.translate.ime_preedit.clear();
                 self.window.set_text_focus(false);
                 self.dirty = true;
             }

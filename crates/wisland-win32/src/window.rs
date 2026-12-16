@@ -52,6 +52,76 @@ unsafe extern "system" {
     fn AttachConsole(dw_process_id: u32) -> i32;
 }
 
+#[repr(C)]
+struct CompositionForm {
+    dw_style: u32,
+    pt_current_pos: POINT,
+    rc_area: RECT,
+}
+
+#[repr(C)]
+struct CandidateForm {
+    dw_index: u32,
+    dw_style: u32,
+    pt_current_pos: POINT,
+    rc_area: RECT,
+}
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    fn ImmGetContext(hwnd: HWND) -> isize;
+    fn ImmGetCompositionStringW(himc: isize, index: u32, lp_buf: *mut u8, dw_buf_len: u32) -> i32;
+    fn ImmSetCompositionWindow(himc: isize, lp_comp_form: *const CompositionForm) -> BOOL;
+    fn ImmSetCandidateWindow(himc: isize, lp_candidate: *const CandidateForm) -> BOOL;
+    fn ImmReleaseContext(hwnd: HWND, himc: isize) -> BOOL;
+}
+
+const CFS_POINT: u32 = 0x0002;
+const CFS_CANDIDATEPOS: u32 = 0x0040;
+const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
+const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
+const WM_IME_COMPOSITION: u32 = 0x010F;
+const GCS_COMPSTR: u32 = 0x0008;
+const GCS_RESULTSTR: u32 = 0x0800;
+
+unsafe fn read_ime_string(himc: isize, index: u32) -> Vec<u16> {
+    let bytes = unsafe { ImmGetCompositionStringW(himc, index, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+    let written = unsafe {
+        ImmGetCompositionStringW(himc, index, buf.as_mut_ptr() as *mut u8, bytes as u32)
+    };
+    if written <= 0 {
+        return Vec::new();
+    }
+    buf.truncate((written as usize) / 2);
+    buf
+}
+
+unsafe fn apply_ime_pos(hwnd: HWND, x: i32, y: i32) {
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc != 0 {
+        let comp = CompositionForm {
+            dw_style: CFS_POINT,
+            pt_current_pos: POINT { x, y },
+            rc_area: RECT::default(),
+        };
+        let cand = CandidateForm {
+            dw_index: 0,
+            dw_style: CFS_CANDIDATEPOS,
+            pt_current_pos: POINT { x, y },
+            rc_area: RECT::default(),
+        };
+        unsafe {
+            let _ = ImmSetCompositionWindow(himc, &comp);
+            let _ = ImmSetCandidateWindow(himc, &cand);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+    }
+}
+
 /// Enables process-wide Per-Monitor DPI Awareness v2 so Win32 window bounds,
 /// `SetWindowRgn`, hit-testing, GDI screen capture, and Direct2D/DirectComposition
 /// all share one consistent physical-pixel coordinate space.
@@ -127,6 +197,7 @@ pub enum WinEvent {
     },
     Resized,
     TextInput(u16),
+    ImePreedit(String),
     SaveShortcut,
     Escape,
     Quit,
@@ -140,6 +211,7 @@ struct WindowState {
     releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
     text_focus: Cell<bool>,
+    ime_pos: Cell<Option<(i32, i32)>>,
     panel: bool,
     shellhook_msg: Cell<u32>,
     hit_test: RefCell<Option<HitTestFn>>,
@@ -563,6 +635,21 @@ impl IslandWindow {
         };
     }
 
+    /// Anchors the Windows IME composition & candidate window to a logical DIP
+    /// coordinate inside this window so Chinese/CJK input popups appear right
+    /// below the active inline text field instead of the top-left corner.
+    pub fn set_ime_position(&self, logical_x: f32, logical_y: f32) {
+        let hwnd = self.state.hwnd.get();
+        if hwnd.0.is_null() {
+            return;
+        }
+        let dpi = self.state.scale.get().max(1.0);
+        let px = (logical_x * dpi).round() as i32;
+        let py = (logical_y * dpi).round() as i32;
+        self.state.ime_pos.set(Some((px, py)));
+        unsafe { apply_ime_pos(hwnd, px, py) };
+    }
+
     pub fn set_text_focus(&self, active: bool) {
         if self.state.panel {
             return;
@@ -921,6 +1008,43 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_SIZE if state.panel => WinEvent::Resized,
+        WM_IME_STARTCOMPOSITION if state.panel || state.text_focus.get() => {
+            if let Some((px, py)) = state.ime_pos.get() {
+                unsafe { apply_ime_pos(hwnd, px, py) };
+            }
+            // Swallow so Windows does NOT draw its legacy white floating composition box;
+            // we render the preedit string inline inside our Direct2D input field.
+            return LRESULT(0);
+        }
+        WM_IME_COMPOSITION if state.panel || state.text_focus.get() => {
+            if let Some((px, py)) = state.ime_pos.get() {
+                unsafe { apply_ime_pos(hwnd, px, py) };
+            }
+            let flags = lparam.0 as u32;
+            let himc = unsafe { ImmGetContext(hwnd) };
+            if himc != 0 {
+                let mut events = state.events.borrow_mut();
+                if flags & GCS_RESULTSTR != 0 {
+                    let committed = unsafe { read_ime_string(himc, GCS_RESULTSTR) };
+                    events.push(WinEvent::ImePreedit(String::new()));
+                    for unit in committed {
+                        events.push(WinEvent::TextInput(unit));
+                    }
+                }
+                if flags & GCS_COMPSTR != 0 {
+                    let comp = unsafe { read_ime_string(himc, GCS_COMPSTR) };
+                    let preedit = String::from_utf16_lossy(&comp);
+                    events.push(WinEvent::ImePreedit(preedit));
+                }
+                unsafe {
+                    let _ = ImmReleaseContext(hwnd, himc);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_IME_ENDCOMPOSITION if state.panel || state.text_focus.get() => {
+            WinEvent::ImePreedit(String::new())
+        }
         WM_CHAR if state.panel || state.text_focus.get() => WinEvent::TextInput(wparam.0 as u16),
         WM_KEYDOWN if (state.panel || state.text_focus.get()) && wparam.0 as u32 == 0x1b => {
             WinEvent::Escape

@@ -47,11 +47,7 @@ fn lerp_rect(start: RectF, end: RectF, amount: f32) -> RectF {
 fn tab_rects(body: RectF, tabs: &[PageKey], active: PageKey) -> Vec<(PageKey, RectF)> {
     let nav_y = body.y + PAD - 2.0;
     let nav_h = NAV_H;
-    let right_reserved = if active == PageKey::Knowledge {
-        70.0
-    } else {
-        36.0
-    };
+    let right_reserved = 36.0;
     let tab_h = nav_h - 4.0;
     let tab_y = nav_y + 2.0;
     let widths: Vec<f32> = tabs
@@ -285,33 +281,7 @@ pub(super) fn paint_nav_bar(
         }
     }
 
-    // Search button (left of Settings on Knowledge page) + Settings gear
-    if let Some(sr) = zones.search_btn {
-        let hovered = state.hover_pos.is_some_and(|p| contains(sr, p));
-        let bg_a = if hovered {
-            if state.pointer_down { 1.0 } else { 0.92 }
-        } else {
-            0.70
-        };
-        fill_rounded(
-            ctx,
-            sr,
-            14.0,
-            d2d_color(if hovered { palette.hover } else { palette.card }, bg_a * alpha),
-        );
-        draw_text_aligned(
-            ctx,
-            &formats.icon_sm,
-            &Glyphs::SEARCH.to_string(),
-            sr,
-            if hovered {
-                d2d_color(palette.text, alpha)
-            } else {
-                text2
-            },
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-    }
+    // Settings gear button
     if let Some(gr) = zones.settings_btn {
         let hovered = state.hover_pos.is_some_and(|p| contains(gr, p));
         if hovered {

@@ -1,11 +1,17 @@
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1DeviceContext,
+};
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, IDWriteTextFormat,
 };
 use wisland_core::shape::RectF;
-use wisland_core::theme::{Palette, Rgba};
+use wisland_core::theme::{Glyphs, Palette, Rgba};
 
 use crate::compact::{TextFormats, d2d_color};
+use crate::d2d::solid_brush;
 use crate::home_images::HomeImages;
 use crate::pages::primitives::{sliding_rect, stroke_rr};
 
@@ -34,45 +40,126 @@ pub enum CardTone {
     Danger,
 }
 
+fn search_expanded(state: &ExpandedRenderState) -> bool {
+    state.knowledge_search_open || !state.knowledge_query.is_empty()
+}
+
 pub(super) fn layout_knowledge(
     content: RectF,
     state: &ExpandedRenderState,
     zones: &mut ExpandedHitZones,
 ) {
     let filters = ["全部", "图片", "文档", "文字", "音频", "视频", "回收站"];
-    let width = ((content.w - 6.0 * (filters.len() - 1) as f32) / filters.len() as f32)
-        .clamp(1.0, 54.0);
-    let mut fx = content.x;
+    let expanded = search_expanded(state);
+    let search_w = if expanded { 188.0 } else { 28.0 };
+    let search_h = 28.0;
+    let search_r = RectF {
+        x: content.x + content.w - search_w,
+        y: content.y,
+        w: search_w,
+        h: search_h,
+    };
+    zones.knowledge_search_btn = Some(search_r);
+    if expanded {
+        zones.knowledge_search_clear_btn = Some(RectF {
+            x: search_r.x + search_r.w - 26.0,
+            y: search_r.y + 2.0,
+            w: 24.0,
+            h: 24.0,
+        });
+    }
+
+    let filter_avail = (search_r.x - 10.0 - content.x).max(120.0);
+    let gap = if expanded { 4.0 } else { 6.0 };
+    let width = ((filter_avail - gap * (filters.len() - 1) as f32) / filters.len() as f32)
+        .clamp(36.0, 54.0);
+    let mut fx = content.x + 2.0;
     for f in filters {
         zones.knowledge_filters.push((
             f,
             RectF {
                 x: fx,
-                y: content.y,
+                y: content.y + 1.0,
                 w: width,
                 h: 26.0,
             },
         ));
-        fx += width + 6.0;
+        fx += width + gap;
     }
-    let filter_h = 30.0;
-    let col_gap = 10.0;
-    let row_gap = 10.0;
-    let card_w = (content.w - col_gap) * 0.5;
-    let card_h = 92.0;
-    let start_y = content.y + filter_h + 8.0;
-    for (i, item) in state.knowledge_cards.iter().take(6).enumerate() {
+
+    // Exact Clipboard-page grid geometry & proportions (margin 22/26, gap 20/18, ratio 0.82)
+    let viewport = RectF {
+        x: content.x,
+        y: content.y + 36.0,
+        w: content.w,
+        h: (content.h - 36.0).max(0.0),
+    };
+    zones.knowledge_viewport = Some(viewport);
+
+    let margin_l = 22.0;
+    let margin_r = 26.0;
+    let col_gap = 20.0;
+    let row_gap = 18.0;
+    let grid_w = (viewport.w - margin_l - margin_r).max(160.0);
+    let card_w = (grid_w - col_gap) * 0.5;
+    let card_h = (card_w * 0.82).clamp(150.0, 210.0);
+    let rows = state.knowledge_cards.len().div_ceil(2);
+    let total_h = if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * card_h + (rows.saturating_sub(1)) as f32 * row_gap + 12.0
+    };
+    let max_scroll = (total_h - viewport.h).max(0.0);
+    zones.knowledge_max_scroll = max_scroll;
+    let scroll = state.knowledge_scroll.clamp(0.0, max_scroll);
+
+    for (i, item) in state.knowledge_cards.iter().enumerate() {
         let col = (i % 2) as f32;
         let row = (i / 2) as f32;
         let r = RectF {
-            x: content.x + col * (card_w + col_gap),
-            y: start_y + row * (card_h + row_gap),
+            x: viewport.x + margin_l + col * (card_w + col_gap),
+            y: viewport.y + 2.0 + row * (card_h + row_gap) - scroll,
             w: card_w,
             h: card_h,
         };
-        if r.y + r.h <= content.y + content.h + 4.0 {
-            zones.knowledge_cards.push((item.id.clone(), r));
+        if r.y + r.h < viewport.y - 4.0 || r.y > viewport.y + viewport.h + 4.0 {
+            continue;
         }
+        zones.knowledge_cards.push((item.id.clone(), r));
+    }
+}
+
+fn draw_text_top_clipped(
+    ctx: &ID2D1DeviceContext,
+    fmt: &IDWriteTextFormat,
+    text: &str,
+    rect: RectF,
+    color: D2D1_COLOR_F,
+) {
+    if text.is_empty() || rect.w <= 1.0 || rect.h <= 1.0 {
+        return;
+    }
+    let d2d_r = D2D_RECT_F {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    };
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        if let Some(brush) = solid_brush(ctx, &color) {
+            ctx.DrawText(
+                &wide,
+                fmt,
+                &d2d_r,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 }
 
@@ -80,7 +167,7 @@ pub(super) fn paint_knowledge_page(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     images: &HomeImages,
-    content: RectF,
+    _content: RectF,
     zones: &ExpandedHitZones,
     palette: &Palette,
     state: &ExpandedRenderState,
@@ -88,8 +175,9 @@ pub(super) fn paint_knowledge_page(
 ) {
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
-    // Segmented filter bar with 165Hz elastic sliding pill (matching Stocks subtabs)
+    // Segmented filter bar with 165Hz elastic sliding pill
     if let (Some(&(_, first)), Some(&(_, last))) =
         (zones.knowledge_filters.first(), zones.knowledge_filters.last())
     {
@@ -140,131 +228,302 @@ pub(super) fn paint_knowledge_page(
         );
     }
 
+    // Inline expandable search bar on the same row as secondary filters
+    if let Some(sr) = zones.knowledge_search_btn {
+        let expanded = search_expanded(state);
+        let hov = state.hover_pos.is_some_and(|p| contains(sr, p));
+        fill_rounded(
+            ctx,
+            sr,
+            14.0,
+            d2d_color(
+                if state.knowledge_search_open || hov {
+                    palette.hover
+                } else {
+                    palette.card
+                },
+                (if state.knowledge_search_open { 0.95 } else { 0.88 }) * alpha,
+            ),
+        );
+        stroke_rr(
+            ctx,
+            sr,
+            14.0,
+            d2d_color(
+                palette.text,
+                (if state.knowledge_search_open {
+                    0.28
+                } else if hov {
+                    0.20
+                } else {
+                    0.12
+                }) * alpha,
+            ),
+            1.0,
+        );
+        if expanded {
+            draw_text_aligned(
+                ctx,
+                &formats.icon_sm,
+                &Glyphs::SEARCH.to_string(),
+                RectF {
+                    x: sr.x + 6.0,
+                    y: sr.y,
+                    w: 20.0,
+                    h: sr.h,
+                },
+                if state.knowledge_search_open { text1 } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let query_rect = RectF {
+                x: sr.x + 28.0,
+                y: sr.y,
+                w: (sr.w - 54.0).max(20.0),
+                h: sr.h,
+            };
+            let (display, color) = if state.knowledge_search_open {
+                if state.knowledge_query.is_empty() && state.knowledge_ime_preedit.is_empty() {
+                    ("▏".to_owned(), text1)
+                } else {
+                    (
+                        format!("{}{}▏", state.knowledge_query, state.knowledge_ime_preedit),
+                        if state.knowledge_search_select_all {
+                            d2d_color(palette.on, alpha)
+                        } else {
+                            text1
+                        },
+                    )
+                }
+            } else {
+                (state.knowledge_query.clone(), text1)
+            };
+            draw_text_aligned(
+                ctx,
+                &formats.body_sub,
+                &display,
+                query_rect,
+                color,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            if let Some(clr) = zones.knowledge_search_clear_btn {
+                let clr_hov = state.hover_pos.is_some_and(|p| contains(clr, p));
+                if clr_hov {
+                    fill_rounded(ctx, clr, 12.0, d2d_color(palette.card, 0.9 * alpha));
+                }
+                draw_text_aligned(
+                    ctx,
+                    &formats.body_sub,
+                    "×",
+                    clr,
+                    if clr_hov { text1 } else { text3 },
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+        } else {
+            draw_text_aligned(
+                ctx,
+                &formats.icon_sm,
+                &Glyphs::SEARCH.to_string(),
+                sr,
+                if hov { text1 } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+
     let slide_dx = state.knowledge_filter_slide * 18.0;
     let body_alpha = alpha * (1.0 - state.knowledge_filter_slide.abs() * 0.35).clamp(0.45, 1.0);
     let text1 = d2d_color(palette.text, body_alpha);
     let text2 = d2d_color(palette.text, palette.t2 * body_alpha);
     let text3 = d2d_color(palette.text, palette.t3 * body_alpha);
 
+    let Some(viewport) = zones.knowledge_viewport else {
+        return;
+    };
+
     if state.knowledge_cards.is_empty() {
-        let empty = RectF {
-            x: content.x + slide_dx,
-            y: content.y + 42.0,
-            w: content.w,
-            h: (content.h - 46.0).max(80.0),
-        };
-        fill_rounded(ctx, empty, 14.0, d2d_color(palette.card, 0.7 * body_alpha));
         draw_text_aligned(
             ctx,
             &formats.body_medium,
             if !state.knowledge_query.is_empty() {
-                "没有匹配的材料"
+                "没有匹配的知识材料"
             } else if state.knowledge_filter == "回收站" {
                 "回收站为空"
             } else {
                 "将文字、截图或文件拖入灵动岛即可收集到知识库"
             },
-            empty,
+            viewport,
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
         return;
     }
 
-    for (card, (_, base_r)) in state.knowledge_cards.iter().zip(&zones.knowledge_cards) {
-        let r = &RectF {
+    let vp_clip = D2D_RECT_F {
+        left: viewport.x,
+        top: viewport.y,
+        right: viewport.x + viewport.w,
+        bottom: viewport.y + viewport.h,
+    };
+    unsafe {
+        ctx.PushAxisAlignedClip(&vp_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+
+    for (id, base_r) in &zones.knowledge_cards {
+        let Some(card) = state.knowledge_cards.iter().find(|c| &c.id == id) else {
+            continue;
+        };
+        let r = RectF {
             x: base_r.x + slide_dx,
             ..*base_r
         };
-        let alpha = body_alpha;
-        fill_rounded(ctx, *r, 12.0, d2d_color(palette.card, alpha));
-        let mut text_rect = *r;
-        if let Some(path) = &card.image_path {
-            let thumb = RectF {
-                x: r.x + 8.,
-                y: r.y + 8.,
-                w: 86.,
-                h: r.h - 16.,
-            };
-            fill_rounded(ctx, thumb, 9., d2d_color(palette.track, alpha));
-            if let Some(bitmap) = images.clips.get(path).and_then(Option::as_ref) {
-                draw_aspect_fit_rounded(ctx, bitmap, thumb, 9., alpha);
-            } else {
-                draw_text_aligned(
-                    ctx,
-                    &formats.label_sm,
-                    "预览不可用",
-                    thumb,
-                    text3,
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                );
-            }
-            text_rect.x += 92.;
-            text_rect.w -= 92.;
-        }
-        let r = &text_rect;
-        draw_text_aligned(
-            ctx,
-            &formats.home_track,
-            &card.title,
-            RectF {
-                x: r.x + 12.0,
-                y: r.y + 10.0,
-                w: r.w - 92.0,
-                h: 22.0,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
+        let hovered = state.hover_pos.is_some_and(|p| contains(*base_r, p));
+        let card_bg = if hovered {
+            d2d_color(palette.card, (1.35 * body_alpha).min(1.0))
+        } else {
+            d2d_color(palette.card, 0.85 * body_alpha)
+        };
+        fill_rounded(ctx, r, 18.0, card_bg);
+
+        let body = RectF {
+            x: r.x + 12.0,
+            y: r.y + 12.0,
+            w: (r.w - 24.0).max(0.0),
+            h: (r.h - 48.0).max(0.0),
+        };
         let tone_rgba: Rgba = match card.state_tone {
             CardTone::Success => palette.down,
             CardTone::Accent => palette.on,
             CardTone::Danger => palette.up,
             CardTone::Neutral => palette.text,
         };
-        draw_text_aligned(
-            ctx,
-            &formats.body_sub,
-            &card.state_label,
-            RectF {
-                x: r.x + r.w - 82.0,
-                y: r.y + 10.0,
-                w: 70.0,
-                h: 22.0,
-            },
-            d2d_color(tone_rgba, alpha),
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-        );
-        draw_text_aligned(
-            ctx,
-            &formats.body_sub,
-            &card.preview,
-            RectF {
-                x: r.x + 12.0,
-                y: r.y + 36.0,
-                w: r.w - 24.0,
-                h: 24.0,
-            },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        let footer = if card.tags.is_empty() {
-            card.kind_label.clone()
+
+        if let Some(path) = &card.image_path {
+            // Exact Clipboard image card layout: full-body rounded thumbnail + clean single-line footer
+            fill_rounded(ctx, body, 10.0, d2d_color(palette.track, body_alpha));
+            if let Some(bitmap) = images.clips.get(path).and_then(Option::as_ref) {
+                draw_aspect_fit_rounded(ctx, bitmap, body, 10.0, body_alpha);
+            } else {
+                draw_text_aligned(
+                    ctx,
+                    &formats.body_sub,
+                    "图片预览不可用",
+                    body,
+                    text3,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+            draw_text_aligned(
+                ctx,
+                &formats.body_sub,
+                &card.title,
+                RectF {
+                    x: r.x + 14.0,
+                    y: r.y + r.h - 34.0,
+                    w: (r.w - 94.0).max(40.0),
+                    h: 26.0,
+                },
+                if hovered { text1 } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            draw_text_aligned(
+                ctx,
+                &formats.label_sm,
+                if hovered { "↗ 打开" } else { &card.state_label },
+                RectF {
+                    x: r.x + r.w - 78.0,
+                    y: r.y + r.h - 34.0,
+                    w: 64.0,
+                    h: 26.0,
+                },
+                if hovered {
+                    text1
+                } else {
+                    d2d_color(tone_rgba, 0.78 * body_alpha)
+                },
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
         } else {
-            format!("{} · #{}", card.kind_label, card.tags.join(" #"))
+            // Exact Clipboard text card layout: title + clean multi-line clip_body + single-line footer
+            draw_text_aligned(
+                ctx,
+                &formats.home_track,
+                &card.title,
+                RectF {
+                    x: body.x + 2.0,
+                    y: body.y,
+                    w: (body.w - 4.0).max(20.0),
+                    h: 22.0,
+                },
+                text1,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            draw_text_top_clipped(
+                ctx,
+                &formats.clip_body,
+                &card.preview,
+                RectF {
+                    x: body.x + 2.0,
+                    y: body.y + 28.0,
+                    w: (body.w - 4.0).max(20.0),
+                    h: (body.h - 30.0).max(20.0),
+                },
+                text2,
+            );
+            let footer = if card.tags.is_empty() {
+                card.kind_label.clone()
+            } else {
+                format!("{} · #{}", card.kind_label, card.tags.join(" #"))
+            };
+            draw_text_aligned(
+                ctx,
+                &formats.label_sm,
+                &footer,
+                RectF {
+                    x: r.x + 14.0,
+                    y: r.y + r.h - 34.0,
+                    w: (r.w - 94.0).max(40.0),
+                    h: 26.0,
+                },
+                text3,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            draw_text_aligned(
+                ctx,
+                &formats.label_sm,
+                if hovered { "↗ Obsidian" } else { &card.state_label },
+                RectF {
+                    x: r.x + r.w - 78.0,
+                    y: r.y + r.h - 34.0,
+                    w: 64.0,
+                    h: 26.0,
+                },
+                if hovered {
+                    text1
+                } else {
+                    d2d_color(tone_rgba, 0.78 * body_alpha)
+                },
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            );
+        }
+    }
+
+    // Slim right-side scrollbar thumb matching ClipboardPage
+    if zones.knowledge_max_scroll > 1.0 && viewport.h > 24.0 {
+        let total_h = viewport.h + zones.knowledge_max_scroll;
+        let thumb_h = ((viewport.h / total_h) * viewport.h).clamp(28.0, viewport.h - 8.0);
+        let ratio = (state.knowledge_scroll / zones.knowledge_max_scroll).clamp(0.0, 1.0);
+        let thumb_y = viewport.y + 4.0 + ratio * (viewport.h - thumb_h - 8.0);
+        let thumb = RectF {
+            x: viewport.x + viewport.w - 8.0,
+            y: thumb_y,
+            w: 5.0,
+            h: thumb_h,
         };
-        draw_text_aligned(
-            ctx,
-            &formats.body_sub,
-            &footer,
-            RectF {
-                x: r.x + 12.0,
-                y: r.y + r.h - 26.0,
-                w: r.w - 24.0,
-                h: 20.0,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
+        fill_rounded(ctx, thumb, 2.5, d2d_color(palette.text, 0.28 * body_alpha));
+    }
+
+    unsafe {
+        ctx.PopAxisAlignedClip();
     }
 }

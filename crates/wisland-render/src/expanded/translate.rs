@@ -33,6 +33,7 @@ pub struct TranslatePageView {
     pub dict_lines: Vec<String>,
     pub editing: bool,
     pub select_all: bool,
+    pub ime_preedit: String,
     pub busy: bool,
     pub can_copy: bool,
     pub copied: bool,
@@ -57,6 +58,7 @@ impl Default for TranslatePageView {
             dict_lines: Vec::new(),
             editing: false,
             select_all: false,
+            ime_preedit: String::new(),
             busy: false,
             can_copy: false,
             copied: false,
@@ -448,10 +450,12 @@ pub(super) fn paint_translate_page(
         h: (src_r.h - 38.0).max(20.0),
     };
     if tr.editing {
-        let display = if tr.source_text.is_empty() {
+        let display = if tr.source_text.is_empty() && tr.ime_preedit.is_empty() {
             "▏".to_owned()
-        } else {
+        } else if tr.ime_preedit.is_empty() {
             format!("{}▏", tr.source_text)
+        } else {
+            format!("{}{}▏", tr.source_text, tr.ime_preedit)
         };
         draw_text_top_clipped(
             ctx,

@@ -617,6 +617,70 @@ impl KnowledgeStore {
         })
     }
 
+    pub fn card_list(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        removed: bool,
+        limit: usize,
+    ) -> Result<CardPage, KnowledgeError> {
+        let terms = serde_json::to_string(&fold(query).split_whitespace().collect::<Vec<_>>())?;
+        let filter = kind.filter(|v| !v.is_empty());
+        let limit = limit.clamp(1, 120);
+        let tx = self.db.unchecked_transaction()?;
+        let total: usize = tx.query_row(
+            &format!("SELECT count(*) {FILTER}"),
+            params![filter, terms, removed],
+            |row| row.get(0),
+        )?;
+        let mut cards = Vec::with_capacity(limit.min(total));
+        {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT id,kind,name,path,state,error,disposition,
+                cancel_pending,user_tags,result,substr(body,1,160),substr(edited_body,1,160)
+                {FILTER} ORDER BY created DESC,id DESC LIMIT ?4"
+            ))?;
+            let mut rows = stmt.query(params![filter, terms, removed, limit])?;
+            while let Some(row) = rows.next()? {
+                let result: CardResult =
+                    serde_json::from_str(row.get_ref(9)?.as_str().unwrap_or_default())
+                        .unwrap_or_default();
+                let kind: String = row.get(1)?;
+                let path = PathBuf::from(row.get::<_, String>(3)?);
+                let preview = row
+                    .get::<_, Option<String>>(11)?
+                    .filter(|s| !s.is_empty())
+                    .or(result.summary.filter(|s| !s.is_empty()))
+                    .or(result.warning)
+                    .unwrap_or(row.get(10)?);
+                cards.push(CardData {
+                    id: row.get(0)?,
+                    path: if kind == "image" {
+                        self.source_path(path)
+                    } else {
+                        path
+                    },
+                    kind,
+                    name: row.get(2)?,
+                    state: row.get::<_, String>(4)?.parse()?,
+                    error: row.get(5)?,
+                    disposition: row.get(6)?,
+                    cancel_pending: row.get(7)?,
+                    user_tags: serde_json::from_str(&row.get::<_, String>(8)?)?,
+                    title: result.title,
+                    ai_tags: result.tags,
+                    preview: preview.chars().take(160).collect(),
+                });
+            }
+        }
+        tx.commit()?;
+        Ok(CardPage {
+            offset: 0,
+            total,
+            cards,
+        })
+    }
+
     fn list_materials(
         &self,
         query: Option<&str>,
