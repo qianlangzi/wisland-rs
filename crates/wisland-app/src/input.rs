@@ -1303,7 +1303,6 @@ impl AppState<'_> {
                                             self.window.hwnd(),
                                             15 * 60,
                                         )
-                                        .map(|secs| (secs, false))
                                     };
                                     if let Some((total_s, is_break)) = chosen {
                                         self.pomodoro.start_seconds(total_s, is_break, now);

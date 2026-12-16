@@ -115,25 +115,32 @@ impl HomeLayout {
             play: RectF { x: cx - 20.0, y: controls_y, w: 40.0, h: 40.0 },
             next: RectF { x: cx + 28.0, y: controls_y + 3.0, w: 34.0, h: 34.0 },
             seek: RectF { x: cx - 90.0, y: content.y + 96.0, w: 180.0, h: 24.0 },
-            pet: RectF { x: content.x + 212.0, y: content.y + 8.0, w: pet_w, h: 132.0 },
-            timer_bar: RectF { x: content.x + 214.0, y: content.y + 146.0, w: (pet_w - 4.0).max(0.0), h: 28.0 },
+            pet: RectF { x: content.x + 212.0, y: content.y + 8.0, w: pet_w, h: 130.0 },
+            timer_bar: RectF {
+                x: content.x + 206.0,
+                y: content.y + 144.0,
+                w: (content.w - 360.0).max(168.0),
+                h: 30.0,
+            },
             launcher_strip: RectF { y: content.y + 184.0, h: 46.0, ..content },
             actions,
         }
     }
 
     fn timer_preset_rects(&self) -> [(u32, RectF); 3] {
-        let gap = 5.0;
-        let w = ((self.timer_bar.w - gap * 2.0) / 3.0).max(20.0);
+        let inset = 3.0;
+        let gap = 2.0;
+        let inner_w = (self.timer_bar.w - inset * 2.0 - gap * 2.0).max(60.0);
+        let w = inner_w / 3.0;
         let presets = [25_u32, 5, 0];
         std::array::from_fn(|i| {
             (
                 presets[i],
                 RectF {
-                    x: self.timer_bar.x + i as f32 * (w + gap),
-                    y: self.timer_bar.y,
+                    x: self.timer_bar.x + inset + i as f32 * (w + gap),
+                    y: self.timer_bar.y + inset,
                     w,
-                    h: self.timer_bar.h,
+                    h: self.timer_bar.h - inset * 2.0,
                 },
             )
         })
@@ -141,15 +148,15 @@ impl HomeLayout {
 
     fn timer_active_rects(&self) -> (RectF, RectF) {
         let reset = RectF {
-            x: self.timer_bar.x + self.timer_bar.w - 28.0,
-            y: self.timer_bar.y,
-            w: 28.0,
-            h: self.timer_bar.h,
+            x: self.timer_bar.x + self.timer_bar.w - 27.0,
+            y: self.timer_bar.y + 3.0,
+            w: 24.0,
+            h: self.timer_bar.h - 6.0,
         };
         let toggle = RectF {
             x: self.timer_bar.x,
             y: self.timer_bar.y,
-            w: (self.timer_bar.w - 32.0).max(20.0),
+            w: (self.timer_bar.w - 30.0).max(20.0),
             h: self.timer_bar.h,
         };
         (toggle, reset)
@@ -254,9 +261,12 @@ fn paint_timer_bar(
     view: &HomeView,
     alpha: f32,
 ) {
-    if layout.timer_bar.w < 60.0 {
+    if layout.timer_bar.w < 80.0 {
         return;
     }
+    let bar = layout.timer_bar;
+    fill_rr(ctx, bar, 15.0, d2d_color(palette.card, 0.9 * alpha));
+
     if let Some(timer) = &view.timer {
         let (toggle_r, reset_r) = layout.timer_active_rects();
         let accent = if !timer.running {
@@ -266,16 +276,23 @@ fn paint_timer_bar(
         } else {
             Rgba::rgb(0xff9f0a)
         };
-        let bg = if view.hover == Some(HomeTarget::TimerToggle) {
-            palette.hover
-        } else {
-            palette.card
-        };
-        fill_rr(ctx, toggle_r, 14.0, d2d_color(bg, alpha));
+        if view.hover == Some(HomeTarget::TimerToggle) {
+            fill_rr(
+                ctx,
+                RectF {
+                    x: toggle_r.x + 2.0,
+                    y: toggle_r.y + 2.0,
+                    w: (toggle_r.w - 2.0).max(16.0),
+                    h: toggle_r.h - 4.0,
+                },
+                13.0,
+                d2d_color(palette.hover, 0.85 * alpha),
+            );
+        }
         crate::compact::paint_timer_ring(
             ctx,
-            toggle_r.x + 15.0,
-            toggle_r.center().y,
+            bar.x + 16.0,
+            bar.center().y,
             7.5,
             timer.progress,
             accent,
@@ -292,29 +309,46 @@ fn paint_timer_bar(
         } else {
             "专注"
         };
-        let text = if hrs > 0 {
-            format!("{state_lbl} {hrs}:{mins:02}:{secs:02}")
+        let clock_txt = if hrs > 0 {
+            format!("{hrs}:{mins:02}:{secs:02}")
         } else {
-            format!("{state_lbl} {mins:02}:{secs:02}")
+            format!("{mins:02}:{secs:02}")
         };
         draw_txt(
             ctx,
             &formats.label_sm,
-            &text,
+            state_lbl,
             RectF {
-                x: toggle_r.x + 28.0,
-                w: (toggle_r.w - 34.0).max(10.0),
-                ..toggle_r
+                x: bar.x + 29.0,
+                y: bar.y,
+                w: 32.0,
+                h: bar.h,
+            },
+            d2d_color(accent, alpha),
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        draw_txt(
+            ctx,
+            &formats.nav_bold,
+            &clock_txt,
+            RectF {
+                x: bar.x + 60.0,
+                y: bar.y,
+                w: (bar.w - 92.0).max(36.0),
+                h: bar.h,
             },
             d2d_color(palette.text, alpha),
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
-        let reset_bg = if view.hover == Some(HomeTarget::TimerReset) {
-            palette.hover
-        } else {
-            palette.card
-        };
-        fill_rr(ctx, reset_r, 14.0, d2d_color(reset_bg, alpha));
+        if view.hover == Some(HomeTarget::TimerReset) {
+            fill_circle(
+                ctx,
+                reset_r.center().x,
+                reset_r.center().y,
+                11.0,
+                d2d_color(palette.hover, alpha),
+            );
+        }
         draw_txt(
             ctx,
             &formats.icon_sm,
@@ -326,21 +360,45 @@ fn paint_timer_bar(
     } else {
         for (mins, rect) in layout.timer_preset_rects() {
             let hovered = view.hover == Some(HomeTarget::TimerPreset(mins));
-            let bg = if hovered { palette.hover } else { palette.card };
-            fill_rr(ctx, rect, 14.0, d2d_color(bg, 0.85 * alpha));
-            let label = match mins {
-                25 => "25m 专注",
-                5 => "5m 休息",
-                _ => "自定义",
+            if hovered {
+                fill_rr(ctx, rect, 12.0, d2d_color(palette.hover, 0.9 * alpha));
+            }
+            let (dot_col, label) = match mins {
+                25 => (Some(Rgba::rgb(0xff9f0a)), "25m"),
+                5 => (Some(Rgba::rgb(0x30d158)), "5m"),
+                _ => (None, "自定义"),
             };
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                label,
-                rect,
-                d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
+            if let Some(col) = dot_col {
+                fill_circle(
+                    ctx,
+                    rect.x + 12.0,
+                    rect.center().y,
+                    3.2,
+                    d2d_color(col, if hovered { alpha } else { 0.85 * alpha }),
+                );
+                draw_txt(
+                    ctx,
+                    &formats.label_sm,
+                    label,
+                    RectF {
+                        x: rect.x + 17.0,
+                        y: rect.y,
+                        w: (rect.w - 20.0).max(16.0),
+                        h: rect.h,
+                    },
+                    d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            } else {
+                draw_txt(
+                    ctx,
+                    &formats.label_sm,
+                    label,
+                    rect,
+                    d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
         }
     }
 }

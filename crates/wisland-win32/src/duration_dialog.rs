@@ -24,6 +24,8 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 enum Hover {
     None,
     Close,
+    Focus,
+    Break,
     Cancel,
     Ok,
     Col(usize),
@@ -32,6 +34,7 @@ enum Hover {
 struct State {
     values: [i32; 3], // [hours, minutes, seconds]
     limits: [i32; 3], // [24, 60, 60]
+    is_break: bool,
     drag_col: Option<usize>,
     drag_start_y: i32,
     drag_start_val: i32,
@@ -49,7 +52,7 @@ struct State {
     font_small: HFONT,
     font_btn: HFONT,
     done: bool,
-    result: Option<u32>,
+    result: Option<(u32, bool)>,
 }
 
 impl State {
@@ -69,8 +72,31 @@ impl State {
     fn layout(&self, rc: RECT) -> Layout {
         let pad = self.s(20.0);
         let title_h = self.s(46.0);
+        let mode_top = title_h + self.s(2.0);
+        let mode_h = self.s(34.0);
+        let mode_track = RECT {
+            left: pad,
+            top: mode_top,
+            right: rc.right - pad,
+            bottom: mode_top + mode_h,
+        };
+        let inset = self.s(3.0);
+        let seg_w = (mode_track.right - mode_track.left - inset * 2 - self.s(4.0)) / 2;
+        let focus_btn = RECT {
+            left: mode_track.left + inset,
+            top: mode_track.top + inset,
+            right: mode_track.left + inset + seg_w,
+            bottom: mode_track.bottom - inset,
+        };
+        let break_btn = RECT {
+            left: mode_track.right - inset - seg_w,
+            top: mode_track.top + inset,
+            right: mode_track.right - inset,
+            bottom: mode_track.bottom - inset,
+        };
         let footer_h = self.s(64.0);
-        let wheel_top = title_h + self.s(24.0);
+        let header_top = mode_track.bottom + self.s(8.0);
+        let wheel_top = header_top + self.s(22.0);
         let wheel_bottom = rc.bottom - footer_h - self.s(12.0);
         let wheel_h = (wheel_bottom - wheel_top).max(self.s(120.0));
         let col_gap = self.s(18.0);
@@ -117,6 +143,10 @@ impl State {
         };
         Layout {
             title_h,
+            mode_track,
+            focus_btn,
+            break_btn,
+            header_top,
             footer_top: rc.bottom - footer_h,
             cols,
             band,
@@ -130,6 +160,10 @@ impl State {
 
 struct Layout {
     title_h: i32,
+    mode_track: RECT,
+    focus_btn: RECT,
+    break_btn: RECT,
+    header_top: i32,
     footer_top: i32,
     cols: [RECT; 3],
     band: RECT,
@@ -201,8 +235,9 @@ fn register_class() {
     });
 }
 
-/// Shows a phone-alarm-style 3-column (H:M:S) roller duration picker and returns total seconds.
-pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<u32> {
+/// Shows a phone-alarm-style 3-column (H:M:S) roller duration picker with Focus/Break mode.
+/// Returns `(total_seconds, is_break)`.
+pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
     register_class();
     let owner_hwnd = HWND(owner as *mut _);
     let dpi = unsafe {
@@ -216,7 +251,7 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<u32> {
     let scale = (dpi as f32 / 96.0).clamp(1.0, 2.5);
     let s = |v: f32| (v * scale).round() as i32;
     let w = s(360.0);
-    let h = s(310.0);
+    let h = s(354.0);
 
     let mut mon_rc = RECT {
         left: 0,
@@ -251,6 +286,7 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<u32> {
             (secs % 60) as i32,
         ],
         limits: [24, 60, 60],
+        is_break: false,
         drag_col: None,
         drag_start_y: 0,
         drag_start_val: 0,
@@ -396,6 +432,10 @@ unsafe extern "system" fn wnd_proc(
             }
             let next_hover = if in_rect(lo.close_btn, x, y) {
                 Hover::Close
+            } else if in_rect(lo.focus_btn, x, y) {
+                Hover::Focus
+            } else if in_rect(lo.break_btn, x, y) {
+                Hover::Break
             } else if in_rect(lo.cancel_btn, x, y) {
                 Hover::Cancel
             } else if in_rect(lo.ok_btn, x, y) {
@@ -455,10 +495,24 @@ unsafe extern "system" fn wnd_proc(
                 st.done = true;
                 return LRESULT(0);
             }
+            if in_rect(lo.focus_btn, x, y) {
+                if st.is_break {
+                    st.is_break = false;
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+                return LRESULT(0);
+            }
+            if in_rect(lo.break_btn, x, y) {
+                if !st.is_break {
+                    st.is_break = true;
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+                return LRESULT(0);
+            }
             if in_rect(lo.ok_btn, x, y) {
                 let total = st.total_seconds();
                 if total > 0 {
-                    st.result = Some(total);
+                    st.result = Some((total, st.is_break));
                     st.done = true;
                 }
                 return LRESULT(0);
@@ -511,7 +565,7 @@ unsafe extern "system" fn wnd_proc(
             if vk == VK_RETURN.0 {
                 let total = st.total_seconds();
                 if total > 0 {
-                    st.result = Some(total);
+                    st.result = Some((total, st.is_break));
                     st.done = true;
                 }
                 return LRESULT(0);
@@ -587,13 +641,64 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         let mut x_w: Vec<u16> = "×".encode_utf16().collect();
         DrawTextW(dc, &mut x_w, &mut close_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+        // Focus / Break segmented mode selector
+        draw_rr(dc, lo.mode_track, st.s(9.0), footer_bg, Some(border));
+        let focus_active = !st.is_break;
+        let break_active = st.is_break;
+        let focus_fill = if focus_active {
+            if st.dark { rgb(78, 58, 30) } else { rgb(255, 240, 214) }
+        } else if st.hover == Hover::Focus {
+            btn_hov
+        } else {
+            footer_bg
+        };
+        let focus_border = focus_active.then_some(rgb(255, 159, 10));
+        if focus_active || st.hover == Hover::Focus {
+            draw_rr(dc, lo.focus_btn, st.s(7.0), focus_fill, focus_border);
+        }
+        let break_fill = if break_active {
+            if st.dark { rgb(28, 68, 42) } else { rgb(218, 246, 226) }
+        } else if st.hover == Hover::Break {
+            btn_hov
+        } else {
+            footer_bg
+        };
+        let break_border = break_active.then_some(rgb(48, 209, 88));
+        if break_active || st.hover == Hover::Break {
+            draw_rr(dc, lo.break_btn, st.s(7.0), break_fill, break_border);
+        }
+        SelectObject(dc, st.font_btn);
+        SetTextColor(
+            dc,
+            if focus_active {
+                if st.dark { rgb(255, 198, 105) } else { rgb(178, 96, 0) }
+            } else {
+                muted
+            },
+        );
+        let mut fr = lo.focus_btn;
+        let mut fw: Vec<u16> = "专注模式".encode_utf16().collect();
+        DrawTextW(dc, &mut fw, &mut fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SetTextColor(
+            dc,
+            if break_active {
+                if st.dark { rgb(118, 236, 146) } else { rgb(18, 130, 52) }
+            } else {
+                muted
+            },
+        );
+        let mut br = lo.break_btn;
+        let mut bw: Vec<u16> = "休息模式".encode_utf16().collect();
+        DrawTextW(dc, &mut bw, &mut br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
         // Column headers (时 / 分 / 秒)
         SelectObject(dc, st.font_label);
         SetTextColor(dc, muted);
         for (i, label) in ["时", "分", "秒"].iter().enumerate() {
             let mut hr = RECT {
                 left: lo.cols[i].left,
-                top: lo.title_h + st.s(2.0),
+                top: lo.header_top,
                 right: lo.cols[i].right,
                 bottom: lo.cols[i].top - st.s(2.0),
             };
@@ -677,17 +782,28 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
 
         // OK button
         let valid = st.total_seconds() > 0;
+        let (mode_primary, mode_primary_hov) = if st.is_break {
+            if st.dark {
+                (rgb(48, 209, 88), rgb(40, 190, 78))
+            } else {
+                (rgb(26, 152, 64), rgb(22, 136, 56))
+            }
+        } else {
+            (primary, primary_hov)
+        };
         let o_bg = if !valid {
             btn_bg
         } else if st.hover == Hover::Ok {
-            primary_hov
+            mode_primary_hov
         } else {
-            primary
+            mode_primary
         };
         draw_rr(dc, lo.ok_btn, st.s(6.0), o_bg, (!valid).then_some(border));
         SetTextColor(dc, if valid { primary_fg } else { muted });
         let mut or = lo.ok_btn;
-        let mut ow: Vec<u16> = "开始倒计时".encode_utf16().collect();
+        let mut ow: Vec<u16> = if st.is_break { "开始休息" } else { "开始专注" }
+            .encode_utf16()
+            .collect();
         DrawTextW(dc, &mut ow, &mut or, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     });
 }
