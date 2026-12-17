@@ -265,15 +265,47 @@ fn parse_proxies(data: &Value, mode: &str) -> (String, String, Vec<String>, Opti
         if candidates.is_empty() {
             candidates = proxies.keys().map(String::as_str).collect();
         }
-        candidates
+        let selectors: Vec<&str> = candidates
             .into_iter()
-            .find(|name| {
+            .filter(|name| {
                 !SKIP_GROUPS.contains(name)
                     && proxies
                         .get(*name)
                         .and_then(|p| p.get("type"))
                         .and_then(Value::as_str)
                         == Some("Selector")
+            })
+            .collect();
+        selectors
+            .into_iter()
+            .max_by_key(|name| {
+                let low = name.to_ascii_lowercase();
+                let preferred_name = name.contains("节点选择")
+                    || name.contains("手动选择")
+                    || name.contains("代理选择")
+                    || name.contains("手动切换")
+                    || low == "proxy"
+                    || low == "proxies"
+                    || low == "select"
+                    || low.contains("proxy");
+                let now = proxies
+                    .get(*name)
+                    .and_then(|p| p.get("now"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let active_proxy = !now.is_empty() && !SKIP_GROUPS.contains(&now);
+                let real_nodes = proxies
+                    .get(*name)
+                    .and_then(|p| p.get("all"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .filter(|item| !SKIP_GROUPS.contains(item))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                (preferred_name, active_proxy, real_nodes)
             })
             .unwrap_or("")
             .to_owned()
@@ -813,5 +845,37 @@ items:
         let (status, body) = parse_http_response(raw).unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, br#"{"a":1}"#);
+    }
+
+    #[test]
+    fn parse_proxies_prefers_main_selector_over_direct_rule_group() {
+        let data = json!({
+            "proxies": {
+                "GLOBAL": {
+                    "type": "Selector",
+                    "now": "DIRECT",
+                    "all": ["国内直连", "节点选择", "DIRECT"]
+                },
+                "国内直连": {
+                    "type": "Selector",
+                    "now": "DIRECT",
+                    "all": ["DIRECT", "节点选择"]
+                },
+                "节点选择": {
+                    "type": "Selector",
+                    "now": "日本JP-HY2",
+                    "all": ["日本JP-HY2", "香港HK-01", "DIRECT"]
+                },
+                "日本JP-HY2": {
+                    "type": "Hysteria2",
+                    "history": [{"delay": 129}]
+                }
+            }
+        });
+        let (group, node, nodes, delay) = parse_proxies(&data, "rule");
+        assert_eq!(group, "节点选择");
+        assert_eq!(node, "日本JP-HY2");
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(delay, Some(129));
     }
 }
