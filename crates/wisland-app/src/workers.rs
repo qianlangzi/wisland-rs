@@ -93,6 +93,7 @@ pub(crate) enum AsyncMsg {
     UpdateChecked(Result<UpdateStatus, String>),
     Clash(ClashSnapshot),
     ClashDelay(String, Option<u32>),
+    ClashTunFailed(bool),
     Brightness(Option<u32>),
     Radios(RadioState),
     Captured(String, bool),
@@ -218,7 +219,15 @@ pub(crate) fn run_controls_worker(
                 let _ = clash.set_mode(&config_dir, mode);
             }
             Ok(ControlCommand::SetTun(on)) => {
-                let _ = clash.set_tun(&config_dir, on);
+                let req_ok = clash.set_tun(&config_dir, on);
+                let snap = clash.poll(&config_dir);
+                if !req_ok || snap.tun != on {
+                    let _ = changes.send(AsyncMsg::ClashTunFailed(on));
+                }
+                if visible && changes.send(AsyncMsg::Clash(snap)).is_err() {
+                    return;
+                }
+                continue;
             }
             Ok(ControlCommand::SelectNode(group, node)) => {
                 let _ = clash.select_node(&config_dir, &group, &node);
@@ -1375,6 +1384,27 @@ impl AppState<'_> {
                     };
                     self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
                 }
+            }
+            AsyncMsg::ClashTunFailed(desired) => {
+                let action = if desired { "开启" } else { "关闭" };
+                let title = format!("TUN 模式{action}失败");
+                let sub = "请在 Clash Verge 开启服务模式或以管理员权限运行".to_owned();
+                self.compact.activity = Some(ActivityBanner {
+                    glyph: Glyphs::BOLT,
+                    title: title.clone(),
+                    sub: sub.clone(),
+                    accent: Some(wisland_core::theme::Rgba::new(245, 158, 11, 255)),
+                    progress: None,
+                });
+                if let Some(popups) = &mut self.desktop_popups {
+                    popups.show(
+                        &self.renderer,
+                        wisland_render::PopupItem::new("clash".into(), title, sub),
+                        now,
+                    );
+                }
+                self.activity_until = Some(now + Duration::from_secs(4));
+                self.dirty = true;
             }
             AsyncMsg::Brightness(val) => {
                 if self.expanded.m4.brightness_pct != val {
