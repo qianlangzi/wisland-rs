@@ -44,6 +44,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) placement: Placement,
     pub(crate) window: &'a IslandWindow,
     pub(crate) renderer: LiquidGlassRenderer,
+    pub(crate) composition: Option<crate::composition::Composition>,
     pub(crate) excluded: bool,
     pub(crate) has_initial_backdrop: bool,
     pub(crate) theme: ThemeState,
@@ -1116,9 +1117,11 @@ impl AppState<'_> {
         || !self.knowledge_filter_spring.is_at_rest() || !self.knowledge_filter_slide_spring.is_at_rest()
         || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest()
         || self.compact_switch_at.is_some() || pet_active || (animate_media && self.compact.media_playing);
-    // Keep GPU DirectComposition swap chains at a fixed size so expand and
-    // collapse never trigger SetWindowPos + ResizeBuffers stretch-flashes.
-    // Only the software layered backend shrinks its CPU DIB when collapsed.
+    // Only the software backend resizes the HWND. GPU content is cropped
+    // independently, preserving placement, hit testing and backdrop coordinates.
+    if let Some(surface) = &mut self.composition {
+        self.dirty |= surface.policy.update(now, self.geom.mode, self.geom.expanded, animating);
+    }
     let viewport = if !self.renderer.is_layered() || self.geom.mode != IslandMode::Anchored {
         (WIN_W * self.scale, WIN_H * self.scale)
     } else {
@@ -1160,8 +1163,10 @@ impl AppState<'_> {
         if moved || resized {
             self.backdrop_needs_refresh = true;
             self.last_sig = 0;
-            let (pw, ph) = self.window.physical_size();
-            self.renderer.resize(pw, ph, self.window.dpi_scale());
+            if self.renderer.is_layered() {
+                let (pw, ph) = self.window.physical_size();
+                self.renderer.resize(pw, ph, self.window.dpi_scale());
+            }
         }
     }
     // Never start a capture for the previous location after resize or drag.
@@ -1273,7 +1278,12 @@ impl AppState<'_> {
         self.frames += 1;
         self.frames_since_trim = self.frames_since_trim.saturating_add(1);
         self.last_motion_frame = motion_frame;
-        if let Err(err) = self.renderer.render_update(&frame, motion_frame, None) {
+        let result = if let Some(surface) = &self.composition {
+            surface.render(&mut self.renderer, &frame, self.window.physical_size(), self.scale)
+        } else {
+            self.renderer.render_update(&frame, motion_frame, None)
+        };
+        if let Err(err) = result {
             warn!(%err, "render_frame error");
             self.dirty = true;
         } else {

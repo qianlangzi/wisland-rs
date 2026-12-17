@@ -2,6 +2,7 @@
 
 mod backdrop;
 mod bilibili_bridge;
+mod composition;
 mod config_sync;
 mod diagnostics;
 mod frame_loop;
@@ -173,6 +174,12 @@ fn main() {
         let (w, h) = window.physical_size();
         let (host, renderer) = if composition {
             let host = DirectCompositionHost::new(window.hwnd())?;
+            let expanded = isl_cfg.expand_mode == "always";
+            let (w, h) = if expanded {
+                (w, h)
+            } else {
+                composition::Buffer::compact((w, h), edge, scale, window.dpi_scale()).size
+            };
             let renderer = unsafe {
                 LiquidGlassRenderer::new_for_composition_visual(
                     host.visual_ptr(),
@@ -182,8 +189,8 @@ fn main() {
                     &isl_cfg.font_family,
                 )?
             };
-            host.commit()?;
-            (Some(host), renderer)
+            let surface = composition::Composition::new(host, expanded, t_start);
+            (Some(surface), renderer)
         } else {
             let renderer =
                 LiquidGlassRenderer::new_layered(window.hwnd(), w, h, &isl_cfg.font_family)?;
@@ -192,7 +199,7 @@ fn main() {
         Ok((window, host, renderer))
     };
     let use_composition = force_gpu || preference != "software";
-    let (window, _composition, mut renderer) = match create(use_composition) {
+    let (window, composition, mut renderer) = match create(use_composition) {
         Err(error) if !force_gpu && preference == "auto" => {
             warn!(%error, "default renderer unavailable, trying alternate backend");
             create(false)
@@ -328,9 +335,12 @@ fn main() {
         expanded: None,
         expanded_alpha: 0.0,
     };
-    renderer
-        .render_frame(&first_frame)
-        .expect("first frame render failed");
+    if let Some(surface) = &composition {
+        surface.render(&mut renderer, &first_frame, (phys_w, phys_h), scale)
+    } else {
+        renderer.render_frame(&first_frame)
+    }
+    .expect("first frame render failed");
     window.show();
 
     let cold_start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
@@ -620,6 +630,7 @@ fn main() {
         win_h,
         placement,
         window: &window,
+        composition,
         renderer,
         excluded,
         has_initial_backdrop,

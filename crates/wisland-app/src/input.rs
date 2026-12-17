@@ -1927,8 +1927,10 @@ impl AppState<'_> {
             WinEvent::DpiChanged { scale: new_dpi } => {
                 self.display_hz = self.window.refresh_hz().clamp(24, 1000);
                 self.interaction_period = animation_period(self.display_hz);
-                let (pw, ph) = self.window.physical_size();
-                self.renderer.resize(pw, ph, new_dpi);
+                if self.renderer.is_layered() {
+                    let (pw, ph) = self.window.physical_size();
+                    self.renderer.resize(pw, ph, new_dpi);
+                }
                 self.dirty = true;
             }
             WinEvent::ShellFlash { hwnd } => {
