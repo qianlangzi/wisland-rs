@@ -7,7 +7,9 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP},
+            Input::KeyboardAndMouse::{
+                ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+            },
             Shell::*,
             WindowsAndMessaging::*,
         },
@@ -412,6 +414,7 @@ pub(crate) fn choose_menu(hwnd: HWND, items: &[TrayMenuItem]) -> Option<u16> {
         state.glass = crate::material::acrylic(menu_hwnd, dark, -1);
         let _ = ShowWindow(menu_hwnd, SW_SHOW);
         let _ = SetForegroundWindow(menu_hwnd);
+        SetCapture(menu_hwnd);
     }
 
     let mut msg = MSG::default();
@@ -421,14 +424,45 @@ pub(crate) fn choose_menu(hwnd: HWND, items: &[TrayMenuItem]) -> Option<u16> {
             if ret <= 0 {
                 break;
             }
+            if msg.hwnd != menu_hwnd
+                && matches!(
+                    msg.message,
+                    WM_LBUTTONDOWN
+                        | WM_RBUTTONDOWN
+                        | WM_MBUTTONDOWN
+                        | WM_NCLBUTTONDOWN
+                        | WM_NCRBUTTONDOWN
+                        | WM_NCMBUTTONDOWN
+                )
+            {
+                state.done = true;
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = ReleaseCapture();
         let _ = DestroyWindow(menu_hwnd);
         let _ = PostMessageW(hwnd, WM_NULL, None, None);
     }
 
     state.selected
+}
+
+fn point_in_menu(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
+    let x = (lp.0 & 0xFFFF) as i16 as i32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok()
+        && x >= 0
+        && x < rc.right
+        && y >= 0
+        && y < rc.bottom
+    {
+        Some((x, y))
+    } else {
+        None
+    }
 }
 
 fn hit_entry(state: &MenuState, y: i32) -> Option<usize> {
@@ -647,8 +681,7 @@ unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
-                let next = hit_entry(state, y);
+                let next = point_in_menu(hwnd, lp).and_then(|(_, y)| hit_entry(state, y));
                 if next != state.hover {
                     state.hover = next;
                     let _ = InvalidateRect(hwnd, None, false);
@@ -668,12 +701,23 @@ unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 LRESULT(0)
             }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                if point_in_menu(hwnd, lp).is_none() {
+                    state.done = true;
+                }
+                LRESULT(0)
+            }
             WM_LBUTTONUP | WM_RBUTTONUP => {
-                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(idx) = hit_entry(state, y) {
+                if let Some((_, y)) = point_in_menu(hwnd, lp)
+                    && let Some(idx) = hit_entry(state, y)
+                {
                     state.selected = state.entries[idx].id;
                     state.done = true;
                 }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                state.done = true;
                 LRESULT(0)
             }
             WM_KEYDOWN => {
