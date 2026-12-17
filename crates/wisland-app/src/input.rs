@@ -41,7 +41,7 @@ pub(crate) fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
     if expanded.active_tab == PageKey::Clipboard && expanded.clipboard_cards.is_empty() {
         150.0
     } else {
-        expanded.active_tab.preferred_height()
+        expanded.tab_preferred_height(expanded.active_tab)
     }
 }
 pub(crate) const DRAG_SLOP: f32 = 8.0;
@@ -639,6 +639,14 @@ impl AppState<'_> {
                     }
                     continue;
                 }
+                if let PageKey::Plugin(plugin_id) = self.expanded.active_tab {
+                    self.handle_plugin_event(
+                        plugin_id,
+                        wisland_sdk::PluginEvent::Scroll { delta },
+                        now,
+                    );
+                    continue;
+                }
                 continue;
             }
             WinEvent::MouseUp {
@@ -792,8 +800,11 @@ impl AppState<'_> {
                         logical
                     };
                     let mut nav_hit = false;
+                    let mut in_content = false;
                     if self.geom.expanded {
-                        let zones = layout_expanded_hit_zones(body_bounds(&local), &self.expanded);
+                        let body = body_bounds(&local);
+                        in_content = logical.y >= body.y + PAD - 2.0 + NAV_H + 8.0;
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
                         if let Some(tab) = zones.hit_tab(logical) {
                             nav_hit = true;
                             if let Some((_, tab_r)) =
@@ -829,6 +840,53 @@ impl AppState<'_> {
                             }
                         } else if zones.hit_settings(logical) {
                             nav_hit = true;
+                        } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab
+                            && let Some((slider_id, ratio)) = zones.hit_plugin_slider(logical)
+                            && let Some((_, track)) = zones
+                                .plugin_sliders
+                                .iter()
+                                .rev()
+                                .find(|(id, _)| id == slider_id)
+                        {
+                            let slider_id = slider_id.to_owned();
+                            self.active_slider = Some(crate::frame_loop::ActiveSlider::Plugin {
+                                plugin_id,
+                                slider_id: slider_id.clone(),
+                                track: *track,
+                            });
+                            self.window.set_mouse_capture();
+                            self.handle_plugin_event(
+                                plugin_id,
+                                wisland_sdk::PluginEvent::SliderChange {
+                                    id: slider_id,
+                                    value: ratio,
+                                },
+                                now,
+                            );
+                        } else if self.expanded.active_tab == PageKey::Controls
+                            && let Some(ctrl) = zones.controls
+                        {
+                            let in_rect = |r: RectF| {
+                                logical.x >= r.x
+                                    && logical.x <= r.x + r.w
+                                    && logical.y >= r.y
+                                    && logical.y <= r.y + r.h
+                            };
+                            if in_rect(ctrl.vol_slider) && !in_rect(ctrl.vol_icon) && ctrl.vol_slider.w > 1.0 {
+                                let ratio = ((logical.x - ctrl.vol_slider.x) / ctrl.vol_slider.w)
+                                    .clamp(0.0, 1.0);
+                                self.active_slider =
+                                    Some(crate::frame_loop::ActiveSlider::Volume(ctrl.vol_slider));
+                                self.window.set_mouse_capture();
+                                self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
+                            } else if in_rect(ctrl.bri_slider) && ctrl.bri_slider.w > 1.0 {
+                                let ratio = ((logical.x - ctrl.bri_slider.x) / ctrl.bri_slider.w)
+                                    .clamp(0.0, 1.0);
+                                self.active_slider =
+                                    Some(crate::frame_loop::ActiveSlider::Brightness(ctrl.bri_slider));
+                                self.window.set_mouse_capture();
+                                self.handle_control_action(wisland_render::ControlAction::Brightness(ratio));
+                            }
                         }
                     }
                     self.pointer_press = Some(PointerPress {
@@ -850,7 +908,7 @@ impl AppState<'_> {
                                 (target, self.media_app_id.clone(), self.compact.media_title.clone())
                             })
                         },
-                        no_drag: nav_hit,
+                        no_drag: nav_hit || in_content,
                     });
                     if self.pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
                         self.window.set_mouse_capture();
@@ -875,6 +933,43 @@ impl AppState<'_> {
                 logical, screen, left_down,
             } => {
                 self.hover_leave_at = None;
+                if self.active_slider.is_some() {
+                    if !left_down {
+                        self.active_slider = None;
+                        self.pointer_press = None;
+                        self.window.release_mouse_capture();
+                    } else if let Some(slider) = self.active_slider.as_ref() {
+                        match slider {
+                            crate::frame_loop::ActiveSlider::Volume(track) if track.w > 1.0 => {
+                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
+                            }
+                            crate::frame_loop::ActiveSlider::Brightness(track) if track.w > 1.0 => {
+                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                self.handle_control_action(wisland_render::ControlAction::Brightness(ratio));
+                            }
+                            crate::frame_loop::ActiveSlider::Plugin {
+                                plugin_id,
+                                slider_id,
+                                track,
+                            } if track.w > 1.0 => {
+                                let pid = *plugin_id;
+                                let sid = slider_id.clone();
+                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                self.handle_plugin_event(
+                                    pid,
+                                    wisland_sdk::PluginEvent::SliderChange {
+                                        id: sid,
+                                        value: ratio,
+                                    },
+                                    now,
+                                );
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                }
                 if let Some(drag) = self.tab_drag.as_mut() {
                     if !left_down {
                         if drag.active {
@@ -996,6 +1091,10 @@ impl AppState<'_> {
                                 zones.hit_media_play(p),
                                 zones.hit_media_next(p),
                                 zones.hit_media_timeline(p).is_some(),
+                                (
+                                    zones.hit_plugin_button(p),
+                                    zones.hit_plugin_slider(p).is_some(),
+                                ),
                             ),
                         );
                         self.dirty |= self.expanded.pointer_down != left_down
@@ -1021,6 +1120,11 @@ impl AppState<'_> {
             } => {
                 if std::mem::take(&mut self.expanded.pointer_down) {
                     self.dirty = true;
+                }
+                if self.active_slider.take().is_some() {
+                    self.pointer_press = None;
+                    self.window.release_mouse_capture();
+                    continue;
                 }
                 if let Some(drag) = self.tab_drag.take() {
                     // The pressed tab has already been selected. During its spring,
@@ -1119,6 +1223,27 @@ impl AppState<'_> {
                         } else if zones.hit_tab(logical).is_some() {
                             // Ignore releases which started outside the navigation strip.
                             continue;
+                        } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab {
+                            if let Some(btn_id) = zones.hit_plugin_button(logical) {
+                                let btn_id = btn_id.to_owned();
+                                self.handle_plugin_event(
+                                    plugin_id,
+                                    wisland_sdk::PluginEvent::Click { id: btn_id },
+                                    now,
+                                );
+                            } else if let Some((slider_id, value)) =
+                                zones.hit_plugin_slider(logical)
+                            {
+                                let slider_id = slider_id.to_owned();
+                                self.handle_plugin_event(
+                                    plugin_id,
+                                    wisland_sdk::PluginEvent::SliderChange {
+                                        id: slider_id,
+                                        value,
+                                    },
+                                    now,
+                                );
+                            }
                         } else if let Some(action) = zones.hit_weather(logical) {
                             match action {
                                 WeatherAction::City(index) => {
@@ -1937,6 +2062,9 @@ impl AppState<'_> {
             }
             WinEvent::CancelPointer => {
                 self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
+                if self.active_slider.take().is_some() {
+                    self.window.release_mouse_capture();
+                }
                 if let Some(drag) = self.tab_drag.take()
                     && drag.active
                 {

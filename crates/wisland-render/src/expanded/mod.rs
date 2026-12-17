@@ -2,6 +2,7 @@ mod clipboard;
 mod knowledge;
 mod nav;
 mod onboarding;
+mod plugin_view;
 mod translate;
 
 use windows::Foundation::Numerics::Matrix3x2;
@@ -15,6 +16,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{NAV_H, PAD};
 use wisland_core::theme::{Glyphs, Palette};
+use wisland_sdk::{PluginTabInfo, PluginView};
 
 use crate::brand::BrandIcons;
 use crate::compact::TextFormats;
@@ -35,6 +37,7 @@ pub use translate::TranslatePageView;
 use clipboard::{layout_clipboard, paint_clipboard_page};
 use knowledge::{layout_knowledge, paint_knowledge_page};
 use nav::{layout_nav, paint_nav_bar};
+use plugin_view::{layout_plugin_page, paint_plugin_page};
 use translate::{layout_translate, paint_translate_page};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -48,6 +51,7 @@ pub enum PageKey {
     Clipboard,
     Translate,
     Knowledge,
+    Plugin(&'static str),
 }
 
 impl PageKey {
@@ -72,6 +76,7 @@ impl PageKey {
             Self::Clipboard => "clip",
             Self::Translate => "trans",
             Self::Knowledge => "knowledge",
+            Self::Plugin(id) => id,
         }
     }
 
@@ -85,6 +90,7 @@ impl PageKey {
             Self::Clipboard => "剪贴板",
             Self::Translate => "翻译",
             Self::Knowledge => "知识",
+            Self::Plugin(id) => id,
         }
     }
 
@@ -98,6 +104,7 @@ impl PageKey {
             Self::Clipboard => Glyphs::CLIP,
             Self::Translate => Glyphs::TRANSLATE,
             Self::Knowledge => Glyphs::BOLT,
+            Self::Plugin(_) => Glyphs::BOLT,
         }
     }
 
@@ -112,6 +119,7 @@ impl PageKey {
             Self::Clipboard => 400.0,
             Self::Translate => 330.0,
             Self::Knowledge => 400.0,
+            Self::Plugin(_) => 260.0,
         }
     }
 }
@@ -153,6 +161,8 @@ pub struct ExpandedRenderState {
     pub m4: M4PagesData,
     pub home: HomeView,
     pub onboarding_step: Option<u8>,
+    pub plugin_tabs: Vec<PluginTabInfo>,
+    pub plugin_view: Option<PluginView>,
 }
 
 impl Default for ExpandedRenderState {
@@ -193,6 +203,8 @@ impl Default for ExpandedRenderState {
             m4: M4PagesData::default(),
             home: HomeView::default(),
             onboarding_step: None,
+            plugin_tabs: Vec::new(),
+            plugin_view: None,
         }
     }
 }
@@ -242,6 +254,8 @@ pub struct ExpandedHitZones {
     pub clash_modes: Vec<(&'static str, RectF)>,
     pub onboarding_skip_btn: Option<RectF>,
     pub onboarding_next_btn: Option<RectF>,
+    pub plugin_buttons: Vec<(String, RectF)>,
+    pub plugin_sliders: Vec<(String, RectF)>,
 }
 
 impl ExpandedHitZones {
@@ -441,6 +455,22 @@ impl ExpandedHitZones {
             .flatten()
             .any(|r| contains(r, pt))
     }
+
+    pub fn hit_plugin_button(&self, pt: PointF) -> Option<&str> {
+        self.plugin_buttons
+            .iter()
+            .rev()
+            .find(|(_, r)| contains(*r, pt))
+            .map(|(id, _)| id.as_str())
+    }
+
+    pub fn hit_plugin_slider(&self, pt: PointF) -> Option<(&str, f32)> {
+        self.plugin_sliders
+            .iter()
+            .rev()
+            .find(|(_, r)| contains(*r, pt) && r.w > 1.0)
+            .map(|(id, r)| (id.as_str(), ((pt.x - r.x) / r.w).clamp(0.0, 1.0)))
+    }
 }
 
 pub(super) fn contains(r: RectF, pt: PointF) -> bool {
@@ -448,6 +478,48 @@ pub(super) fn contains(r: RectF, pt: PointF) -> bool {
 }
 
 impl ExpandedRenderState {
+    pub fn tab_label(&self, key: PageKey) -> &str {
+        match key {
+            PageKey::Plugin(id) => self
+                .plugin_tabs
+                .iter()
+                .find(|info| info.id == id)
+                .map(|info| info.label)
+                .unwrap_or(id),
+            other => other.label(),
+        }
+    }
+
+    pub fn tab_glyph(&self, key: PageKey) -> char {
+        match key {
+            PageKey::Plugin(id) => self
+                .plugin_tabs
+                .iter()
+                .find(|info| info.id == id)
+                .map(|info| info.glyph)
+                .unwrap_or(Glyphs::BOLT),
+            other => other.glyph(),
+        }
+    }
+
+    pub fn tab_preferred_height(&self, key: PageKey) -> f32 {
+        match key {
+            PageKey::Plugin(id) => {
+                if self.active_tab == key
+                    && let Some(h) = self.plugin_view.as_ref().and_then(|v| v.preferred_height)
+                {
+                    return h;
+                }
+                self.plugin_tabs
+                    .iter()
+                    .find(|info| info.id == id)
+                    .map(|info| info.preferred_height)
+                    .unwrap_or(260.0)
+            }
+            other => other.preferred_height(),
+        }
+    }
+
     fn content_slide(&self) -> f32 {
         let index = |tab| self.visible_tabs.iter().position(|key| *key == tab).unwrap_or(0);
         let direction = match index(self.active_tab).cmp(&index(self.nav_from)) {
@@ -581,6 +653,11 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
             zones.clash_modes = layout.clash_modes.to_vec();
             zones.controls = Some(layout);
         }
+        PageKey::Plugin(_) => {
+            if let Some(view) = &state.plugin_view {
+                layout_plugin_page(content, view, &mut zones);
+            }
+        }
     }
 
     zones
@@ -659,6 +736,11 @@ pub(crate) fn paint_expanded(
             PageKey::Stocks => paint_stocks_page(ctx, formats, content, palette, state, alpha),
             PageKey::Weather => paint_weather_page(ctx, formats, content, palette, state, alpha),
             PageKey::Controls => paint_controls_page(ctx, formats, content, palette, state, alpha),
+            PageKey::Plugin(_) => {
+                if let Some(view) = &state.plugin_view {
+                    paint_plugin_page(ctx, formats, content, palette, state, view, alpha);
+                }
+            }
         }
     }
     unsafe {

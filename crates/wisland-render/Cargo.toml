@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 wisland-core.workspace = true
+wisland-sdk.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 windows = { workspace = true, features = [

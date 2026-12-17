@@ -39,6 +39,7 @@ impl SettingsPanel {
         work: RectF,
         dpi: f32,
         category: usize,
+        plugins: Vec<wisland_sdk::PluginMeta>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let w = SETTINGS_W.min(work.w);
         let h = SETTINGS_H.min(work.h);
@@ -62,6 +63,7 @@ impl SettingsPanel {
             category_idx: category,
             gpu_label: renderer.adapter_name().into(),
             custom_build: Path::new("CUSTOM_BUILD").is_file(),
+            plugins,
             ..Default::default()
         };
         settings_input::sync(Some(&draft), config, &mut view);
@@ -132,6 +134,8 @@ impl SettingsPanel {
                     } else if self.view.search_focused {
                         self.view.search_focused = false;
                         self.view.search.clear();
+                        self.view.row_offset = 0;
+                        self.sync(config);
                         self.dirty = true;
                     } else {
                         return Some(PanelAction::Close);
@@ -192,15 +196,10 @@ impl SettingsPanel {
                     match unit {
                         8 => {
                             self.view.search.pop();
+                            self.view.row_offset = 0;
+                            self.sync(config);
                         }
                         13 => {
-                            if let Some((index, _)) = layout_settings_hit_zones(bounds, &self.view)
-                                .categories
-                                .first()
-                            {
-                                self.select_category(*index);
-                                self.sync(config);
-                            }
                             self.view.search_focused = false;
                         }
                         _ => {
@@ -209,6 +208,8 @@ impl SettingsPanel {
                                 && self.view.search.chars().count() < 48
                             {
                                 self.view.search.push(character);
+                                self.view.row_offset = 0;
+                                self.sync(config);
                             }
                         }
                     }
@@ -272,6 +273,7 @@ impl SettingsPanel {
                     } else {
                         self.view.search_focused = false;
                         if let Some(index) = zones.hit_category(logical) {
+                            self.view.search.clear();
                             self.select_category(index);
                             self.sync(config);
                         } else if let Some(key) = zones

@@ -44,7 +44,12 @@ fn lerp_rect(start: RectF, end: RectF, amount: f32) -> RectF {
     }
 }
 
-fn tab_rects(body: RectF, tabs: &[PageKey], active: PageKey) -> Vec<(PageKey, RectF)> {
+fn tab_rects(
+    body: RectF,
+    state: &ExpandedRenderState,
+    tabs: &[PageKey],
+    active: PageKey,
+) -> Vec<(PageKey, RectF)> {
     let nav_y = body.y + PAD - 2.0;
     let nav_h = NAV_H;
     let right_reserved = 36.0;
@@ -54,7 +59,7 @@ fn tab_rects(body: RectF, tabs: &[PageKey], active: PageKey) -> Vec<(PageKey, Re
         .iter()
         .map(|&k| {
             if k == active {
-                34.0 + (k.label().chars().count() as f32) * 12.5 + 46.0
+                34.0 + (state.tab_label(k).chars().count() as f32) * 12.5 + 46.0
             } else {
                 34.0
             }
@@ -105,7 +110,7 @@ pub(super) fn layout_nav(
     active: PageKey,
     zones: &mut ExpandedHitZones,
 ) {
-    zones.tabs = tab_rects(body, &state.visible_tabs, active);
+    zones.tabs = tab_rects(body, state, &state.visible_tabs, active);
     zones.nav_pill = zones
         .tabs
         .iter()
@@ -127,6 +132,7 @@ pub(super) fn layout_nav(
                     w: body.w,
                     ..Default::default()
                 },
+                state,
                 &state.visible_tabs,
                 state.nav_from,
             );
@@ -220,7 +226,7 @@ pub(super) fn paint_nav_bar(
             draw_text_aligned(
                 ctx,
                 &formats.icon_md,
-                &key.glyph().to_string(),
+                &state.tab_glyph(key).to_string(),
                 RectF {
                     x: r.x,
                     y: r.y,
@@ -233,7 +239,7 @@ pub(super) fn paint_nav_bar(
             draw_text_aligned(
                 ctx,
                 &formats.nav_bold,
-                key.label(),
+                state.tab_label(key),
                 RectF {
                     x: r.x + 30.0,
                     y: r.y,
@@ -251,7 +257,7 @@ pub(super) fn paint_nav_bar(
             draw_text_aligned(
                 ctx,
                 &formats.icon_md,
-                &key.glyph().to_string(),
+                &state.tab_glyph(key).to_string(),
                 RectF {
                     w: r.w.min(34.0),
                     ..r

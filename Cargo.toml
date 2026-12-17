@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/wisland-core",
+    "crates/wisland-sdk",
+    "crates/wisland-plugin-habit",
     "crates/wisland-win32",
     "crates/wisland-services",
     "crates/wisland-knowledge",
@@ -17,6 +19,8 @@ license = "MIT"
 
 [workspace.dependencies]
 wisland-core = { path = "crates/wisland-core" }
+wisland-sdk = { path = "crates/wisland-sdk" }
+wisland-plugin-habit = { path = "crates/wisland-plugin-habit" }
 wisland-win32 = { path = "crates/wisland-win32" }
 wisland-services = { path = "crates/wisland-services" }
 wisland-knowledge = { path = "crates/wisland-knowledge" }

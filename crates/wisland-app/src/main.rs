@@ -15,6 +15,7 @@ mod input_tray;
 mod knowledge_capture;
 mod notifications;
 mod placement;
+mod plugins;
 mod research;
 mod resources;
 mod settings_input;
@@ -223,6 +224,9 @@ fn main() {
         ..Default::default()
     };
     let mut expanded = ExpandedRenderState::default();
+    let mut plugins = plugins::PluginManager::with_default_plugins();
+    let init_plugin_effects = plugins.init_all(0.0, &config);
+    expanded.plugin_tabs = plugins.tab_infos();
     let mut message_kinds = Vec::new();
     let mut body_preview = Vec::new();
     sync_message_modules(
@@ -243,6 +247,7 @@ fn main() {
         .copied()
         .find(|page| Some(page.as_str()) == preferred)
         .unwrap_or_default();
+    plugins.sync_active_view(&mut expanded);
     translation::sync_view(&config, &mut expanded.translate);
     expanded.home.launcher = home_state::extract_home_launchers(&config);
     expanded.home.pinned = isl_cfg.expand_mode == "always";
@@ -526,6 +531,7 @@ fn main() {
     let last_compact_size = (init_w, init_h);
     let pointer_press: Option<PointerPress> = None;
     let tab_drag: Option<TabDragState> = None;
+    let active_slider = None;
     let show_normal_compact = false;
     let fs_hidden = false;
     let backdrop_needs_refresh = false;
@@ -709,6 +715,7 @@ fn main() {
         last_compact_size,
         pointer_press,
         tab_drag,
+        active_slider,
         show_normal_compact,
         fs_hidden,
         backdrop_needs_refresh,
@@ -761,6 +768,11 @@ fn main() {
         loops,
         frames,
         captures,
+        plugins,
     };
+    let mut app = app;
+    if !init_plugin_effects.is_empty() {
+        app.apply_plugin_effects(init_plugin_effects, Instant::now());
+    }
     app.run();
 }

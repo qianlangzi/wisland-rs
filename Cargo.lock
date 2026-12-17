@@ -2304,7 +2304,9 @@ dependencies = [
  "uuid",
  "wisland-core",
  "wisland-knowledge",
+ "wisland-plugin-habit",
  "wisland-render",
+ "wisland-sdk",
  "wisland-services",
  "wisland-win32",
 ]
@@ -2359,12 +2361,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "wisland-plugin-habit"
+version = "0.1.1"
+dependencies = [
+ "serde_json",
+ "wisland-sdk",
+]
+
+[[package]]
 name = "wisland-render"
 version = "0.1.1"
 dependencies = [
  "thiserror",
  "tracing",
  "windows",
+ "wisland-core",
+ "wisland-sdk",
+]
+
+[[package]]
+name = "wisland-sdk"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
  "wisland-core",
 ]
 

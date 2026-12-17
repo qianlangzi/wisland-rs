@@ -32,14 +32,15 @@ pub const SETTINGS_CATEGORIES: &[(&str, &str, char, u32)] = &[
     ("translate", "翻译", Glyphs::TRANSLATE, 0x38BDF8),
     ("launcher", "剪贴板与启动器", Glyphs::CLIP, 0xF97316),
     ("knowledge", "知识收集", Glyphs::BOLT, 0x6366F1),
+    ("plugins", "插件管理", Glyphs::BOLT, 0xA855F7),
     ("system", "系统与控制", Glyphs::SLIDERS, 0x94A3B8),
     ("advanced", "配置文件与重置", Glyphs::GEAR, 0x94A3B8),
     ("about", "关于 Wisland", Glyphs::INFO, 0x60CDFF),
 ];
 
-const CATEGORY_SECTIONS: &[(usize, &str)] = &[(0, "常规"), (3, "功能模块"), (9, "系统")];
+const CATEGORY_SECTIONS: &[(usize, &str)] = &[(0, "常规"), (3, "功能模块"), (10, "系统")];
 
-const CATEGORY_INFO: [(&str, &str); 12] = [
+const CATEGORY_INFO: [(&str, &str); 13] = [
     (
         "位置、展开交互、主题配色、显卡渲染与收起态视图。",
         "位置 屏幕 吸附 置顶 全屏 主题 配色 动效 字体 字体颜色 文字 色值 截图 录屏 毛玻璃 展开 收起 小胶囊 板块 渲染器 gpu 显卡 低内存",
@@ -74,8 +75,12 @@ const CATEGORY_INFO: [(&str, &str); 12] = [
         "知识库 obsidian ssh 服务器 上传",
     ),
     (
+        "管理已注册的 Wisland 功能插件、控制标签页显示与查看开发指南。",
+        "插件 plugin 扩展 打卡 sdk 二创 开关",
+    ),
+    (
         "Clash Verge 代理控制配置目录与程序路径。",
-        "系统 clash verge 代理",
+        "系统 clash verge 代理 检查更新",
     ),
     (
         "打开、导入导出配置文件或一键恢复出厂默认。",
@@ -105,8 +110,8 @@ pub struct SettingRowView {
     pub value: String,
     pub toggleable: bool,
     pub control: SettingControl,
-    pub group: &'static str,
-    pub description: &'static str,
+    pub group: String,
+    pub description: String,
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +130,8 @@ pub struct SettingsViewState {
     pub gpu_label: String,
     pub custom_build: bool,
     pub hover_pos: Option<PointF>,
+    pub plugins: Vec<wisland_sdk::PluginMeta>,
+    pub matched_categories: Option<Vec<usize>>,
 }
 
 impl Default for SettingsViewState {
@@ -144,6 +151,8 @@ impl Default for SettingsViewState {
             gpu_label: String::new(),
             custom_build: true,
             hover_pos: None,
+            plugins: Vec::new(),
+            matched_categories: None,
         }
     }
 }
@@ -239,12 +248,16 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
     let show_sections = query.is_empty();
     let mut nav_y = w.y + HEADER + 54.0;
     // Keep all sections reachable down to the 540 DIP minimum panel height.
-    let step = ((w.h - 200.0) / SETTINGS_CATEGORIES.len() as f32).clamp(27.0, 38.0);
+    let step = ((w.h - 200.0) / SETTINGS_CATEGORIES.len() as f32).clamp(24.0, 38.0);
     let item_h = step - 2.0;
     for (i, &(key, title, _, _)) in SETTINGS_CATEGORIES.iter().enumerate() {
-        let matches = query.split_whitespace().all(|word| {
-            key.contains(word) || title.contains(word) || CATEGORY_INFO[i].1.contains(word)
-        });
+        let matches = if let Some(matched) = &state.matched_categories {
+            matched.contains(&i)
+        } else {
+            query.split_whitespace().all(|word| {
+                key.contains(word) || title.contains(word) || CATEGORY_INFO[i].1.contains(word)
+            })
+        };
         if !matches {
             continue;
         }
@@ -274,7 +287,7 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
     let mut y = w.y + HEADER + 82.0;
     let mut previous = None;
     for (index, row) in state.rows.iter().enumerate().skip(state.row_offset) {
-        let heading = if !row.group.is_empty() && previous != Some(row.group) {
+        let heading = if !row.group.is_empty() && previous != Some(row.group.as_str()) {
             if previous.is_some() {
                 y += 12.0;
             }
@@ -308,7 +321,7 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
             rect: area,
             heading,
         });
-        previous = Some(row.group);
+        previous = Some(row.group.as_str());
         y += height;
     }
     zones
@@ -582,16 +595,30 @@ pub fn paint_settings_view(
         w.w - SETTINGS_SIDE_W - 60.0,
         28.0,
     );
+    let trimmed_search = state.search.trim();
+    let (title_text, sub_text): (String, String) = if !trimmed_search.is_empty() {
+        let sub = if state.rows.is_empty() {
+            "未找到匹配的设置项，试试换个关键词（支持设置名、说明、选项值、插件名）。".into()
+        } else {
+            format!("共找到 {} 项设置，可直接点击下方结果修改。", state.rows.len())
+        };
+        (format!("搜索结果 · {trimmed_search}"), sub)
+    } else {
+        (
+            SETTINGS_CATEGORIES[cat_idx].1.to_owned(),
+            CATEGORY_INFO[cat_idx].0.to_owned(),
+        )
+    };
     draw_txt(
         ctx,
         &f.settings_title,
-        SETTINGS_CATEGORIES[cat_idx].1,
+        &title_text,
         page_title,
         text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
     );
     sub_txt(
-        CATEGORY_INFO[cat_idx].0,
+        &sub_text,
         RectF {
             y: page_title.y + 33.0,
             h: 20.0,
@@ -618,7 +645,7 @@ pub fn paint_settings_view(
             draw_txt(
                 ctx,
                 &f.nav_bold,
-                state.rows[first.index].group,
+                &state.rows[first.index].group,
                 heading,
                 text,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -673,7 +700,7 @@ pub fn paint_settings_view(
                     let _ = f.body_sub.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 }
                 sub_txt(
-                    row.description,
+                    &row.description,
                     RectF {
                         y: r.y + 31.0,
                         h: r.h - 40.0,
@@ -922,7 +949,7 @@ mod tests {
         let state = SettingsViewState {
             rows: vec![
                 SettingRowView {
-                    description: "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。",
+                    description: "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。".into(),
                     key: "url".into(),
                     toggleable: true,
                     control: SettingControl::Text,

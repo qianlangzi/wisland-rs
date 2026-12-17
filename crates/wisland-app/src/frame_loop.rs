@@ -32,6 +32,16 @@ use crate::placement::Placement;
 use crate::settings_panel::SettingsPanel;
 use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 
+pub(crate) enum ActiveSlider {
+    Volume(RectF),
+    Brightness(RectF),
+    Plugin {
+        plugin_id: &'static str,
+        slider_id: String,
+        track: RectF,
+    },
+}
+
 pub(crate) struct AppState<'a> {
     pub(crate) t_start: Instant,
     pub(crate) profile_time: Option<Duration>,
@@ -150,6 +160,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) last_compact_size: (f32, f32),
     pub(crate) pointer_press: Option<PointerPress>,
     pub(crate) tab_drag: Option<TabDragState>,
+    pub(crate) active_slider: Option<ActiveSlider>,
     pub(crate) show_normal_compact: bool,
     pub(crate) fs_hidden: bool,
     pub(crate) backdrop_needs_refresh: bool,
@@ -202,9 +213,82 @@ pub(crate) struct AppState<'a> {
     pub(crate) loops: u64,
     pub(crate) frames: u64,
     pub(crate) captures: u64,
+    pub(crate) plugins: crate::plugins::PluginManager,
 }
 
 impl AppState<'_> {
+    pub(crate) fn apply_plugin_effects(
+        &mut self,
+        effects: Vec<(&'static str, wisland_sdk::PluginEffect)>,
+        now: Instant,
+    ) {
+        for (plugin_id, effect) in effects {
+            match effect {
+                wisland_sdk::PluginEffect::NotifyBanner {
+                    title,
+                    detail,
+                    duration_ms,
+                } => {
+                    let glyph = self.plugins.glyph_for(plugin_id);
+                    let accent = self.theme.palette().on;
+                    self.compact.activity = Some(wisland_render::ActivityBanner {
+                        glyph,
+                        title,
+                        sub: detail,
+                        accent: Some(accent),
+                        progress: None,
+                    });
+                    self.activity_until =
+                        Some(now + Duration::from_millis(duration_ms.clamp(800, 15_000)));
+                    self.breath_color = accent;
+                    self.breath_started = Some(now);
+                    self.breath_until = Some(now + Duration::from_millis(1600));
+                    self.dirty = true;
+                }
+                wisland_sdk::PluginEffect::DesktopPopup { title, body } => {
+                    if let Some(popups) = &mut self.desktop_popups {
+                        popups.show(
+                            &self.renderer,
+                            wisland_render::PopupItem::new(plugin_id.to_owned(), title, body),
+                            now,
+                        );
+                    }
+                }
+                wisland_sdk::PluginEffect::CopyToClipboard(text) => {
+                    let _ = wisland_win32::write_clipboard_text(&text);
+                }
+                wisland_sdk::PluginEffect::OpenUrl(url) => {
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        let _ = wisland_win32::launch_app(&url);
+                    }
+                }
+                wisland_sdk::PluginEffect::SaveConfig(value) => {
+                    let key = format!("plugins.{plugin_id}");
+                    self.config.set(&key, value);
+                    let _ = self.config.save(&self.config_path);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_plugin_event(
+        &mut self,
+        plugin_id: &'static str,
+        event: wisland_sdk::PluginEvent,
+        now: Instant,
+    ) {
+        let now_secs = now.duration_since(self.t_start).as_secs_f64();
+        let is_active = self.geom.expanded && self.expanded.active_tab == PageKey::Plugin(plugin_id);
+        let (changed, effects) =
+            self.plugins
+                .dispatch_event(plugin_id, event, now_secs, is_active, &self.config);
+        self.apply_plugin_effects(effects, now);
+        if changed {
+            self.plugins.sync_active_view(&mut self.expanded);
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn run(mut self) {
         while self.running {
     let now = Instant::now();
@@ -272,14 +356,23 @@ impl AppState<'_> {
 
     fn tick_and_render(&mut self, now: Instant, dt: f32) {
     if self.expanded.active_tab != self.previous_tab {
+        let prev = self.previous_tab;
+        let next = self.expanded.active_tab;
         self.expanded.home.hover = None;
         self.expanded.home.pressed = None;
         self.expanded.clipboard_hover = None;
         self.expanded.m4.weather_hover = None;
         self.cover_hover.snap(0.);
         self.expanded.home.cover_hover = 0.;
-        self.expanded.retarget_nav(self.previous_tab, self.geom.w.x);
-        self.previous_tab = self.expanded.active_tab;
+        self.expanded.retarget_nav(prev, self.geom.w.x);
+        self.previous_tab = next;
+        if let PageKey::Plugin(old_id) = prev {
+            self.handle_plugin_event(old_id, wisland_sdk::PluginEvent::Deactivate, now);
+        }
+        if let PageKey::Plugin(new_id) = next {
+            self.handle_plugin_event(new_id, wisland_sdk::PluginEvent::Activate, now);
+        }
+        self.plugins.sync_active_view(&mut self.expanded);
         self.nav_spring.snap(if self.geom.motion_mode == MotionMode::Quiet {
             1.0
         } else {
@@ -287,6 +380,27 @@ impl AppState<'_> {
         });
         self.nav_spring.to(1.0, None, None);
         self.dirty = true;
+    }
+    {
+        let active_plugin = if self.geom.expanded {
+            match self.expanded.active_tab {
+                PageKey::Plugin(id) => Some(id),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let now_secs = now.duration_since(self.t_start).as_secs_f64();
+        let (plugin_dirty, plugin_effects) =
+            self.plugins
+                .tick_all(now_secs, dt, active_plugin, &self.config);
+        if !plugin_effects.is_empty() {
+            self.apply_plugin_effects(plugin_effects, now);
+        }
+        if plugin_dirty {
+            self.plugins.sync_active_view(&mut self.expanded);
+            self.dirty = true;
+        }
     }
     if self.nav_spring.is_at_rest() {
         self.nav_spring.snap(self.nav_spring.target);

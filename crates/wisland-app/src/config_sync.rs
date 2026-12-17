@@ -224,11 +224,15 @@ pub(crate) fn save_tab_order(config: &mut Config, config_path: &std::path::Path,
 pub(crate) fn sync_tabs(config: &Config, expanded: &mut ExpandedRenderState) {
     let hidden = extract_string_list(config, "island.hidden_tabs");
     let order = extract_string_list(config, "island.tab_order");
+    let mut all_pages: Vec<PageKey> = PageKey::ALL.to_vec();
+    for info in &expanded.plugin_tabs {
+        all_pages.push(PageKey::Plugin(info.id));
+    }
     let mut result = Vec::new();
     for page in order
         .iter()
-        .filter_map(|key| PageKey::ALL.into_iter().find(|page| page.as_str() == key))
-        .chain(PageKey::ALL)
+        .filter_map(|key| all_pages.iter().copied().find(|page| page.as_str() == key))
+        .chain(all_pages.iter().copied())
     {
         if !result.contains(&page)
             && (matches!(page, PageKey::Home | PageKey::Messages)
@@ -586,6 +590,7 @@ impl AppState<'_> {
                 self.placement.work,
                 self.placement.dpi,
                 selected.unwrap_or(self.last_settings_category),
+                self.plugins.metas(),
             ) {
                 Ok(panel) => self.settings_panel = Some(panel),
                 Err(error) => {

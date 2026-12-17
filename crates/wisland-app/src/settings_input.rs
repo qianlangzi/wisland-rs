@@ -370,10 +370,26 @@ fn category(index: usize) -> &'static str {
         .map_or("look", |entry| entry.0)
 }
 
-pub fn inline_text(key: &str, view: &SettingsViewState, draft: &Draft) -> Option<String> {
-    let (_, _, input) = fields(category(view.category_idx), &draft.config)
+fn find_field(key: &str, view: &SettingsViewState, cfg: &Config) -> Option<Field> {
+    if let Some(found) = fields(category(view.category_idx), cfg)
         .into_iter()
-        .find(|(field, _, _)| *field == key)?;
+        .find(|(field, _, _)| *field == key)
+    {
+        return Some(found);
+    }
+    for &(cat_key, _, _, _) in SETTINGS_CATEGORIES {
+        if let Some(found) = fields(cat_key, cfg)
+            .into_iter()
+            .find(|(field, _, _)| *field == key)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn inline_text(key: &str, view: &SettingsViewState, draft: &Draft) -> Option<String> {
+    let (_, _, input) = find_field(key, view, &draft.config)?;
     if !matches!(input, Text | Integer(..) | Decimal(..)) {
         return None;
     }
@@ -391,10 +407,7 @@ pub fn save_inline(
     view: &SettingsViewState,
     draft: &mut Draft,
 ) -> Result<(), String> {
-    let (_, _, input) = fields(category(view.category_idx), &draft.config)
-        .into_iter()
-        .find(|(field, _, _)| *field == key)
-        .ok_or("设置项已不可用")?;
+    let (_, _, input) = find_field(key, view, &draft.config).ok_or("设置项已不可用")?;
     let value = value.trim();
     let entry = match input {
         Integer(min, max) => value
@@ -422,30 +435,67 @@ pub fn save_inline(
     Ok(())
 }
 
-pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) {
-    let cfg = draft.map_or(live, |draft| &draft.config);
-    let selected = category(view.category_idx);
-    view.modified = draft.is_some_and(Draft::modified);
+fn build_category_rows(
+    selected: &str,
+    cfg: &Config,
+    view: &SettingsViewState,
+) -> Vec<(SettingRowView, String)> {
     if selected == "about" {
-        view.rows = vec![
-            row("", "版本", view.version_label.clone(), false),
-            row("", "当前渲染器", view.gpu_label.clone(), false),
-            row(
-                "",
-                "定制版更新保护",
-                if view.custom_build {
-                    "已启用"
-                } else {
-                    "未启用"
-                }
-                .into(),
-                false,
+        return vec![
+            (row("", "版本", view.version_label.clone(), false), String::new()),
+            (row("", "当前渲染器", view.gpu_label.clone(), false), String::new()),
+            (
+                row(
+                    "",
+                    "定制版更新保护",
+                    if view.custom_build {
+                        "已启用"
+                    } else {
+                        "未启用"
+                    }
+                    .into(),
+                    false,
+                ),
+                String::new(),
             ),
         ];
-        return;
+    }
+    if selected == "plugins" {
+        let hidden = crate::config_sync::extract_string_list(cfg, "island.hidden_tabs");
+        let mut out = Vec::new();
+        if view.plugins.is_empty() {
+            let mut empty = row("", "暂未注册插件", "0 个".into(), false);
+            empty.group = "已安装插件".into();
+            empty.description = "目前没有编译注册的外部功能插件。".into();
+            out.push((empty, "plugin 插件 扩展".into()));
+        } else {
+            for meta in &view.plugins {
+                let enabled = !hidden.iter().any(|h| h == meta.id);
+                let mut item = row(
+                    &format!("!plugin_toggle:{}", meta.id),
+                    &format!("{}  ({})", meta.name, meta.id),
+                    if enabled { "已启用" } else { "已隐藏" }.into(),
+                    true,
+                );
+                item.group = "已安装插件".into();
+                item.description = format!(
+                    "v{} · {} — {}",
+                    meta.version, meta.author, meta.description
+                );
+                item.control = SettingControl::Toggle(enabled);
+                let extra = format!("{} {} {} {}", meta.id, meta.name, meta.author, meta.description);
+                out.push((item, extra));
+            }
+        }
+        let mut guide = row("!open_plugin_guide", "打开插件开发指南", "打开".into(), true);
+        guide.group = "开发者工具".into();
+        guide.description = "查看 docs/PLUGIN_DEV.md，了解如何使用 wisland-sdk 新增功能插件。".into();
+        guide.control = SettingControl::Action;
+        out.push((guide, "sdk plugin 二创 文档 开发指南".into()));
+        return out;
     }
     let mut group = "";
-    view.rows = fields(selected, cfg)
+    let mut out: Vec<(SettingRowView, String)> = fields(selected, cfg)
         .into_iter()
         .map(|(key, label, input)| {
             if let Some(title) = section_heading(key) {
@@ -453,8 +503,8 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
             }
             let value = value_text(cfg, key, input);
             let mut item = row(key, label, value, true);
-            item.group = group;
-            item.description = description(key);
+            item.group = group.to_owned();
+            item.description = description(key).to_owned();
             item.control = match input {
                 Bool => SettingControl::Toggle(if key == "system.autostart" {
                     wisland_win32::is_autostart_enabled()
@@ -467,15 +517,74 @@ pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) 
                 Action => SettingControl::Action,
                 _ => SettingControl::Text,
             };
-            item
+            let extra = match input {
+                Choice(options) | Toggles(options) => options
+                    .iter()
+                    .map(|(k, l)| format!("{k} {l}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => String::new(),
+            };
+            (item, extra)
         })
         .collect();
     if selected == "live" {
-        view.rows.insert(
+        out.insert(
             0,
-            row("", "字幕与 Anki 参数", "供整合版兼容使用".into(), false),
+            (
+                row("", "字幕与 Anki 参数", "供整合版兼容使用".into(), false),
+                String::new(),
+            ),
         );
     }
+    out
+}
+
+pub fn sync(draft: Option<&Draft>, live: &Config, view: &mut SettingsViewState) {
+    let cfg = draft.map_or(live, |draft| &draft.config);
+    let selected = category(view.category_idx);
+    view.modified = draft.is_some_and(Draft::modified);
+
+    let query = view.search.trim().to_lowercase();
+    if query.is_empty() {
+        view.matched_categories = None;
+        view.rows = build_category_rows(selected, cfg, view)
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        return;
+    }
+
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let mut matched_rows = Vec::new();
+    let mut matched_cats = Vec::new();
+    for (cat_idx, &(cat_key, cat_title, _, _)) in SETTINGS_CATEGORIES.iter().enumerate() {
+        let mut cat_hit = false;
+        for (mut item, extra) in build_category_rows(cat_key, cfg, view) {
+            let haystack = format!(
+                "{} {} {} {} {} {} {} {}",
+                cat_key,
+                cat_title,
+                item.group,
+                item.label,
+                item.description,
+                item.value,
+                item.key,
+                extra
+            )
+            .to_lowercase();
+            if tokens.iter().all(|tok| haystack.contains(tok)) {
+                item.group = cat_title.to_owned();
+                matched_rows.push(item);
+                cat_hit = true;
+            }
+        }
+        if cat_hit {
+            matched_cats.push(cat_idx);
+        }
+    }
+    view.matched_categories = Some(matched_cats);
+    view.rows = matched_rows;
 }
 
 fn section_heading(key: &str) -> Option<&'static str> {
@@ -682,6 +791,31 @@ pub fn edit(
                 return Err("无法打开 B 站字幕脚本引导页".into());
             }
         }
+        "!open_plugin_guide" => {
+            let guide = std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("docs")
+                .join("PLUGIN_DEV.md");
+            if !guide.is_file() {
+                return Err("未找到 docs/PLUGIN_DEV.md".into());
+            }
+            if !launch_app(&guide.to_string_lossy()) {
+                return Err("无法打开插件开发指南".into());
+            }
+        }
+        key if key.starts_with("!plugin_toggle:") => {
+            let plugin_id = &key["!plugin_toggle:".len()..];
+            let mut hidden = crate::config_sync::extract_string_list(cfg, "island.hidden_tabs");
+            if let Some(pos) = hidden.iter().position(|h| h == plugin_id) {
+                hidden.remove(pos);
+            } else {
+                hidden.push(plugin_id.to_owned());
+            }
+            cfg.set(
+                "island.hidden_tabs",
+                Value::Array(hidden.into_iter().map(Value::String).collect()),
+            );
+        }
         "!open" => {
             if !path.is_file() {
                 return Err("请先保存设置以生成配置文件".into());
@@ -797,10 +931,7 @@ pub fn edit(
             cfg.set(key, json!(next));
         }
         _ => {
-            let Some((_, label, input)) = fields(category(view.category_idx), cfg)
-                .into_iter()
-                .find(|&(field, _, _)| field == key)
-            else {
+            let Some((_, label, input)) = find_field(key, view, cfg) else {
                 return Ok(());
             };
             if let Some(value) = field_value(owner, cfg, key, label, input)? {
@@ -1265,5 +1396,37 @@ mod tests {
         assert_ne!(result, draft.config);
         draft.config.set("hotkeys.clipboard", json!("ctrl+ALT+i"));
         assert!(validate(&draft.config, &original).is_err());
+    }
+
+    #[test]
+    fn plugins_category_and_deep_search_match_inner_settings() {
+        let cfg = Config::default();
+        let mgr = crate::plugins::PluginManager::with_default_plugins();
+        let mut view = SettingsViewState {
+            category_idx: SETTINGS_CATEGORIES
+                .iter()
+                .position(|c| c.0 == "plugins")
+                .unwrap(),
+            plugins: mgr.metas(),
+            ..Default::default()
+        };
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:habit"));
+
+        // Deep search matches inner description / option labels across categories.
+        view.search = "WARP".into();
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.iter().any(|r| r.key == "island.renderer"));
+        assert!(view.matched_categories.as_ref().is_some_and(|c| !c.is_empty()));
+
+        // Deep search matches plugin name & description.
+        view.search = "饮水".into();
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:habit"));
+
+        // Deep search matches action button label.
+        view.search = "检查更新".into();
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.iter().any(|r| r.key == "!check_update"));
     }
 }
