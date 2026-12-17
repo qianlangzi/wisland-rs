@@ -640,6 +640,11 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
         (_, Json(_)) => "编辑".into(),
         ("!bilibili_bridge_setup", _) => "打开引导页".into(),
         (_, Action) if key.starts_with('!') => "打开".into(),
+        _ if key.starts_with("notify.open.") => raw
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("自动识别（可留空）")
+            .into(),
         _ => raw
             .as_str()
             .filter(|v| !v.is_empty())

@@ -1188,10 +1188,71 @@ impl AppState<'_> {
                                 for (_, _, count) in &mut self.expanded.m4.msg_counts {
                                     *count = 0;
                                 }
+                                self.expanded.m4.msg_history.clear();
                                 self.compact.badges.clear();
                                 self.expanded.msg_badge_count = 0;
                             } else {
-                                self.settings_request = Some("notify");
+                                let mut items: Vec<TrayMenuItem> = crate::settings_input::MESSAGE_MODULES
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, (key, label))| {
+                                        let active = self.message_kinds.iter().any(|k| k == key);
+                                        TrayMenuItem::Command {
+                                            id: (i + 1) as u16,
+                                            label: if active {
+                                                format!("✓ {label}")
+                                            } else {
+                                                format!("+ {label}")
+                                            },
+                                        }
+                                    })
+                                    .collect();
+                                let settings_id = (items.len() + 1) as u16;
+                                items.push(TrayMenuItem::Separator);
+                                items.push(TrayMenuItem::Command {
+                                    id: settings_id,
+                                    label: "更多消息设置...".into(),
+                                });
+                                if let Some(choice) = self.window.choose_menu(&items) {
+                                    if choice == settings_id {
+                                        self.settings_request = Some("notify");
+                                    } else if let Some(&(key, _)) =
+                                        crate::settings_input::MESSAGE_MODULES.get((choice - 1) as usize)
+                                    {
+                                        let mut mods = crate::config_sync::extract_string_list(
+                                            &self.config,
+                                            "notify.modules",
+                                        );
+                                        if let Some(pos) = mods.iter().position(|k| k == key) {
+                                            if mods.len() > 1 {
+                                                mods.remove(pos);
+                                                if key == "dsh" {
+                                                    self.config.set("dsh.enabled", serde_json::json!(false));
+                                                }
+                                            }
+                                        } else {
+                                            mods.push(key.to_owned());
+                                            if key == "dsh" {
+                                                self.config.set("dsh.enabled", serde_json::json!(true));
+                                            }
+                                        }
+                                        self.config.set("notify.modules", serde_json::json!(mods));
+                                        let _ = self.config.save(&self.config_path);
+                                        crate::config_sync::sync_message_modules(
+                                            &self.config,
+                                            &mut self.expanded,
+                                            &mut self.compact,
+                                            &mut self.message_kinds,
+                                            &mut self.body_preview,
+                                        );
+                                        self.notify_worker.abort();
+                                        self.notify_worker = crate::workers::spawn_notifications(
+                                            &self.rt,
+                                            &self.config,
+                                            &self.tx,
+                                        );
+                                    }
+                                }
                             }
                             self.dirty = true;
                         } else if let Some(kind) = zones.hit_message(logical) {

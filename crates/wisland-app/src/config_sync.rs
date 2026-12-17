@@ -309,6 +309,9 @@ pub(crate) fn clear_unread_kind(
     let before = compact.badges.len();
     compact.badges.retain(|key| key != kind);
     cleared |= compact.badges.len() != before;
+    let before_history = expanded.m4.msg_history.len();
+    expanded.m4.msg_history.retain(|row| row.kind != kind);
+    cleared |= expanded.m4.msg_history.len() != before_history;
     expanded.msg_badge_count = expanded
         .m4
         .msg_counts
