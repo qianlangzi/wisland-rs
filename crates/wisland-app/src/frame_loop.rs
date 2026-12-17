@@ -22,7 +22,7 @@ use wisland_win32::{AudioEndpoint, ClashSnapshot, ClipboardStore, HotkeyManager,
 use crate::backdrop;
 use crate::config_sync::{
     activation_task, body_bounds, breath_band_px, clear_unread_kind,
-    InputRegion, save_tab_order, sync_clipboard_views, sync_knowledge_views, viewport_size,
+    InputRegion, save_tab_order, sync_clipboard_views, viewport_size,
 };
 use crate::home_state;
 use crate::input::{PointerPress, TabDragState, page_content_height};
@@ -30,7 +30,7 @@ use crate::knowledge_capture::CaptureRequest;
 use crate::notifications;
 use crate::placement::Placement;
 use crate::settings_panel::SettingsPanel;
-use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, StocksWake};
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 
 pub(crate) struct AppState<'a> {
     pub(crate) t_start: Instant,
@@ -44,6 +44,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) placement: Placement,
     pub(crate) window: &'a IslandWindow,
     pub(crate) renderer: LiquidGlassRenderer,
+    pub(crate) composition: Option<crate::composition::Composition>,
     pub(crate) excluded: bool,
     pub(crate) has_initial_backdrop: bool,
     pub(crate) theme: ThemeState,
@@ -59,11 +60,12 @@ pub(crate) struct AppState<'a> {
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) tx: mpsc::UnboundedSender<AsyncMsg>,
     pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,
-    pub(crate) ctrl_tx: std::sync::mpsc::Sender<ControlCommand>,
+    pub(crate) ctrl_tx: Option<std::sync::mpsc::Sender<ControlCommand>>,
+    pub(crate) resources: crate::resources::IdleResources,
     pub(crate) clash_snapshot: ClashSnapshot,
     pub(crate) bilibili_bridge: tokio::task::JoinHandle<()>,
     pub(crate) bilibili_cache: Option<crate::bilibili_bridge::BilibiliPayload>,
-    pub(crate) stocks_wake: Arc<StocksWake>,
+    pub(crate) stocks_wake: Arc<PageWake>,
     pub(crate) stocks_worker: tokio::task::JoinHandle<()>,
     pub(crate) weather_cities: Vec<serde_json::Value>,
     pub(crate) weather_data: Vec<Option<WeatherPageView>>,
@@ -71,6 +73,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) weather_pending_selection: Option<serde_json::Value>,
     pub(crate) weather_generation: u64,
     pub(crate) weather_worker: tokio::task::JoinHandle<()>,
+    pub(crate) weather_wake: Arc<PageWake>,
     pub(crate) ledger_path: PathBuf,
     pub(crate) fund_code: String,
     pub(crate) fund_request_id: u64,
@@ -79,7 +82,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) simulation_request_id: u64,
     pub(crate) research_report: Option<String>,
     pub(crate) audio: AudioEndpoint,
-    pub(crate) meter: wisland_win32::audio::PeakMonitor,
+    pub(crate) meter: Option<wisland_win32::audio::PeakMonitor>,
     pub(crate) lyrics_service: Option<Arc<LyricsService>>,
     pub(crate) lyrics_job: Option<tokio::task::JoinHandle<()>>,
     pub(crate) lyrics_track: Option<Arc<LyricsTrack>>,
@@ -87,7 +90,8 @@ pub(crate) struct AppState<'a> {
     pub(crate) lyric_generation: u64,
     pub(crate) retry_lyrics: Instant,
     pub(crate) line_index: Option<usize>,
-    pub(crate) media_tx: std::sync::mpsc::Sender<MediaCommand>,
+    pub(crate) media_tx: Arc<std::sync::mpsc::Sender<MediaCommand>>,
+    pub(crate) playback_request: Option<home_state::PlaybackRequest>,
     pub(crate) timeline_visible: bool,
     pub(crate) media_worker: std::thread::JoinHandle<()>,
     pub(crate) activations: notifications::Activations,
@@ -100,8 +104,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) clip_store: Option<ClipboardStore>,
     pub(crate) knowledge_store: Option<KnowledgeStore>,
     pub(crate) knowledge_sync: tokio::task::JoinHandle<()>,
-    pub(crate) capture_tx: std::sync::mpsc::Sender<CaptureRequest>,
-    pub(crate) capture_worker: std::thread::JoinHandle<()>,
+    pub(crate) capture_worker: Option<(std::sync::mpsc::Sender<CaptureRequest>, std::thread::JoinHandle<()>)>,
     pub(crate) minimized_for_maximize: bool,
     pub(crate) compact_on_maximize: bool,
     pub(crate) auto_cycle_s: u64,
@@ -269,9 +272,6 @@ impl AppState<'_> {
 
     fn tick_and_render(&mut self, now: Instant, dt: f32) {
     if self.expanded.active_tab != self.previous_tab {
-        if self.expanded.active_tab == PageKey::Knowledge && let Some(store) = &self.knowledge_store {
-            sync_knowledge_views(store, &mut self.expanded);
-        }
         self.expanded.home.hover = None;
         self.expanded.home.pressed = None;
         self.expanded.clipboard_hover = None;
@@ -554,20 +554,12 @@ impl AppState<'_> {
     };
     if controls_active != self.controls_visible {
         self.controls_visible = controls_active;
-        let _ = self.ctrl_tx.send(ControlCommand::Visible(controls_active));
+        self.send_control(ControlCommand::Visible(controls_active));
     }
     let stocks_active =
         !self.fs_hidden && self.geom.expanded && self.expanded.active_tab == PageKey::Stocks;
     self.stocks_wake.set_visible(stocks_active);
-    if self.launcher_icons_pending {
-        self.launcher_icons_pending = false;
-        let keys = home_state::launcher_icon_keys(&self.expanded.home.launcher);
-        let tx = self.tx.clone();
-        self.rt.spawn_blocking(move || {
-            let decoded = wisland_render::decode_launcher_icons(&keys);
-            let _ = tx.send(AsyncMsg::LauncherIcons(decoded));
-        });
-    }
+    self.update_page_resources(now);
 
     // Periodic OS service polling (~4 Hz).
     if now.duration_since(self.last_service_poll) >= Duration::from_millis(250) {
@@ -964,6 +956,10 @@ impl AppState<'_> {
         && !self.geom.expanded
         && resolved_mode != CompactViewMode::Activity
         && resolved_mode != CompactViewMode::Volume;
+    self.weather_wake.set_visible(!self.fs_hidden && (
+        (self.geom.expanded && self.expanded.active_tab == PageKey::Weather)
+        || (!self.geom.expanded && !mini_active && resolved_mode == CompactViewMode::Clock)
+    ));
     let (cw, ch) = if mini_active {
         if self.geom.edge.is_horizontal() {
             (MINI_LENGTH, MINI_DEPTH)
@@ -1004,8 +1000,10 @@ impl AppState<'_> {
         self.timeline_visible = need_timeline;
         let _ = self.media_tx.send(MediaCommand::Timeline(need_timeline));
     }
-    let peak_now = if self.compact.media_playing && animate_media {
-        let p = self.meter.sample();
+    let need_peak = self.compact.media_playing && animate_media;
+    self.release_idle_audio(now, need_peak);
+    let peak_now = if need_peak {
+        let p = self.meter.get_or_insert_with(wisland_win32::audio::PeakMonitor::start).sample();
         self.compact.audio_peak = self.compact.audio_peak * 0.6 + p * 0.4;
         self.compact.audio_peak
     } else {
@@ -1116,9 +1114,11 @@ impl AppState<'_> {
         || !self.knowledge_filter_spring.is_at_rest() || !self.knowledge_filter_slide_spring.is_at_rest()
         || !self.research_sec_spring.is_at_rest() || !self.clash_mode_spring.is_at_rest()
         || self.compact_switch_at.is_some() || pet_active || (animate_media && self.compact.media_playing);
-    // Keep GPU DirectComposition swap chains at a fixed size so expand and
-    // collapse never trigger SetWindowPos + ResizeBuffers stretch-flashes.
-    // Only the software layered backend shrinks its CPU DIB when collapsed.
+    // Only the software backend resizes the HWND. GPU content is cropped
+    // independently, preserving placement, hit testing and backdrop coordinates.
+    if let Some(surface) = &mut self.composition {
+        self.dirty |= surface.policy.update(now, self.geom.mode, self.geom.expanded, animating);
+    }
     let viewport = if !self.renderer.is_layered() || self.geom.mode != IslandMode::Anchored {
         (WIN_W * self.scale, WIN_H * self.scale)
     } else {
@@ -1160,8 +1160,10 @@ impl AppState<'_> {
         if moved || resized {
             self.backdrop_needs_refresh = true;
             self.last_sig = 0;
-            let (pw, ph) = self.window.physical_size();
-            self.renderer.resize(pw, ph, self.window.dpi_scale());
+            if self.renderer.is_layered() {
+                let (pw, ph) = self.window.physical_size();
+                self.renderer.resize(pw, ph, self.window.dpi_scale());
+            }
         }
     }
     // Never start a capture for the previous location after resize or drag.
@@ -1273,7 +1275,12 @@ impl AppState<'_> {
         self.frames += 1;
         self.frames_since_trim = self.frames_since_trim.saturating_add(1);
         self.last_motion_frame = motion_frame;
-        if let Err(err) = self.renderer.render_update(&frame, motion_frame, None) {
+        let result = if let Some(surface) = &self.composition {
+            surface.render(&mut self.renderer, &frame, self.window.physical_size(), self.scale)
+        } else {
+            self.renderer.render_update(&frame, motion_frame, None)
+        };
+        if let Err(err) = result {
             warn!(%err, "render_frame error");
             self.dirty = true;
         } else {
@@ -1365,7 +1372,9 @@ impl AppState<'_> {
         drop(self.media_tx);
         // An OS media session can stop responding while ending. It does not own persistent data.
         drop(self.media_worker);
-        drop(self.capture_tx);
-        let _ = self.capture_worker.join();
+        if let Some((sender, worker)) = self.capture_worker {
+            drop(sender);
+            let _ = worker.join();
+        }
     }
 }

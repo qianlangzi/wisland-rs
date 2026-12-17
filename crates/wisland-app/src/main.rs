@@ -2,6 +2,7 @@
 
 mod backdrop;
 mod bilibili_bridge;
+mod composition;
 mod config_sync;
 mod diagnostics;
 mod frame_loop;
@@ -15,6 +16,7 @@ mod knowledge_capture;
 mod notifications;
 mod placement;
 mod research;
+mod resources;
 mod settings_input;
 mod settings_panel;
 mod stock_alerts;
@@ -31,7 +33,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use config_sync::{
     animation_period, body_bounds, breath_band_px, default_tray_items, extract_flash_processes,
-    extract_string_list, secondary_surface, sync_clipboard_views, sync_knowledge_views,
+    extract_string_list, secondary_surface, sync_clipboard_views,
     sync_message_modules, sync_tabs, use_composition_default, viewport_size,
 };
 use frame_loop::AppState;
@@ -39,7 +41,7 @@ use input::{
     HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID, PointerPress,
     TabDragState, compact_view, page_content_height,
 };
-use knowledge_capture::{run_capture_worker, sync_queue};
+use knowledge_capture::sync_queue;
 use placement::Placement;
 use settings_panel::SettingsPanel;
 use tokio::sync::mpsc;
@@ -48,7 +50,6 @@ use wisland_core::config::Config;
 use wisland_core::shape::{Edge, PointF};
 use wisland_core::state::{IslandGeometry, WIN_H, WIN_W};
 use wisland_core::theme::{ThemeMode, ThemeState, kind_light_color};
-use wisland_knowledge::KnowledgeStore;
 use wisland_render::{
     CompactRenderState, ExpandedRenderState, GlassFrame, GpuPreference, LiquidGlassRenderer,
     PageKey, WeatherPageView,
@@ -58,11 +59,11 @@ use wisland_services::lyrics::{LyricsTrack, TrackKey};
 use wisland_win32::{
     AudioEndpoint, ClashSnapshot, ClipboardStore, DirectCompositionHost, HotkeyManager,
     IslandInstance, IslandWindow, TrayIcon, attach_parent_console, clipboard_sequence,
-    enable_per_monitor_dpi, expand_env_vars, process_working_set_mb,
+    enable_per_monitor_dpi, process_working_set_mb,
 };
 use workers::{
-    AsyncMsg, ControlCommand, configured_lyrics, query_fund, run_controls_worker, run_media_worker,
-    spawn_notifications, spawn_stocks, StocksWake,
+    AsyncMsg, query_fund, run_media_worker,
+    spawn_notifications, spawn_stocks, PageWake,
 };
 
 fn main() {
@@ -173,6 +174,12 @@ fn main() {
         let (w, h) = window.physical_size();
         let (host, renderer) = if composition {
             let host = DirectCompositionHost::new(window.hwnd())?;
+            let expanded = isl_cfg.expand_mode == "always";
+            let (w, h) = if expanded {
+                (w, h)
+            } else {
+                composition::Buffer::compact((w, h), edge, scale, window.dpi_scale()).size
+            };
             let renderer = unsafe {
                 LiquidGlassRenderer::new_for_composition_visual(
                     host.visual_ptr(),
@@ -182,8 +189,8 @@ fn main() {
                     &isl_cfg.font_family,
                 )?
             };
-            host.commit()?;
-            (Some(host), renderer)
+            let surface = composition::Composition::new(host, expanded, t_start);
+            (Some(surface), renderer)
         } else {
             let renderer =
                 LiquidGlassRenderer::new_layered(window.hwnd(), w, h, &isl_cfg.font_family)?;
@@ -192,7 +199,7 @@ fn main() {
         Ok((window, host, renderer))
     };
     let use_composition = force_gpu || preference != "software";
-    let (window, _composition, mut renderer) = match create(use_composition) {
+    let (window, composition, mut renderer) = match create(use_composition) {
         Err(error) if !force_gpu && preference == "auto" => {
             warn!(%error, "default renderer unavailable, trying alternate backend");
             create(false)
@@ -244,11 +251,6 @@ fn main() {
         expanded.onboarding_step = Some(0);
     }
     let launcher_icons_pending = true;
-
-    let clash_config_dir = config
-        .get_str("clash.config_dir")
-        .map(|d| PathBuf::from(expand_env_vars(d)))
-        .unwrap_or_default();
 
     let (init_w, init_h) = compact.size_hint_for_edge(edge);
     let mut geom = IslandGeometry::new(work, edge, pos_frac, init_w * scale, init_h * scale);
@@ -328,9 +330,12 @@ fn main() {
         expanded: None,
         expanded_alpha: 0.0,
     };
-    renderer
-        .render_frame(&first_frame)
-        .expect("first frame render failed");
+    if let Some(surface) = &composition {
+        surface.render(&mut renderer, &first_frame, (phys_w, phys_h), scale)
+    } else {
+        renderer.render_frame(&first_frame)
+    }
+    .expect("first frame render failed");
     window.show();
 
     let cold_start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
@@ -360,13 +365,7 @@ fn main() {
         .expect("tokio runtime");
     let (tx, rx) = mpsc::unbounded_channel::<AsyncMsg>();
 
-    let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel::<ControlCommand>();
     let clash_snapshot = ClashSnapshot::default();
-    {
-        let tx = tx.clone();
-        let initial_dir = clash_config_dir.clone();
-        std::thread::spawn(move || run_controls_worker(initial_dir, ctrl_rx, &tx));
-    }
 
     let bilibili_bridge = bilibili_bridge::spawn_bilibili_bridge(
         &rt,
@@ -374,7 +373,7 @@ fn main() {
         &tx,
     );
     let bilibili_cache: Option<bilibili_bridge::BilibiliPayload> = None;
-    let stocks_wake = Arc::new(StocksWake::default());
+    let stocks_wake = Arc::new(PageWake::default());
     let stocks_worker = spawn_stocks(
         &rt,
         &config,
@@ -387,7 +386,9 @@ fn main() {
     let weather_selected = 0;
     let weather_pending_selection = None;
     let weather_generation = 0;
+    let weather_wake = Arc::new(PageWake::default());
     let weather_worker = rt.spawn(weather_ui::run_weather_worker(
+        weather_wake.clone(),
         config.clone(),
         weather_cities.clone(),
         weather_generation,
@@ -428,10 +429,7 @@ fn main() {
         query_fund(&rt, fund_request_id, fund_code.clone(), &tx);
     }
 
-    // Lazily initialize OS services, ClipboardStore, and KnowledgeStore after first frame.
     let audio = AudioEndpoint::default();
-    let meter = wisland_win32::audio::PeakMonitor::start();
-    let lyrics_service = configured_lyrics(&config);
     let lyrics_job: Option<tokio::task::JoinHandle<()>> = None;
     let lyrics_track: Option<Arc<LyricsTrack>> = None;
     let lyric_key: Option<TrackKey> = None;
@@ -439,11 +437,14 @@ fn main() {
     let retry_lyrics = Instant::now();
     let line_index = None;
     let (media_tx, media_rx) = std::sync::mpsc::channel();
+    let media_tx = Arc::new(media_tx);
     let timeline_visible = true;
     let media_worker = {
+        let wake = Arc::downgrade(&media_tx);
+        let hwnd = window.hwnd();
         let priority = extract_string_list(&config, "media.priority");
         let tx = tx.clone();
-        std::thread::spawn(move || run_media_worker(priority, media_rx, &tx))
+        std::thread::spawn(move || run_media_worker(priority, media_rx, &tx, wake, hwnd))
     };
     let activations = notifications::Activations::default();
     let desktop_popups = notifications::DesktopPopups::configured(&config, work, target_dpi);
@@ -463,35 +464,15 @@ fn main() {
     }
 
     let knowledge_dir = PathBuf::from("data/knowledge");
-    let mut knowledge_store = KnowledgeStore::open_queue(&knowledge_dir)
-        .inspect_err(|error| {
-            warn!(%error, "could not open knowledge queue");
-        })
-        .ok();
-    if let Some(store) = &mut knowledge_store {
-        if let Err(error) = store.reset_editing() {
-            warn!(%error, "could not clear stale knowledge editor state");
-        }
-        sync_knowledge_views(store, &mut expanded);
-    }
     let knowledge_sync = {
         let tx = tx.clone();
         rt.spawn(sync_queue(
-            knowledge_dir.clone(),
+            knowledge_dir,
             config.clone(),
             move || {
                 let _ = tx.send(AsyncMsg::KnowledgeChanged);
             },
         ))
-    };
-    let (capture_tx, capture_rx) = std::sync::mpsc::channel();
-    let capture_worker = {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            run_capture_worker(knowledge_dir, capture_rx, |summary, saved| {
-                let _ = tx.send(AsyncMsg::Captured(summary, saved));
-            })
-        })
     };
 
     let minimized_for_maximize = false;
@@ -518,7 +499,8 @@ fn main() {
     let last_capture = Instant::now() - Duration::from_secs(10);
     let last_background_change = Instant::now();
     let last_gpu_trim = Instant::now();
-    let needs_gpu_trim = false;
+    // Also retire startup allocations when the island stays completely still.
+    let needs_gpu_trim = true;
     let frames_since_trim: u64 = 0;
     let last_service_poll = Instant::now();
     let last_blocker_scan = None;
@@ -620,6 +602,7 @@ fn main() {
         win_h,
         placement,
         window: &window,
+        composition,
         renderer,
         excluded,
         has_initial_backdrop,
@@ -636,7 +619,8 @@ fn main() {
         rt,
         tx,
         rx,
-        ctrl_tx,
+        ctrl_tx: None,
+        resources: resources::IdleResources::default(),
         clash_snapshot,
         bilibili_bridge,
         bilibili_cache,
@@ -648,6 +632,7 @@ fn main() {
         weather_pending_selection,
         weather_generation,
         weather_worker,
+        weather_wake,
         ledger_path,
         fund_code,
         fund_request_id,
@@ -656,8 +641,8 @@ fn main() {
         simulation_request_id,
         research_report,
         audio,
-        meter,
-        lyrics_service,
+        meter: None,
+        lyrics_service: None,
         lyrics_job,
         lyrics_track,
         lyric_key,
@@ -665,6 +650,7 @@ fn main() {
         retry_lyrics,
         line_index,
         media_tx,
+        playback_request: None,
         timeline_visible,
         media_worker,
         activations,
@@ -675,10 +661,9 @@ fn main() {
         clip_path,
         clip_max,
         clip_store,
-        knowledge_store,
+        knowledge_store: None,
         knowledge_sync,
-        capture_tx,
-        capture_worker,
+        capture_worker: None,
         minimized_for_maximize,
         compact_on_maximize,
         auto_cycle_s,

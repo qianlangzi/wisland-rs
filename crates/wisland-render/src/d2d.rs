@@ -121,6 +121,7 @@ pub struct LiquidGlassRenderer {
     phys_width: u32,
     phys_height: u32,
     partial_present: bool,
+    composition_origin: Option<(u32, u32)>,
 }
 
 impl LiquidGlassRenderer {
@@ -194,6 +195,7 @@ impl LiquidGlassRenderer {
             phys_width: width,
             phys_height: height,
             partial_present: true,
+            composition_origin: None,
         })
     }
 
@@ -259,6 +261,11 @@ impl LiquidGlassRenderer {
         self.home_images.set_launchers(&self.d2d_ctx, keys);
     }
 
+    pub fn release_launcher_icons(&mut self) {
+        self.home_images.launchers = Default::default();
+        self.trim_idle_driver_memory();
+    }
+
     pub fn apply_launcher_icons(
         &mut self,
         decoded: Vec<((String, String), Option<crate::home_images::DecodedIcon>)>,
@@ -315,6 +322,7 @@ impl LiquidGlassRenderer {
             phys_width: width.max(1),
             phys_height: height.max(1),
             partial_present: true,
+            composition_origin: None,
         };
         surface.bind_swapchain_target(96.0)?;
         Ok(surface)
@@ -432,6 +440,7 @@ impl LiquidGlassRenderer {
             phys_width: phys_width.max(1),
             phys_height: phys_height.max(1),
             partial_present: true,
+            composition_origin: None,
         };
         renderer.bind_swapchain_target(96.0)?;
         Ok(renderer)
@@ -597,6 +606,64 @@ impl LiquidGlassRenderer {
         }
     }
 
+    /// Draw a strip of the fixed host window. Keep the old chain visible until
+    /// its replacement has a complete frame, including on bottom/right edges.
+    pub fn render_composed(
+        &mut self,
+        frame: &GlassFrame<'_>,
+        size: (u32, u32),
+        origin: (u32, u32),
+        publish: impl FnOnce(&IDXGISwapChain1, (u32, u32)) -> windows::core::Result<()>,
+    ) -> Result<(), RenderError> {
+        let old_size = (self.phys_width, self.phys_height);
+        let old_origin = self.composition_origin;
+        if size == old_size && Some(origin) == old_origin {
+            return self.render_frame(frame);
+        }
+        let Surface::Gpu { d3d, d2d, .. } = &self.surface else {
+            return Err(RenderError::NotGpu);
+        };
+        let previous = if size != old_size {
+            let device: IDXGIDevice = d3d.cast()?;
+            let factory = unsafe { device.GetAdapter()?.GetParent::<IDXGIFactory6>()? };
+            let next = Surface::Gpu {
+                d3d: d3d.clone(),
+                d2d: d2d.clone(),
+                swap_chain: create_swapchain(&factory, d3d, size.0, size.1)?,
+                target_bitmap: None,
+            };
+            (self.phys_width, self.phys_height) = size;
+            Some(std::mem::replace(&mut self.surface, next))
+        } else {
+            None
+        };
+        self.composition_origin = Some(origin);
+        let result = (|| {
+            if previous.is_some() {
+                self.bind_swapchain_target(96. * frame.dpi_scale)?;
+            }
+            self.render_frame(frame)?;
+            if let Surface::Gpu { swap_chain, .. } = &self.surface {
+                publish(swap_chain, origin)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.composition_origin = old_origin;
+            if let Some(old) = previous {
+                self.surface = old;
+                (self.phys_width, self.phys_height) = old_size;
+                self.bind_swapchain_target(96. * frame.dpi_scale)?;
+            }
+        } else {
+            drop(previous);
+            if size.0 < old_size.0 || size.1 < old_size.1 {
+                self.trim_unused_surfaces();
+            }
+        }
+        result
+    }
+
     pub fn render_frame(&mut self, frame: &GlassFrame<'_>) -> Result<(), RenderError> {
         self.render_update(frame, false, None)
     }
@@ -615,9 +682,12 @@ impl LiquidGlassRenderer {
         // The composition swap chain always presents the entire native buffer.
         let dx = frame.dpi_scale.max(0.5);
         let dy = dx;
+        let (ox, oy) = self.composition_origin.unwrap_or_default();
+        let (tx, ty) = (-(ox as f32) / dx, -(oy as f32) / dy);
         let region = damage
             .filter(|_| {
                 self.partial_present
+                    && (ox, oy) == (0, 0)
                     && !self.is_layered()
                     && !moving
                     && self
@@ -659,7 +729,7 @@ impl LiquidGlassRenderer {
         let (_, geoms) = self.contours.as_ref().expect("frame contours");
         // Reuse the same unified path for the offset shadow and the glass.
         unsafe {
-            self.d2d_ctx.SetTransform(&Matrix3x2::translation(0., 1.5));
+            self.d2d_ctx.SetTransform(&Matrix3x2::translation(tx, ty + 1.5));
         }
         for sg in geoms {
             for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
@@ -678,7 +748,7 @@ impl LiquidGlassRenderer {
         }
 
         unsafe {
-            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+            self.d2d_ctx.SetTransform(&Matrix3x2::translation(tx, ty));
         }
 
         // 2. Blurred backdrop + theme tint fill + vertical sheen + breathing glow clipped to liquid contour
@@ -1126,6 +1196,7 @@ impl LiquidGlassRenderer {
         }
 
         unsafe {
+            self.d2d_ctx.SetTransform(&Matrix3x2::identity());
             if region.is_some() {
                 self.d2d_ctx.PopAxisAlignedClip();
             }
@@ -1166,6 +1237,22 @@ fn composition_swapchain(
     width: u32,
     height: u32,
 ) -> Result<IDXGISwapChain1, RenderError> {
+    let swap_chain = create_swapchain(factory, device, width, height)?;
+    unsafe {
+        let visual: IDCompositionVisual = IUnknown::from_raw_borrowed(&visual)
+            .ok_or(RenderError::NoAdapter)?
+            .cast()?;
+        visual.SetContent(&swap_chain)?;
+    }
+    Ok(swap_chain)
+}
+
+fn create_swapchain(
+    factory: &IDXGIFactory6,
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<IDXGISwapChain1, RenderError> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width.max(1),
         Height: height.max(1),
@@ -1182,14 +1269,7 @@ fn composition_swapchain(
         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
         Flags: 0,
     };
-    unsafe {
-        let swap_chain = factory.CreateSwapChainForComposition(device, &desc, None)?;
-        let visual: IDCompositionVisual = IUnknown::from_raw_borrowed(&visual)
-            .ok_or(RenderError::NoAdapter)?
-            .cast()?;
-        visual.SetContent(&swap_chain)?;
-        Ok(swap_chain)
-    }
+    Ok(unsafe { factory.CreateSwapChainForComposition(device, &desc, None)? })
 }
 
 pub fn probe_adapter_name(pref: GpuPreference) -> Option<String> {
@@ -1318,6 +1398,86 @@ mod layered_tests {
                 (1., 1., 0., 0.)
             );
             assert_eq!((dx, dy), (192., 192.));
+        }
+    }
+
+    #[test]
+    fn composed_strip_reuses_chain_and_recovers_from_failed_publish() {
+        use windows::Win32::Graphics::DirectComposition::{
+            DCompositionCreateDevice, IDCompositionDevice,
+        };
+        let device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(None::<&IDXGIDevice>) }.unwrap();
+        let visual = unsafe { device.CreateVisual() }.unwrap();
+        let mut renderer = unsafe {
+            LiquidGlassRenderer::new_for_composition_visual(
+                visual.as_raw(),
+                480,
+                128,
+                GpuPreference::Software,
+                "",
+            )
+        }
+        .unwrap();
+        let body = RectF {
+            x: 120.,
+            y: 284.,
+            w: 240.,
+            h: 36.,
+        };
+        let paths = IslandPaths {
+            body: anchored_path(body, Edge::Bottom, 13., 18.),
+            ..Default::default()
+        };
+        let palette = *ThemeState::new(ThemeMode::Dark).palette();
+        let frame = GlassFrame {
+            viewport_logical: (480., 320.),
+            dpi_scale: 1.,
+            body_rect: body,
+            paths: &paths,
+            palette,
+            edge: Edge::Bottom,
+            breath_color: palette.text,
+            breath_alpha: 0.,
+            breath_band_px: 0.,
+            use_backdrop: false,
+            compact: None,
+            compact_alpha: 0.,
+            mini_blend: 0.,
+            expanded: None,
+            expanded_alpha: 0.,
+        };
+        let publish = |chain: &IDXGISwapChain1, (_, y): (u32, u32)| unsafe {
+            visual.SetOffsetY2(y as f32)?;
+            visual.SetContent(chain)?;
+            device.Commit()
+        };
+        renderer
+            .render_composed(&frame, (480, 128), (0, 192), publish)
+            .unwrap();
+        let failed = renderer.render_composed(&frame, (480, 320), (0, 0), |_, _| {
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_FAIL,
+            ))
+        });
+        assert!(failed.is_err());
+        assert_eq!(renderer.phys_height, 128);
+        assert_eq!(renderer.composition_origin, Some((0, 192)));
+        for height in [128, 320, 128, 320, 128] {
+            let offset = (0, 320 - height);
+            renderer
+                .render_composed(&frame, (480, height), offset, publish)
+                .unwrap();
+            renderer
+                .render_composed(&frame, (480, height), offset, |_, _| {
+                    panic!("unchanged strip was republished")
+                })
+                .unwrap();
+            let Surface::Gpu { swap_chain, .. } = &renderer.surface else {
+                unreachable!()
+            };
+            let desc = unsafe { swap_chain.GetDesc1() }.unwrap();
+            assert_eq!((desc.Width, desc.Height), (480, height));
         }
     }
 

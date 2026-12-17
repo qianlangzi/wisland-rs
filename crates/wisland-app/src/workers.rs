@@ -79,7 +79,7 @@ pub(crate) fn start_research(
 
 pub(crate) enum AsyncMsg {
     Backdrop(backdrop::Viewport, Option<wisland_win32::CapturedBackdrop>),
-    LauncherIcons(Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
+    LauncherIcons(u64, Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
     Stocks(
         Vec<StockRowView>,
         Vec<wisland_services::stocks::StockAlert>,
@@ -97,8 +97,10 @@ pub(crate) enum AsyncMsg {
     Radios(RadioState),
     Captured(String, bool),
     KnowledgeChanged,
+    KnowledgeReady(u64, Box<wisland_knowledge::KnowledgeStore>),
     KnowledgeHealth(u64, String),
-    Media(wisland_win32::MediaState),
+    Media(Instant, wisland_win32::MediaState),
+    PlaybackFailed(Instant),
     BilibiliSubtitles(crate::bilibili_bridge::BilibiliPayload),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
@@ -244,7 +246,8 @@ pub(crate) enum MediaCommand {
     Priority(Vec<String>),
     Seek { app: String, title: String, ratio: f64 },
     Previous { app: String, title: String },
-    PlayPause { app: String, title: String },
+    PlayPause { app: String, title: String, request: crate::home_state::PlaybackRequest },
+    PlaybackChanged,
     Next { app: String, title: String },
 }
 
@@ -252,13 +255,24 @@ pub(crate) fn run_media_worker(
     mut priority: Vec<String>,
     commands: std::sync::mpsc::Receiver<MediaCommand>,
     changes: &mpsc::UnboundedSender<AsyncMsg>,
+    wake: std::sync::Weak<std::sync::mpsc::Sender<MediaCommand>>,
+    hwnd: isize,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
-    let mut poll_interval = Duration::from_millis(180);
+    let mut next_poll = Instant::now() + Duration::from_millis(180);
     let mut timeline_visible = true;
+    let mut playing = false;
+    let queued = Arc::new(AtomicBool::new(false));
     loop {
-        match commands.recv_timeout(poll_interval) {
+        let mut wait = next_poll.saturating_duration_since(Instant::now());
+        if media.monitoring_cloud_music() {
+            // Sample the cached per-player meter only. No session enumeration,
+            // metadata query, cover decode or redraw on these extra ticks.
+            wait = wait.min(Duration::from_millis(90));
+        }
+        match commands.recv_timeout(wait) {
+            Ok(MediaCommand::PlaybackChanged) => queued.store(false, Ordering::Release),
             Ok(MediaCommand::Timeline(visible)) => timeline_visible = visible,
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
@@ -267,23 +281,42 @@ pub(crate) fn run_media_worker(
             Ok(MediaCommand::Previous { app, title }) => {
                 let _ = media.skip_for(&priority, &app, &title, false);
             }
-            Ok(MediaCommand::PlayPause { app, title }) => {
-                let _ = media.play_pause_for(&priority, &app, &title);
+            Ok(MediaCommand::PlayPause { app, title, request }) => {
+                if !media.set_playing_for(&app, &title, request.playing) {
+                    let _ = changes.send(AsyncMsg::PlaybackFailed(request.at));
+                }
             }
             Ok(MediaCommand::Next { app, title }) => {
                 let _ = media.skip_for(&priority, &app, &title, true);
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if Instant::now() < next_poll && !media.cloud_music_changed(playing) {
+                    continue;
+                }
+            }
         }
+        let sampled = Instant::now();
         let state = media
             .poll_for_display(&priority, timeline_visible)
             .unwrap_or_default();
-        // Keep active playback and direct transport commands responsive.
-        // Idle SMTC scans also enumerate every WASAPI audio session.
-        poll_interval = Duration::from_millis(if state.playing { 250 } else { 650 });
-        if changes.send(AsyncMsg::Media(state)).is_err() {
+        let sender = wake.clone();
+        let notified = queued.clone();
+        media.watch_playback(move || {
+            if let Some(tx) = sender.upgrade()
+                && !notified.swap(true, Ordering::AcqRel)
+            {
+                let _ = tx.send(MediaCommand::PlaybackChanged);
+            }
+        });
+        let redraw = playing != state.playing;
+        playing = state.playing;
+        next_poll = Instant::now() + Duration::from_millis(if playing { 250 } else { 650 });
+        if changes.send(AsyncMsg::Media(sampled, state)).is_err() {
             return;
+        }
+        if redraw {
+            wisland_win32::IslandWindow::wake_for_redraw(hwnd);
         }
     }
 }
@@ -453,30 +486,38 @@ pub(crate) fn spawn_notifications(
     }
 }
 
-pub(crate) fn configured_lyrics(config: &Config) -> Option<Arc<LyricsService>> {
-    config.get_bool("media.lyrics").unwrap_or(true).then(|| {
-        Arc::new(LyricsService::configured(
-            config
-                .get_str("media.lyrics_sources")
-                .unwrap_or("kugou,netease,lrclib")
-                .split(','),
-            config
-                .get_str("media.lyrics_custom_url")
-                .unwrap_or_default(),
-        ))
-    })
+fn configured_lyrics(config: &Config) -> Arc<LyricsService> {
+    Arc::new(LyricsService::configured(
+        config
+            .get_str("media.lyrics_sources")
+            .unwrap_or("kugou,netease,lrclib")
+            .split(','),
+        config
+            .get_str("media.lyrics_custom_url")
+            .unwrap_or_default(),
+    ))
 }
 
 #[derive(Default)]
-pub(crate) struct StocksWake {
+pub(crate) struct PageWake {
     visible: AtomicBool,
     notify: Notify,
 }
 
-impl StocksWake {
+impl PageWake {
     pub(crate) fn set_visible(&self, active: bool) {
-        if self.visible.swap(active, Ordering::Relaxed) != active && active {
-            self.notify.notify_one();
+        // Only the UI thread writes this flag. Avoid an atomic exchange every frame.
+        if self.is_visible() != active {
+            self.visible.store(active, Ordering::Relaxed);
+            if active {
+                self.notify.notify_one();
+            }
+        }
+    }
+
+    pub(crate) async fn wait_visible(&self) {
+        while !self.is_visible() {
+            self.notify.notified().await;
         }
     }
 
@@ -489,7 +530,7 @@ pub(crate) fn spawn_stocks(
     rt: &tokio::runtime::Runtime,
     config: &Config,
     enabled: bool,
-    wake: &Arc<StocksWake>,
+    wake: &Arc<PageWake>,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
 ) -> tokio::task::JoinHandle<()> {
     let watchlist = extract_string_list(&config, "stocks.watchlist");
@@ -501,13 +542,33 @@ pub(crate) fn spawn_stocks(
         if !enabled || watchlist.is_empty() {
             return;
         }
-        let Ok(svc) = StockService::new() else { return };
+        let alerts_enabled = stock_alerts::enabled(&settings, &watchlist);
+        if !alerts_enabled {
+            wake.wait_visible().await;
+        }
         let alert_path = PathBuf::from("data/stock_alerts.json");
         let mut history = stock_alerts::AlertHistory::read(&alert_path)
             .inspect_err(|error| warn!(%error, "could not read stock alerts"))
             .ok();
         loop {
             let clock = chrono::Utc::now();
+            let trading = ["a", "hk", "us"]
+                .into_iter()
+                .any(|market| stock_alerts::active_day(market, clock).is_some());
+            if !wake.is_visible() {
+                if !alerts_enabled {
+                    wake.wait_visible().await;
+                    continue;
+                }
+                if !trading {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                        _ = wake.wait_visible() => {}
+                    }
+                    continue;
+                }
+            }
+            let Ok(svc) = StockService::new() else { return };
             if let Ok(quotes) = svc.fetch_quotes(&watchlist).await {
                 let alerts = if let Some(history) = &mut history {
                     let alerts = history.evaluate(&quotes, &settings, clock);
@@ -542,9 +603,7 @@ pub(crate) fn spawn_stocks(
                 ];
                 let _ = tx.send(AsyncMsg::Stocks(rows, alerts, statuses));
             }
-            let trading = ["a", "hk", "us"]
-                .into_iter()
-                .any(|market| stock_alerts::active_day(market, clock).is_some());
+            drop(svc);
             let delay = Duration::from_secs(if !trading {
                 interval_s.max(60)
             } else if wake.is_visible() {
@@ -562,6 +621,37 @@ pub(crate) fn spawn_stocks(
 
 
 impl AppState<'_> {
+    pub(crate) fn request_playback(&mut self, app: String, title: String, now: Instant) {
+        let playing = !self.compact.media_playing;
+        let request = crate::home_state::PlaybackRequest { at: now, playing };
+        if self.media_tx.send(MediaCommand::PlayPause { app, title, request }).is_err() {
+            return;
+        }
+        self.playback_request = Some(request);
+        self.compact.media_playing = playing;
+        self.expanded.home.media_playing = playing;
+        self.media_timeline.set_playing(playing, now);
+        if playing {
+            self.suppress_media_auto_show = false;
+            self.resume_until = None;
+        } else {
+            self.resume_until = Some(now + Duration::from_secs(6));
+        }
+        self.dirty = true;
+    }
+
+    fn fetch_lyrics(&mut self, key: TrackKey) {
+        let service = self.lyrics_service
+            .get_or_insert_with(|| configured_lyrics(&self.config))
+            .clone();
+        let generation = self.lyric_generation;
+        let tx = self.tx.clone();
+        self.lyrics_job = Some(self.rt.spawn(async move {
+            let track = service.fetch_key(key).await;
+            let _ = tx.send(AsyncMsg::Lyrics(generation, track));
+        }));
+    }
+
     pub(crate) fn drain_async_messages(&mut self, now: Instant) {
     // Drain async background messages (Stocks / Weather / Translate / Clash)
     while let Ok(msg) = self.rx.try_recv() {
@@ -593,7 +683,10 @@ impl AppState<'_> {
                     }
                 }
             }
-            AsyncMsg::LauncherIcons(decoded) => {
+            AsyncMsg::LauncherIcons(generation, decoded) => {
+                if generation != self.resources.launcher_generation || self.launcher_icons_pending {
+                    continue;
+                }
                 self.renderer.apply_launcher_icons(decoded);
                 self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;
             }
@@ -924,6 +1017,14 @@ impl AppState<'_> {
                     settings.status(status);
                 }
             }
+            AsyncMsg::KnowledgeReady(generation, store) => {
+                if generation == self.resources.knowledge_generation {
+                    sync_knowledge_views(&store, &mut self.expanded);
+                    self.knowledge_store = Some(*store);
+                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
+                    tracing::debug!("loaded knowledge cards");
+                }
+            }
             AsyncMsg::KnowledgeChanged => {
                 if let Some(store) = &self.knowledge_store {
                     sync_knowledge_views(store, &mut self.expanded);
@@ -951,7 +1052,7 @@ impl AppState<'_> {
                         self.dirty = true;
                     } else if self.lyrics_track.is_none()
                         && self.lyrics_job.is_none()
-                        && let Some(service) = &self.lyrics_service
+                        && self.config.get_bool("media.lyrics").unwrap_or(true)
                     {
                         let (song, artist) = crate::bilibili_bridge::clean_bilibili_title(
                             &payload.title,
@@ -965,13 +1066,7 @@ impl AppState<'_> {
                                 "",
                                 payload.duration_s,
                             );
-                            let service = Arc::clone(service);
-                            let generation = self.lyric_generation;
-                            let tx = self.tx.clone();
-                            self.lyrics_job = Some(self.rt.spawn(async move {
-                                let track = service.fetch_key(clean_key).await;
-                                let _ = tx.send(AsyncMsg::Lyrics(generation, track));
-                            }));
+                            self.fetch_lyrics(clean_key);
                         }
                     }
                 }
@@ -985,7 +1080,17 @@ impl AppState<'_> {
                     self.dirty = true;
                 }
             }
-            AsyncMsg::Media(m) => {
+            AsyncMsg::PlaybackFailed(at) => {
+                if self.playback_request.is_some_and(|pending| pending.at == at) {
+                    self.playback_request = None;
+                }
+            }
+            AsyncMsg::Media(sampled, mut m) => {
+                m.playing = crate::home_state::PlaybackRequest::reconcile(
+                    &mut self.playback_request,
+                    self.media_app_id == m.app_id && self.compact.media_title == m.title,
+                    sampled, m.playing, m.app_id.eq_ignore_ascii_case("cloudmusic.exe"),
+                );
                 let was_playing = self.compact.media_playing;
                 if m.playing
                     && (!was_playing
@@ -1051,7 +1156,7 @@ impl AppState<'_> {
                 if self.lyrics_track.is_none()
                     && self.lyrics_job.is_none()
                     && now >= self.retry_lyrics
-                    && let Some(service) = &self.lyrics_service
+                    && self.config.get_bool("media.lyrics").unwrap_or(true)
                 {
                     let fetch_key = if m.supports_lyrics() {
                         Some(key)
@@ -1074,13 +1179,7 @@ impl AppState<'_> {
                         None
                     };
                     if let Some(fetch_key) = fetch_key {
-                        let service = Arc::clone(service);
-                        let generation = self.lyric_generation;
-                        let tx = self.tx.clone();
-                        self.lyrics_job = Some(self.rt.spawn(async move {
-                            let track = service.fetch_key(fetch_key).await;
-                            let _ = tx.send(AsyncMsg::Lyrics(generation, track));
-                        }));
+                        self.fetch_lyrics(fetch_key);
                     }
                 }
                 let new_pos = self.media_timeline.current_position(now);
@@ -1285,5 +1384,26 @@ impl AppState<'_> {
         }
     }
 
+    }
+}
+
+#[cfg(test)]
+mod demand_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hidden_page_waits_for_actual_visibility_even_after_a_quick_visit() {
+        let wake = PageWake::default();
+        wake.set_visible(true);
+        wake.set_visible(false);
+        let wait = wake.wait_visible();
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("stale notification started a hidden worker"),
+            _ = tokio::task::yield_now() => {}
+        }
+        wake.set_visible(true);
+        tokio::time::timeout(Duration::from_secs(1), wait).await.unwrap();
     }
 }

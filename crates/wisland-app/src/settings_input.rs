@@ -973,8 +973,17 @@ pub fn apply(
                 || (next.get_bool("knowledge.ssh_enabled") == Some(true)
                     && ["knowledge.ssh_remote_port", "knowledge.ssh_host", "knowledge.ssh_port"]
                         .iter().any(|key| config.get(key) != next.get(key))))
-            && let Some(store) = knowledge
         {
+            // The UI queue may never have been opened, or may have been evicted.
+            // Changing servers must still hold pending uploads before saving.
+            let temporary;
+            let store = if let Some(store) = knowledge {
+                store
+            } else {
+                temporary = wisland_knowledge::KnowledgeStore::open_queue(Path::new("data/knowledge"))
+                    .map_err(|error| format!("无法检查待上传的知识库队列：{error}"))?;
+                &temporary
+            };
             let mut written = false;
             if let Err(error) = store.hold_pending_while(|| {
                 save()?;

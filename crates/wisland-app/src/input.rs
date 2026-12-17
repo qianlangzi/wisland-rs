@@ -87,16 +87,13 @@ impl PointerPress {
         release: Option<PlayTarget>,
         app: &str,
         title: &str,
-    ) -> Option<MediaCommand> {
+    ) -> Option<(String, String)> {
         let (target, pressed_app, pressed_title) = self.play?;
         (release == Some(target)
             && !pressed_app.is_empty()
             && pressed_app == app
             && pressed_title == title)
-            .then_some(MediaCommand::PlayPause {
-                app: pressed_app,
-                title: pressed_title,
-            })
+            .then_some((pressed_app, pressed_title))
     }
 }
 
@@ -305,7 +302,7 @@ mod pointer_tests {
         );
         assert!(
             matches!(press(Some(PlayTarget::Compact)).play_command(Some(PlayTarget::Compact), "app", "song"),
-            Some(MediaCommand::PlayPause { app, title }) if app == "app" && title == "song")
+            Some((app, title)) if app == "app" && title == "song")
         );
     }
 }
@@ -460,7 +457,7 @@ impl AppState<'_> {
                             false,
                         ));
                     } else {
-                        let _ = self.capture_tx.send(CaptureRequest::new(materials, &self.config));
+                        self.queue_capture(CaptureRequest::new(materials, &self.config));
                     }
                 }
                 _ => {}
@@ -468,10 +465,10 @@ impl AppState<'_> {
             WinEvent::TrayCommand { id } => self.handle_tray_command(id),
             WinEvent::FilesDropped(paths) => {
                 let materials = paths.into_iter().map(Material::File).collect();
-                let _ = self.capture_tx.send(CaptureRequest::new(materials, &self.config));
+                self.queue_capture(CaptureRequest::new(materials, &self.config));
             }
             WinEvent::TextDropped(text) => {
-                let _ = self.capture_tx.send(CaptureRequest::new(vec![Material::Text(text)], &self.config));
+                self.queue_capture(CaptureRequest::new(vec![Material::Text(text)], &self.config));
             }
             WinEvent::MouseWheel { delta, .. } if !self.geom.expanded && delta != 0.0 => {
                 let previous = self.compact.mode;
@@ -1081,11 +1078,11 @@ impl AppState<'_> {
                 };
                 if press.play.is_some() {
                     let capsule=press.compact_play();
-                    if let Some(command) =
+                    if let Some((app, title)) =
                         press.play_command(release, &self.media_app_id, &self.compact.media_title)
                     {
                         if capsule {self.resume_until=Some(now+Duration::from_secs(4));}
-                        let _ = self.media_tx.send(command);
+                        self.request_playback(app, title, now);
                     }
                     continue;
                 }
@@ -1229,10 +1226,9 @@ impl AppState<'_> {
                                     });
                                 }
                                 HomeTarget::Play => {
-                                    let _ = self.media_tx.send(MediaCommand::PlayPause {
-                                        app: self.media_app_id.clone(),
-                                        title: self.compact.media_title.clone(),
-                                    });
+                                    self.request_playback(
+                                        self.media_app_id.clone(), self.compact.media_title.clone(), now,
+                                    );
                                 }
                                 HomeTarget::Next => {
                                     let _ = self.media_tx.send(MediaCommand::Next {
@@ -1927,8 +1923,10 @@ impl AppState<'_> {
             WinEvent::DpiChanged { scale: new_dpi } => {
                 self.display_hz = self.window.refresh_hz().clamp(24, 1000);
                 self.interaction_period = animation_period(self.display_hz);
-                let (pw, ph) = self.window.physical_size();
-                self.renderer.resize(pw, ph, new_dpi);
+                if self.renderer.is_layered() {
+                    let (pw, ph) = self.window.physical_size();
+                    self.renderer.resize(pw, ph, new_dpi);
+                }
                 self.dirty = true;
             }
             WinEvent::ShellFlash { hwnd } => {

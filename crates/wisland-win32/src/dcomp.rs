@@ -6,7 +6,7 @@ use windows::Win32::{
         DirectComposition::{
             DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
         },
-        Dxgi::IDXGIDevice,
+        Dxgi::{IDXGIDevice, IDXGISwapChain1},
     },
 };
 use windows::core::Interface;
@@ -42,5 +42,19 @@ impl DirectCompositionHost {
 
     pub fn commit(&self) -> Result<(), Win32Error> {
         unsafe { self.device.Commit() }.map_err(Into::into)
+    }
+
+    /// Publish the first completed frame and its pixel offset in one DComp transaction.
+    pub fn present_at(
+        &self,
+        chain: &IDXGISwapChain1,
+        (x, y): (u32, u32),
+    ) -> windows::core::Result<()> {
+        unsafe {
+            self.visual.SetOffsetX2(x as f32)?;
+            self.visual.SetOffsetY2(y as f32)?;
+            self.visual.SetContent(chain)?;
+            self.device.Commit()
+        }
     }
 }

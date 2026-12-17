@@ -329,6 +329,31 @@ impl PomodoroTimer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PlaybackRequest {
+    pub at: Instant,
+    pub playing: bool,
+}
+
+impl PlaybackRequest {
+    /// Ignore samples already in flight at click time and give the player a bounded
+    /// window to acknowledge. Never apply an old request to a different track.
+    pub fn reconcile(
+        pending: &mut Option<Self>, same_track: bool, sampled: Instant, reported: bool,
+        cloud_music: bool,
+    ) -> bool {
+        let Some(request) = *pending else { return reported };
+        let grace = if cloud_music { 5000 } else { 900 };
+        if same_track && (sampled < request.at || (reported != request.playing
+            && sampled.duration_since(request.at) < Duration::from_millis(grace)))
+        {
+            return request.playing;
+        }
+        *pending = None;
+        reported
+    }
+}
+
 pub struct MediaTimeline {
     position_s: f64,
     duration_s: f64,
@@ -377,6 +402,14 @@ impl MediaTimeline {
         self.can_seek = media.can_seek && self.duration_s > 0.0;
         self.playing = media.playing && media.position_known;
         self.stamp = sampled;
+    }
+
+    pub fn set_playing(&mut self, playing: bool, now: Instant) {
+        if let Some(pos) = self.current_position(now) {
+            self.position_s = pos;
+            self.stamp = now;
+            self.playing = playing;
+        }
     }
 
     pub fn optimistic_seek(&mut self, ratio: f64, now: Instant) {
@@ -567,6 +600,47 @@ mod tests {
             assert_ne!(frame.mood, prev);
             prev = frame.mood;
         }
+    }
+
+    #[test]
+    fn the_latest_playback_click_survives_stale_samples_until_confirmed() {
+        let at = Instant::now();
+        let mut request = Some(PlaybackRequest { at, playing: true });
+        let earlier = at - Duration::from_millis(20);
+        assert!(PlaybackRequest::reconcile(&mut request, true, earlier, true, true));
+        assert!(request.is_some());
+        let later = at + Duration::from_secs(2);
+        assert!(PlaybackRequest::reconcile(&mut request, true, later, false, true));
+        assert!(PlaybackRequest::reconcile(&mut request, true, later, true, true));
+        assert!(request.is_none());
+    }
+
+    #[test]
+    fn a_track_change_or_timeout_ends_optimistic_playback() {
+        let at = Instant::now();
+        let mut request = Some(PlaybackRequest { at, playing: false });
+        assert!(PlaybackRequest::reconcile(&mut request, false, at, true, true));
+        assert!(request.is_none());
+        let mut request = Some(PlaybackRequest { at, playing: false });
+        let late = at + Duration::from_secs(6);
+        assert!(PlaybackRequest::reconcile(&mut request, true, late, true, true));
+        assert!(request.is_none());
+    }
+
+    #[test]
+    fn clicking_pause_freezes_the_timeline_before_the_next_media_poll() {
+        let at = Instant::now();
+        let mut clock = MediaTimeline::new(at);
+        clock.update(&MediaState {
+            playing: true,
+            position_s: 10.,
+            position_known: true,
+            ..Default::default()
+        }, at, true);
+        clock.set_playing(false, at + Duration::from_millis(500));
+        assert_eq!(clock.current_position(at + Duration::from_secs(2)), Some(10.5));
+        clock.set_playing(true, at + Duration::from_secs(2));
+        assert_eq!(clock.current_position(at + Duration::from_secs(3)), Some(11.5));
     }
 
     #[test]

@@ -36,7 +36,7 @@ impl AppState<'_> {
             ControlAction::Brightness(ratio) => {
                 let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u32;
                 self.expanded.m4.brightness_pct = Some(pct);
-                let _ = self.ctrl_tx.send(ControlCommand::SetBrightness(pct));
+                self.send_control(ControlCommand::SetBrightness(pct));
                 self.dirty = true;
             }
             ControlAction::ClashOpen => {
@@ -46,7 +46,7 @@ impl AppState<'_> {
             }
             ControlAction::ClashMode(mode) => {
                 self.expanded.m4.clash_mode = mode.to_owned();
-                let _ = self.ctrl_tx.send(ControlCommand::SetMode(mode));
+                self.send_control(ControlCommand::SetMode(mode));
                 self.dirty = true;
             }
             ControlAction::ClashNodeMenu => {
@@ -84,13 +84,13 @@ impl AppState<'_> {
                     });
                     if let Some(choice) = self.window.choose_menu(&items) {
                         if choice == delay_id {
-                            let _ = self.ctrl_tx.send(ControlCommand::TestDelay(
+                            self.send_control(ControlCommand::TestDelay(
                                 self.clash_snapshot.node.clone(),
                             ));
                         } else if let Some(node) =
                             self.clash_snapshot.nodes.get((choice - 1) as usize)
                         {
-                            let _ = self.ctrl_tx.send(ControlCommand::SelectNode(
+                            self.send_control(ControlCommand::SelectNode(
                                 self.clash_snapshot.group.clone(),
                                 node.clone(),
                             ));
@@ -102,7 +102,7 @@ impl AppState<'_> {
                 if self.expanded.m4.wifi_available {
                     let next = !self.expanded.m4.wifi_on;
                     self.expanded.m4.wifi_on = next;
-                    let _ = self.ctrl_tx.send(ControlCommand::SetWifi(next));
+                    self.send_control(ControlCommand::SetWifi(next));
                     self.dirty = true;
                 } else {
                     let _ = launch_app("ms-settings:network-wifi");
@@ -112,7 +112,7 @@ impl AppState<'_> {
                 if self.expanded.m4.bt_available {
                     let next = !self.expanded.m4.bt_on;
                     self.expanded.m4.bt_on = next;
-                    let _ = self.ctrl_tx.send(ControlCommand::SetBluetooth(next));
+                    self.send_control(ControlCommand::SetBluetooth(next));
                     self.dirty = true;
                 } else {
                     let _ = launch_app("ms-settings:bluetooth");
@@ -122,13 +122,13 @@ impl AppState<'_> {
                 let next = !self.expanded.m4.clash_sysproxy;
                 let port = self.config.get_u64("clash.proxy_port").unwrap_or(7897) as u16;
                 self.expanded.m4.clash_sysproxy = next;
-                let _ = self.ctrl_tx.send(ControlCommand::SetSysProxy(next, port));
+                self.send_control(ControlCommand::SetSysProxy(next, port));
                 self.dirty = true;
             }
             ControlAction::ToggleTun => {
                 let next = !self.expanded.m4.clash_tun;
                 self.expanded.m4.clash_tun = next;
-                let _ = self.ctrl_tx.send(ControlCommand::SetTun(next));
+                self.send_control(ControlCommand::SetTun(next));
                 self.dirty = true;
             }
             ControlAction::OpenDownloads => {

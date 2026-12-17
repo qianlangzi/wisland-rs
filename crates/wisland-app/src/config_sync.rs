@@ -28,7 +28,7 @@ use crate::settings_input;
 use crate::settings_panel::{PanelAction, SettingsPanel};
 use crate::translation;
 use crate::weather_ui;
-use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, configured_lyrics, spawn_notifications, spawn_stocks};
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, spawn_notifications, spawn_stocks};
 
 pub(crate) fn secondary_surface(
     renderer: &LiquidGlassRenderer,
@@ -767,7 +767,7 @@ impl AppState<'_> {
                 if let Some(job) = self.lyrics_job.take() {
                     job.abort();
                 }
-                self.lyrics_service = configured_lyrics(&self.config);
+                self.lyrics_service = None;
                 self.lyric_generation += 1;
                 self.lyric_key = None;
                 self.lyrics_track = None;
@@ -841,12 +841,12 @@ impl AppState<'_> {
         if changed("clipboard.max") {
             self.clip_max = self.config.get_u64("clipboard.max").unwrap_or(10) as usize;
         }
-        if changed("clash") {
+        if changed("clash") && let Some(ctrl_tx) = &self.ctrl_tx {
             let next_dir = self.config
                 .get_str("clash.config_dir")
                 .map(|dir| PathBuf::from(expand_env_vars(dir)))
                 .unwrap_or_default();
-            let _ = self.ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
+            let _ = ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
         }
         if changed("knowledge") {
             self.knowledge_sync.abort();
@@ -903,6 +903,7 @@ impl AppState<'_> {
             &mut self.compact,
         );
         self.weather_worker = self.rt.spawn(weather_ui::run_weather_worker(
+            self.weather_wake.clone(),
             self.config.clone(),
             self.weather_cities.clone(),
             self.weather_generation,
