@@ -273,19 +273,87 @@ pub async fn resolve_city(query: &str) -> Result<Value, String> {
     if query.is_empty() || query.chars().count() > 80 {
         return Err("请填写有效的城市名称或经纬度".into());
     }
-    let (lat, lon) = if query
+    let (resolved_name, lat, lon) = if query
         .split_once([',', '，'])
         .is_some_and(|(a, b)| a.trim().parse::<f64>().is_ok() && b.trim().parse::<f64>().is_ok())
     {
-        parse_coordinates(query)?.ok_or("坐标为空")?
+        let (lat, lon) = parse_coordinates(query)?.ok_or("坐标为空")?;
+        (query.to_owned(), lat, lon)
     } else {
+        if !is_valid_city_query(query) {
+            return Err(format!("「{query}」不是有效的城市名称"));
+        }
         let client = ClientWeather::new().ok_or("无法创建天气连接")?;
         client
-            .geocode(query)
+            .geocode_place(query)
             .await
-            .ok_or_else(|| format!("找不到城市「{query}」"))?
+            .ok_or_else(|| format!("找不到城市「{query}」，请输入具体的城市或区县名"))?
     };
-    Ok(json!({"name":query,"lat":lat,"lon":lon}))
+    Ok(json!({"name":resolved_name,"lat":lat,"lon":lon}))
+}
+
+fn is_valid_city_query(query: &str) -> bool {
+    let mut has_alpha = false;
+    for ch in query.chars() {
+        if ch.is_control() {
+            return false;
+        }
+        if ch.is_alphabetic() {
+            has_alpha = true;
+        }
+    }
+    has_alpha
+}
+
+fn pick_open_meteo_city(value: &Value) -> Option<(String, f64, f64)> {
+    let results = value.get("results")?.as_array()?;
+    for place in results {
+        let code = place
+            .get("feature_code")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_populated = code.starts_with("PPL") && !matches!(code, "PPLQ" | "PPLH");
+        let is_admin = matches!(code, "ADM1" | "ADM2" | "ADM3" | "ADM4");
+        if !is_populated && !is_admin {
+            continue;
+        }
+        let name = place
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if let Some((lat, lon)) = place["latitude"].as_f64().zip(place["longitude"].as_f64()) {
+            return Some((name.to_owned(), lat, lon));
+        }
+    }
+    None
+}
+
+fn pick_photon_city(value: &Value, fallback_name: &str) -> Option<(String, f64, f64)> {
+    let features = value.get("features")?.as_array()?;
+    for feature in features {
+        let props = feature.get("properties")?;
+        let place_type = props
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !matches!(
+            place_type,
+            "city" | "town" | "village" | "county" | "district" | "locality" | "borough" | "suburb"
+        ) {
+            continue;
+        }
+        let pair = feature.pointer("/geometry/coordinates")?;
+        let (lat, lon) = pair[1].as_f64().zip(pair[0].as_f64())?;
+        let name = props
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_name);
+        return Some((name.to_owned(), lat, lon));
+    }
+    None
 }
 
 pub fn sync_views(
@@ -447,14 +515,21 @@ impl ClientWeather {
     }
 
     async fn geocode(&self, name: &str) -> Option<(f64, f64)> {
+        self.geocode_place(name).await.map(|(_, lat, lon)| (lat, lon))
+    }
+
+    async fn geocode_place(&self, name: &str) -> Option<(String, f64, f64)> {
         if name == "上海" || name.eq_ignore_ascii_case("shanghai") {
-            return Some((31.2304, 121.4737));
+            return Some(("上海".to_owned(), 31.2304, 121.4737));
+        }
+        if !is_valid_city_query(name) {
+            return None;
         }
         let response = async {
             let value: Value = self
                 .0
                 .get("https://geocoding-api.open-meteo.com/v1/search")
-                .query(&[("name", name), ("count", "1"), ("language", "zh")])
+                .query(&[("name", name), ("count", "5"), ("language", "zh")])
                 .send()
                 .await
                 .ok()?
@@ -463,8 +538,7 @@ impl ClientWeather {
                 .json()
                 .await
                 .ok()?;
-            let place = value.pointer("/results/0")?;
-            place["latitude"].as_f64().zip(place["longitude"].as_f64())
+            pick_open_meteo_city(&value)
         }
         .await;
         if response.is_some() {
@@ -473,7 +547,7 @@ impl ClientWeather {
         let value: Value = self
             .0
             .get("https://photon.komoot.io/api/")
-            .query(&[("q", name), ("limit", "1")])
+            .query(&[("q", name), ("limit", "5")])
             .send()
             .await
             .ok()?
@@ -482,8 +556,7 @@ impl ClientWeather {
             .json()
             .await
             .ok()?;
-        let pair = value.pointer("/features/0/geometry/coordinates")?;
-        pair[1].as_f64().zip(pair[0].as_f64())
+        pick_photon_city(&value, name)
     }
 
     async fn report(&self, config: &Config, (lat, lon): (f64, f64)) -> Option<WeatherReport> {
@@ -687,5 +760,50 @@ mod tests {
             Some((30.25, 120.17))
         );
         assert!(parse_coordinates("120,30").is_err());
+    }
+
+    #[test]
+    fn geocode_filters_out_numbers_countries_and_non_city_pois() {
+        assert!(!is_valid_city_query("666"));
+        assert!(!is_valid_city_query("12345"));
+        assert!(!is_valid_city_query("!!!"));
+        assert!(is_valid_city_query("石家庄"));
+        assert!(is_valid_city_query("Tokyo"));
+
+        let country_only = json!({
+            "results": [
+                {"name": "中国", "feature_code": "PCLI", "latitude": 35.0, "longitude": 105.0}
+            ]
+        });
+        assert!(pick_open_meteo_city(&country_only).is_none());
+
+        let mixed = json!({
+            "results": [
+                {"name": "中国", "feature_code": "PCLI", "latitude": 35.0, "longitude": 105.0},
+                {"name": "石家庄", "feature_code": "PPLA", "latitude": 38.04, "longitude": 114.51}
+            ]
+        });
+        assert_eq!(
+            pick_open_meteo_city(&mixed),
+            Some(("石家庄".to_owned(), 38.04, 114.51))
+        );
+
+        let photon_junk = json!({
+            "features": [
+                {"properties": {"type": "house", "name": "666"}, "geometry": {"coordinates": [1.0, 2.0]}},
+                {"properties": {"type": "country", "name": "Foo"}, "geometry": {"coordinates": [3.0, 4.0]}}
+            ]
+        });
+        assert!(pick_photon_city(&photon_junk, "666").is_none());
+
+        let photon_city = json!({
+            "features": [
+                {"properties": {"type": "city", "name": "苏州"}, "geometry": {"coordinates": [120.62, 31.30]}}
+            ]
+        });
+        assert_eq!(
+            pick_photon_city(&photon_city, "苏州"),
+            Some(("苏州".to_owned(), 31.30, 120.62))
+        );
     }
 }
