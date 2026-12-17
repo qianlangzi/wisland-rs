@@ -463,14 +463,54 @@ fn build_category_rows(
     if selected == "plugins" {
         let hidden = crate::config_sync::extract_string_list(cfg, "island.hidden_tabs");
         let mut out = Vec::new();
+
+        let mut install_row = row(
+            "!install_plugin",
+            "安装外部插件",
+            "选择 manifest.json".into(),
+            true,
+        );
+        install_row.group = "外部插件管理".into();
+        install_row.description =
+            "选择插件目录中的 manifest.json，验证后立即热加载到导航栏，无需重启。".into();
+        install_row.control = SettingControl::Action;
+        out.push((install_row, "install 安装 导入 外部插件 rhai manifest".into()));
+
+        let ext_count = view.plugins.iter().filter(|m| m.external).count();
+        let mut uninstall_row = row(
+            "!uninstall_plugin",
+            "卸载外部插件",
+            format!("{ext_count} 个可卸载"),
+            true,
+        );
+        uninstall_row.group = "外部插件管理".into();
+        uninstall_row.description =
+            "彻底删除已安装的外部插件目录并立即从导航栏移除。".into();
+        uninstall_row.control = SettingControl::Action;
+        out.push((uninstall_row, "uninstall remove 删除 卸载 外部插件".into()));
+
+        let mut reload_row = row("!reload_plugins", "重新加载外部插件", "热重载".into(), true);
+        reload_row.group = "外部插件管理".into();
+        reload_row.description =
+            "重新扫描并加载 plugins/ 下的脚本插件，修改代码后无需重启即可生效。".into();
+        reload_row.control = SettingControl::Action;
+        out.push((reload_row, "reload 刷新 热重载 脚本".into()));
+
+        let mut open_dir = row("!open_plugins_dir", "打开 plugins 目录", "打开".into(), true);
+        open_dir.group = "外部插件管理".into();
+        open_dir.description = "在资源管理器中查看外部插件存放目录。".into();
+        open_dir.control = SettingControl::Action;
+        out.push((open_dir, "folder 目录 文件夹 plugins".into()));
+
         if view.plugins.is_empty() {
             let mut empty = row("", "暂未注册插件", "0 个".into(), false);
             empty.group = "已安装插件".into();
-            empty.description = "目前没有编译注册的外部功能插件。".into();
+            empty.description = "点击上方「安装外部插件」添加新功能。".into();
             out.push((empty, "plugin 插件 扩展".into()));
         } else {
             for meta in &view.plugins {
                 let enabled = !hidden.iter().any(|h| h == meta.id);
+                let kind_tag = if meta.external { "外部插件" } else { "内置插件" };
                 let mut item = row(
                     &format!("!plugin_toggle:{}", meta.id),
                     &format!("{}  ({})", meta.name, meta.id),
@@ -479,19 +519,22 @@ fn build_category_rows(
                 );
                 item.group = "已安装插件".into();
                 item.description = format!(
-                    "v{} · {} — {}",
+                    "[{kind_tag}] v{} · {} — {}",
                     meta.version, meta.author, meta.description
                 );
                 item.control = SettingControl::Toggle(enabled);
-                let extra = format!("{} {} {} {}", meta.id, meta.name, meta.author, meta.description);
+                let extra = format!(
+                    "{} {} {} {} {}",
+                    meta.id, meta.name, meta.author, meta.description, kind_tag
+                );
                 out.push((item, extra));
             }
         }
         let mut guide = row("!open_plugin_guide", "打开插件开发指南", "打开".into(), true);
         guide.group = "开发者工具".into();
-        guide.description = "查看 docs/PLUGIN_DEV.md，了解如何使用 wisland-sdk 新增功能插件。".into();
+        guide.description = "查看 docs/PLUGIN_DEV.md，了解如何编写热插拔 Rhai 插件或源码插件。".into();
         guide.control = SettingControl::Action;
-        out.push((guide, "sdk plugin 二创 文档 开发指南".into()));
+        out.push((guide, "sdk plugin 二创 文档 开发指南 rhai".into()));
         return out;
     }
     let mut group = "";
@@ -789,6 +832,13 @@ pub fn edit(
         "!bilibili_bridge_setup" => {
             if !launch_app(crate::bilibili_bridge::BRIDGE_URL) {
                 return Err("无法打开 B 站字幕脚本引导页".into());
+            }
+        }
+        "!open_plugins_dir" => {
+            let dir = crate::plugin_runtime::plugins_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if !launch_app(&dir.to_string_lossy()) {
+                return Err("无法打开 plugins 目录".into());
             }
         }
         "!open_plugin_guide" => {
@@ -1401,17 +1451,26 @@ mod tests {
     #[test]
     fn plugins_category_and_deep_search_match_inner_settings() {
         let cfg = Config::default();
-        let mgr = crate::plugins::PluginManager::with_default_plugins();
+        let sample_meta = wisland_sdk::PluginMeta {
+            id: "sample",
+            name: "饮水打卡".into(),
+            glyph: wisland_sdk::Glyphs::BOLT,
+            preferred_height: 220.0,
+            description: "测试饮水提醒插件".into(),
+            version: "0.1.0".into(),
+            author: "Test".into(),
+            external: true,
+        };
         let mut view = SettingsViewState {
             category_idx: SETTINGS_CATEGORIES
                 .iter()
                 .position(|c| c.0 == "plugins")
                 .unwrap(),
-            plugins: mgr.metas(),
+            plugins: vec![sample_meta],
             ..Default::default()
         };
         sync(None, &cfg, &mut view);
-        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:habit"));
+        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:sample"));
 
         // Deep search matches inner description / option labels across categories.
         view.search = "WARP".into();
@@ -1422,7 +1481,7 @@ mod tests {
         // Deep search matches plugin name & description.
         view.search = "饮水".into();
         sync(None, &cfg, &mut view);
-        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:habit"));
+        assert!(view.rows.iter().any(|r| r.key == "!plugin_toggle:sample"));
 
         // Deep search matches action button label.
         view.search = "检查更新".into();

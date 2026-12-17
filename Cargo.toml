@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "crates/wisland-core",
     "crates/wisland-sdk",
-    "crates/wisland-plugin-habit",
     "crates/wisland-win32",
     "crates/wisland-services",
     "crates/wisland-knowledge",
@@ -20,7 +19,6 @@ license = "MIT"
 [workspace.dependencies]
 wisland-core = { path = "crates/wisland-core" }
 wisland-sdk = { path = "crates/wisland-sdk" }
-wisland-plugin-habit = { path = "crates/wisland-plugin-habit" }
 wisland-win32 = { path = "crates/wisland-win32" }
 wisland-services = { path = "crates/wisland-services" }
 wisland-knowledge = { path = "crates/wisland-knowledge" }
@@ -29,6 +27,7 @@ wisland-render = { path = "crates/wisland-render" }
 chrono = { version = "0.4", features = ["clock"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+rhai = { version = "1", features = ["serde", "sync"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

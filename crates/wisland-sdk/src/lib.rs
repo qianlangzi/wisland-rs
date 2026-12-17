@@ -9,7 +9,10 @@ pub mod plugin;
 pub mod ui;
 
 pub use anim::{AnimatedValue, Spring, clamp, ease_out, lerp, smooth};
-pub use plugin::{IslandPlugin, PluginContext, PluginEffect, PluginEvent, PluginMeta, PluginTabInfo};
+pub use plugin::{
+    IslandPlugin, PluginContext, PluginEffect, PluginEvent, PluginMeta, PluginTabInfo,
+    intern_plugin_id,
+};
 pub use ui::{PluginView, TextAlign, TextSize, UiNode, UiTone};
 pub use wisland_core::shape::{PointF, RectF};
 pub use wisland_core::theme::{Glyphs, Palette, Rgba};

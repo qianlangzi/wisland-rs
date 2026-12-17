@@ -18,9 +18,14 @@ impl AppState<'_> {
                 }
             }
             ControlAction::Volume(ratio) => {
+                let new_pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u32;
+                let unmute = ratio > 0.001 && self.expanded.m4.volume_muted;
+                if new_pct == self.expanded.volume_pct && !unmute {
+                    return;
+                }
                 if self.audio.set_volume(ratio) {
-                    self.expanded.volume_pct = (ratio * 100.0).round() as u32;
-                    if ratio > 0.001 && self.expanded.m4.volume_muted {
+                    self.expanded.volume_pct = new_pct;
+                    if unmute {
                         let _ = self.audio.set_muted(false);
                         self.expanded.m4.volume_muted = false;
                         self.expanded.home.muted = false;
@@ -35,7 +40,11 @@ impl AppState<'_> {
             }
             ControlAction::Brightness(ratio) => {
                 let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u32;
+                if self.expanded.m4.brightness_pct == Some(pct) {
+                    return;
+                }
                 self.expanded.m4.brightness_pct = Some(pct);
+                self.last_brightness_edit = Some(std::time::Instant::now());
                 self.send_control(ControlCommand::SetBrightness(pct));
                 self.dirty = true;
             }

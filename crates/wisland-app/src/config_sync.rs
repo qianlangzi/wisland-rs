@@ -655,6 +655,87 @@ impl AppState<'_> {
                 };
                 crate::workers::spawn_update_check(&self.rt, repo, &self.tx);
             }
+            PanelAction::InstallPlugin => {
+                let owner_hwnd = panel.hwnd();
+                if let Some(selected) =
+                    wisland_win32::pick_open_file(owner_hwnd, "选择插件 manifest.json")
+                {
+                    let now_secs = now.duration_since(self.t_start).as_secs_f64();
+                    let path = PathBuf::from(selected);
+                    match self.plugins.install_external(&path, now_secs, &self.config) {
+                        Ok((meta, effects)) => {
+                            self.expanded.plugin_tabs = self.plugins.tab_infos();
+                            sync_tabs(&self.config, &mut self.expanded);
+                            self.plugins.sync_active_view(&mut self.expanded);
+                            if let Some(panel) = self.settings_panel.as_mut() {
+                                panel.set_plugins(self.plugins.metas(), &self.config);
+                                panel.status(format!(
+                                    "已安装并热加载插件：{} ({})",
+                                    meta.name, meta.id
+                                ));
+                            }
+                            self.apply_plugin_effects(effects, now);
+                            self.dirty = true;
+                        }
+                        Err(err) => {
+                            if let Some(panel) = self.settings_panel.as_mut() {
+                                panel.status(format!("安装失败：{err}"));
+                            }
+                        }
+                    }
+                }
+            }
+            PanelAction::UninstallPlugin => {
+                let externals = self.plugins.external_metas();
+                if externals.is_empty() {
+                    panel.status("当前没有已安装的外部插件可卸载".into());
+                } else {
+                    let items: Vec<TrayMenuItem> = externals
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| TrayMenuItem::Command {
+                            id: (i + 1) as u16,
+                            label: format!("卸载 {} ({})", m.name, m.id),
+                        })
+                        .collect();
+                    if let Some(choice) = panel.choose_menu(&items)
+                        && let Some(target) = externals.get(usize::from(choice).saturating_sub(1))
+                    {
+                        let target_id = target.id;
+                        let target_name = target.name.clone();
+                        match self.plugins.uninstall_external(target_id) {
+                            Ok(()) => {
+                                self.expanded.plugin_tabs = self.plugins.tab_infos();
+                                sync_tabs(&self.config, &mut self.expanded);
+                                self.plugins.sync_active_view(&mut self.expanded);
+                                if let Some(panel) = self.settings_panel.as_mut() {
+                                    panel.set_plugins(self.plugins.metas(), &self.config);
+                                    panel.status(format!("已卸载外部插件：{target_name}"));
+                                }
+                                self.dirty = true;
+                            }
+                            Err(err) => {
+                                if let Some(panel) = self.settings_panel.as_mut() {
+                                    panel.status(format!("卸载失败：{err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            PanelAction::ReloadPlugins => {
+                let now_secs = now.duration_since(self.t_start).as_secs_f64();
+                let (count, effects) = self.plugins.reload_external(now_secs, &self.config);
+                self.expanded.plugin_tabs = self.plugins.tab_infos();
+                sync_tabs(&self.config, &mut self.expanded);
+                self.plugins.sync_active_view(&mut self.expanded);
+                if let Some(panel) = self.settings_panel.as_mut() {
+                    panel.set_plugins(self.plugins.metas(), &self.config);
+                    panel.status(format!("已热重载 {count} 个外部插件"));
+                }
+                self.apply_plugin_effects(effects, now);
+                self.dirty = true;
+            }
         }
     }
 

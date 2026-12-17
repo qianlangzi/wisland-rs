@@ -161,6 +161,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) pointer_press: Option<PointerPress>,
     pub(crate) tab_drag: Option<TabDragState>,
     pub(crate) active_slider: Option<ActiveSlider>,
+    pub(crate) last_brightness_edit: Option<Instant>,
     pub(crate) show_normal_compact: bool,
     pub(crate) fs_hidden: bool,
     pub(crate) backdrop_needs_refresh: bool,
@@ -758,7 +759,9 @@ impl AppState<'_> {
             );
         }
 
-        if let Some(vol) = self.audio.volume_status() {
+        if !matches!(self.active_slider, Some(ActiveSlider::Volume(_)))
+            && let Some(vol) = self.audio.volume_status()
+        {
             self.expanded.volume_pct = (vol.volume * 100.0).round() as u32;
             if self.expanded.home.muted != vol.muted || self.expanded.m4.volume_muted != vol.muted {
                 self.expanded.home.muted = vol.muted;
@@ -1412,7 +1415,8 @@ impl AppState<'_> {
             || !self.stock_market_spring.is_at_rest()
             || !self.research_sec_spring.is_at_rest()
             || !self.clash_mode_spring.is_at_rest()
-            || !self.cover_hover.is_at_rest();
+            || !self.cover_hover.is_at_rest()
+            || self.active_slider.is_some();
         // GPU swap chains already block to hardware VSync in Present(1).
         // Never follow Present(1) with std::thread::sleep (15.6 ms Windows
         // timer granularity halves frame rate and introduces spring jitter).

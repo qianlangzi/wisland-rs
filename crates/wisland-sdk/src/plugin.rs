@@ -1,25 +1,46 @@
 //! Core trait, metadata, events, and host effects for Wisland plugins.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 use crate::ui::PluginView;
 
-/// Static metadata describing a registered Wisland plugin.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Interns a dynamic plugin identifier into a `'static` string slice so
+/// `PageKey::Plugin(&'static str)` remains `Copy` across the renderer and host.
+pub fn intern_plugin_id(id: &str) -> &'static str {
+    static TABLE: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut guard = TABLE
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("plugin id interner poisoned");
+    if let Some(&existing) = guard.get(id) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    guard.insert(leaked);
+    leaked
+}
+
+/// Metadata describing a registered Wisland plugin (built-in or external).
+#[derive(Clone, Debug, PartialEq)]
 pub struct PluginMeta {
-    /// Unique stable identifier (lowercase ASCII, e.g. `"pomodoro"`).
+    /// Unique stable identifier (lowercase ASCII, e.g. `"habit"`).
     /// Used for tab persistence (`tab_order`) and plugin config (`plugins.<id>`).
     pub id: &'static str,
     /// Display label shown inside the active navigation pill.
-    pub name: &'static str,
+    pub name: String,
     /// Icon glyph shown in the navigation bar (e.g. from `Glyphs` or Segoe Fluent Icons).
     pub glyph: char,
     /// Default expanded page height in logical pixels (typically `200.0..=400.0`).
     pub preferred_height: f32,
-    /// Short one-line description shown in documentation / plugin list.
-    pub description: &'static str,
+    /// Short one-line description shown in Settings / plugin list.
+    pub description: String,
     /// Semantic version string (e.g. `"0.1.0"`).
-    pub version: &'static str,
+    pub version: String,
     /// Author name or handle.
-    pub author: &'static str,
+    pub author: String,
+    /// `true` for hot-loaded external plugins installed under `plugins/` (can be uninstalled).
+    pub external: bool,
 }
 
 /// Compact summary passed to the renderer so it can draw plugin tabs in the nav bar
@@ -27,9 +48,20 @@ pub struct PluginMeta {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginTabInfo {
     pub id: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub glyph: char,
     pub preferred_height: f32,
+}
+
+impl From<&PluginMeta> for PluginTabInfo {
+    fn from(meta: &PluginMeta) -> Self {
+        Self {
+            id: meta.id,
+            label: meta.name.clone(),
+            glyph: meta.glyph,
+            preferred_height: meta.preferred_height,
+        }
+    }
 }
 
 impl From<PluginMeta> for PluginTabInfo {

@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 wisland-core.workspace = true
 wisland-sdk.workspace = true
-wisland-plugin-habit.workspace = true
 wisland-win32.workspace = true
 wisland-services.workspace = true
 wisland-knowledge.workspace = true
@@ -14,6 +13,7 @@ wisland-render.workspace = true
 chrono.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+rhai.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 tokio.workspace = true

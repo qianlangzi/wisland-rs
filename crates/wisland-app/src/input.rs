@@ -873,15 +873,22 @@ impl AppState<'_> {
                                     && logical.y <= r.y + r.h
                             };
                             if in_rect(ctrl.vol_slider) && !in_rect(ctrl.vol_icon) && ctrl.vol_slider.w > 1.0 {
-                                let ratio = ((logical.x - ctrl.vol_slider.x) / ctrl.vol_slider.w)
-                                    .clamp(0.0, 1.0);
+                                let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                    ctrl.vol_slider,
+                                    logical.x,
+                                );
                                 self.active_slider =
                                     Some(crate::frame_loop::ActiveSlider::Volume(ctrl.vol_slider));
                                 self.window.set_mouse_capture();
                                 self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
-                            } else if in_rect(ctrl.bri_slider) && ctrl.bri_slider.w > 1.0 {
-                                let ratio = ((logical.x - ctrl.bri_slider.x) / ctrl.bri_slider.w)
-                                    .clamp(0.0, 1.0);
+                            } else if in_rect(ctrl.bri_slider)
+                                && ctrl.bri_slider.w > 1.0
+                                && self.expanded.m4.brightness_pct.is_some()
+                            {
+                                let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                    ctrl.bri_slider,
+                                    logical.x,
+                                );
                                 self.active_slider =
                                     Some(crate::frame_loop::ActiveSlider::Brightness(ctrl.bri_slider));
                                 self.window.set_mouse_capture();
@@ -941,11 +948,11 @@ impl AppState<'_> {
                     } else if let Some(slider) = self.active_slider.as_ref() {
                         match slider {
                             crate::frame_loop::ActiveSlider::Volume(track) if track.w > 1.0 => {
-                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                let ratio = wisland_render::ControlsLayout::slider_ratio(*track, logical.x);
                                 self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
                             }
                             crate::frame_loop::ActiveSlider::Brightness(track) if track.w > 1.0 => {
-                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                let ratio = wisland_render::ControlsLayout::slider_ratio(*track, logical.x);
                                 self.handle_control_action(wisland_render::ControlAction::Brightness(ratio));
                             }
                             crate::frame_loop::ActiveSlider::Plugin {

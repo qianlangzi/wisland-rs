@@ -337,39 +337,256 @@ fn set_radio_kind(kind: RadioKind, on: bool) -> bool {
 }
 
 /// Reads laptop internal display brightness (0..=100) via WMI `WmiMonitorBrightness`.
+/// Queries display brightness (0..=100) via native in-process COM WMI (`ROOT\WMI`),
+/// falling back to DDC/CI (`dxva2`) for external desktop monitors.
 pub fn query_brightness() -> Option<u32> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.trim().parse::<u32>().ok().map(|v| v.min(100))
+    query_brightness_wmi().or_else(query_brightness_ddcci)
 }
 
-/// Sets laptop internal display brightness (0..=100) via WMI `WmiMonitorBrightnessMethods`.
+/// Sets display brightness (0..=100) via native in-process COM WMI (`ROOT\WMI`),
+/// falling back to DDC/CI (`dxva2`) for external desktop monitors.
 pub fn set_brightness(pct: u32) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let pct = pct.min(100);
-    let script = format!(
-        "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1) | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=0;Brightness={pct}}} | Out-Null"
-    );
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .is_ok_and(|s| s.success())
+    set_brightness_wmi(pct) || set_brightness_ddcci(pct)
+}
+
+fn with_wmi_services<T>(f: impl FnOnce(&windows::Win32::System::Wmi::IWbemServices) -> Option<T>) -> Option<T> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+        RPC_C_IMP_LEVEL_IMPERSONATE,
+    };
+    use windows::Win32::System::Wmi::{IWbemLocator, WbemLocator};
+    use windows::core::BSTR;
+    const RPC_C_AUTHN_WINNT: u32 = 10;
+    const RPC_C_AUTHZ_NONE: u32 = 0;
+
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let needs_uninit = com_hr.is_ok();
+        let res = (|| -> Option<T> {
+            let locator: IWbemLocator =
+                CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let services = locator
+                .ConnectServer(
+                    &BSTR::from("ROOT\\WMI"),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    0,
+                    &BSTR::new(),
+                    None,
+                )
+                .ok()?;
+            let _ = CoSetProxyBlanket(
+                &services,
+                RPC_C_AUTHN_WINNT,
+                RPC_C_AUTHZ_NONE,
+                None,
+                RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+                None,
+                EOAC_NONE,
+            );
+            f(&services)
+        })();
+        if needs_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+fn query_brightness_wmi() -> Option<u32> {
+    use windows::Win32::System::Wmi::{
+        IWbemClassObject, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
+    use windows::core::{BSTR, VARIANT, w};
+
+    with_wmi_services(|services| unsafe {
+        let enumerator = services
+            .CreateInstanceEnum(
+                &BSTR::from("WmiMonitorBrightness"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .ok()?;
+        let mut objs: [Option<IWbemClassObject>; 1] = [None];
+        let mut returned = 0u32;
+        if enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned).is_err() || returned == 0 {
+            return None;
+        }
+        let obj = objs[0].as_ref()?;
+        let mut val = VARIANT::default();
+        obj.Get(w!("CurrentBrightness"), 0, &mut val, None, None).ok()?;
+        let raw = u32::try_from(&val)
+            .or_else(|_| i32::try_from(&val).map(|v| v.max(0) as u32))
+            .ok()
+            .or_else(|| val.to_string().trim().parse::<u32>().ok())?;
+        Some(raw.min(100))
+    })
+}
+
+fn set_brightness_wmi(pct: u32) -> bool {
+    set_brightness_wmi_result(pct).is_ok()
+}
+
+fn set_brightness_wmi_result(pct: u32) -> Result<(), String> {
+    use windows::Win32::System::Wmi::{
+        IWbemClassObject, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
+    use windows::core::{BSTR, VARIANT, w};
+
+    with_wmi_services(|services| unsafe {
+        let class_name = BSTR::from("WmiMonitorBrightnessMethods");
+        let enumerator = match services.CreateInstanceEnum(
+            &class_name,
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        ) {
+            Ok(e) => e,
+            Err(e) => return Some(Err(format!("CreateInstanceEnum: {e}"))),
+        };
+
+        let mut class_obj: Option<IWbemClassObject> = None;
+        if let Err(e) = services.GetObject(
+            &class_name,
+            Default::default(),
+            None,
+            Some(&mut class_obj),
+            None,
+        ) {
+            return Some(Err(format!("GetObject: {e}")));
+        }
+        let Some(class_obj) = class_obj else {
+            return Some(Err("GetObject returned None".into()));
+        };
+
+        let mut in_params_def: Option<IWbemClassObject> = None;
+        if let Err(e) = class_obj.GetMethod(
+            w!("WmiSetBrightness"),
+            0,
+            &mut in_params_def,
+            std::ptr::null_mut(),
+        ) {
+            return Some(Err(format!("GetMethod: {e}")));
+        }
+        let Some(in_params_def) = in_params_def else {
+            return Some(Err("GetMethod returned None".into()));
+        };
+
+        let mut succeeded = false;
+        let mut last_err = String::from("no WmiMonitorBrightnessMethods instances");
+        loop {
+            let mut objs: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned = 0u32;
+            if enumerator
+                .Next(WBEM_INFINITE, &mut objs, &mut returned)
+                .is_err()
+                || returned == 0
+            {
+                break;
+            }
+            let Some(instance) = objs[0].as_ref() else {
+                continue;
+            };
+            let mut path_var = VARIANT::default();
+            if let Err(e) = instance.Get(w!("__RELPATH"), 0, &mut path_var, None, None) {
+                last_err = format!("Get(__RELPATH): {e}");
+                continue;
+            }
+            let Ok(rel_path) = BSTR::try_from(&path_var) else {
+                last_err = "BSTR::try_from(__RELPATH) failed".into();
+                continue;
+            };
+            let in_params = match in_params_def.SpawnInstance(0) {
+                Ok(p) => p,
+                Err(e) => {
+                    last_err = format!("SpawnInstance: {e}");
+                    continue;
+                }
+            };
+            // WMI COM Automation requires VT_I4 (i32) for uint32 properties and VT_UI1 (u8) for uint8.
+            let timeout_var = VARIANT::from(0i32);
+            let brightness_var = VARIANT::from(pct.min(100) as u8);
+            if let Err(e) = in_params.Put(w!("Timeout"), 0, &timeout_var, 0) {
+                last_err = format!("Put(Timeout): {e}");
+                continue;
+            }
+            if let Err(e) = in_params.Put(w!("Brightness"), 0, &brightness_var, 0) {
+                last_err = format!("Put(Brightness): {e}");
+                continue;
+            }
+            match services.ExecMethod(
+                &rel_path,
+                &BSTR::from("WmiSetBrightness"),
+                Default::default(),
+                None,
+                &in_params,
+                None,
+                None,
+            ) {
+                Ok(()) => succeeded = true,
+                Err(e) => last_err = format!("ExecMethod: {e}"),
+            }
+        }
+        Some(if succeeded { Ok(()) } else { Err(last_err) })
+    })
+    .unwrap_or_else(|| Err("with_wmi_services failed".into()))
+}
+
+fn with_primary_physical_monitor<T>(
+    f: impl FnOnce(windows::Win32::Foundation::HANDLE) -> Option<T>,
+) -> Option<T> {
+    use windows::Win32::Devices::Display::{
+        DestroyPhysicalMonitors, GetNumberOfPhysicalMonitorsFromHMONITOR,
+        GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
+    };
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if hmon.is_invalid() {
+            return None;
+        }
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
+            return None;
+        }
+        let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors).is_err() {
+            return None;
+        }
+        let result = f(monitors[0].hPhysicalMonitor);
+        let _ = DestroyPhysicalMonitors(&monitors);
+        result
+    }
+}
+
+fn query_brightness_ddcci() -> Option<u32> {
+    use windows::Win32::Devices::Display::GetMonitorBrightness;
+    with_primary_physical_monitor(|handle| unsafe {
+        let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
+        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
+            return None;
+        }
+        let pct = ((cur_b.saturating_sub(min_b)) as f32 / (max_b - min_b) as f32 * 100.0).round() as u32;
+        Some(pct.min(100))
+    })
+}
+
+fn set_brightness_ddcci(pct: u32) -> bool {
+    use windows::Win32::Devices::Display::{GetMonitorBrightness, SetMonitorBrightness};
+    with_primary_physical_monitor(|handle| unsafe {
+        let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
+        if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
+            return None;
+        }
+        let target = min_b + ((max_b - min_b) as f32 * (pct.min(100) as f32 / 100.0)).round() as u32;
+        Some(SetMonitorBrightness(handle, target.clamp(min_b, max_b)) != 0)
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -390,6 +607,15 @@ mod tests {
             nearest_free_center(5.0, 0.0, 0.0, 100.0, &[(0.0, 100.0)], 3.0),
             Some(5.0)
         );
+    }
+
+    #[test]
+    fn wmi_brightness_roundtrip_preserves_current_level() {
+        if let Some(cur) = query_brightness_wmi() {
+            let t0 = std::time::Instant::now();
+            set_brightness_wmi_result(cur).expect("WmiSetBrightness should succeed");
+            eprintln!("WMI brightness={cur} set in {:?}", t0.elapsed());
+        }
     }
 
     #[test]

@@ -18,6 +18,9 @@ pub enum PanelAction {
     Save,
     CheckConnection,
     CheckUpdate,
+    InstallPlugin,
+    UninstallPlugin,
+    ReloadPlugins,
 }
 
 pub struct SettingsPanel {
@@ -95,6 +98,20 @@ impl SettingsPanel {
 
     pub fn status(&mut self, message: String) {
         self.view.status = message;
+        self.dirty = true;
+    }
+
+    pub fn hwnd(&self) -> isize {
+        self.window.hwnd()
+    }
+
+    pub fn choose_menu(&self, items: &[wisland_win32::TrayMenuItem]) -> Option<u16> {
+        self.window.choose_menu(items)
+    }
+
+    pub fn set_plugins(&mut self, plugins: Vec<wisland_sdk::PluginMeta>, config: &Config) {
+        self.view.plugins = plugins;
+        self.sync(config);
         self.dirty = true;
     }
 
@@ -285,6 +302,15 @@ impl SettingsPanel {
                             }
                             if key == "!check_update" {
                                 return Some(PanelAction::CheckUpdate);
+                            }
+                            if key == "!install_plugin" {
+                                return Some(PanelAction::InstallPlugin);
+                            }
+                            if key == "!uninstall_plugin" {
+                                return Some(PanelAction::UninstallPlugin);
+                            }
+                            if key == "!reload_plugins" {
+                                return Some(PanelAction::ReloadPlugins);
                             }
                             if let Some(text) =
                                 settings_input::inline_text(key, &self.view, &self.draft)

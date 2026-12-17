@@ -172,8 +172,11 @@ pub(crate) fn run_controls_worker(
     let mut clash = ClashClient::new();
     let mut visible = false;
     let mut last_brightness_query: Option<Instant> = None;
+    let mut pending_cmd: Option<ControlCommand> = None;
     loop {
-        let event = if visible {
+        let event = if let Some(cmd) = pending_cmd.take() {
+            Ok(cmd)
+        } else if visible {
             commands.recv_timeout(Duration::from_millis(1200))
         } else {
             commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -196,11 +199,19 @@ pub(crate) fn run_controls_worker(
                 }
                 let _ = changes.send(AsyncMsg::Radios(query_radios()));
             }
-            Ok(ControlCommand::SetBrightness(pct)) => {
-                let _ = set_brightness(pct);
-                if let Some(actual) = query_brightness() {
-                    let _ = changes.send(AsyncMsg::Brightness(Some(actual)));
+            Ok(ControlCommand::SetBrightness(mut pct)) => {
+                // Coalesce burst slider drag updates so only the latest brightness is applied.
+                while let Ok(next) = commands.try_recv() {
+                    match next {
+                        ControlCommand::SetBrightness(newer) => pct = newer,
+                        other => {
+                            pending_cmd = Some(other);
+                            break;
+                        }
+                    }
                 }
+                let _ = set_brightness(pct);
+                last_brightness_query = Some(Instant::now());
             }
             Ok(ControlCommand::SetWifi(on)) => {
                 let _ = set_wifi_enabled(on);
@@ -1416,7 +1427,14 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             AsyncMsg::Brightness(val) => {
-                if self.expanded.m4.brightness_pct != val {
+                let dragging_bri = matches!(
+                    self.active_slider,
+                    Some(crate::frame_loop::ActiveSlider::Brightness(_))
+                );
+                let recently_edited = self
+                    .last_brightness_edit
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
+                if !dragging_bri && !recently_edited && self.expanded.m4.brightness_pct != val {
                     self.expanded.m4.brightness_pct = val;
                     self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
                 }

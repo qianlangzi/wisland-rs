@@ -175,6 +175,12 @@ impl ControlsLayout {
         })
     }
 
+    pub fn slider_ratio(track: RectF, x: f32) -> f32 {
+        let usable = (track.w - track.h).max(1.0);
+        let start = track.x + track.h * 0.5;
+        ((x - start) / usable).clamp(0.0, 1.0)
+    }
+
     pub fn hit(&self, pt: wisland_core::shape::PointF, d: &M4PagesData) -> Option<ControlAction> {
         let hit = |r: RectF| pt.x >= r.x && pt.x < r.x + r.w && pt.y >= r.y && pt.y < r.y + r.h;
         if !d.download_name.is_empty() && hit(self.download_card) {
@@ -184,12 +190,10 @@ impl ControlsLayout {
             return Some(ControlAction::VolumeMute);
         }
         if hit(self.vol_slider) && self.vol_slider.w > 1.0 {
-            let ratio = ((pt.x - self.vol_slider.x) / self.vol_slider.w).clamp(0.0, 1.0);
-            return Some(ControlAction::Volume(ratio));
+            return Some(ControlAction::Volume(Self::slider_ratio(self.vol_slider, pt.x)));
         }
         if hit(self.bri_slider) && self.bri_slider.w > 1.0 && d.brightness_pct.is_some() {
-            let ratio = ((pt.x - self.bri_slider.x) / self.bri_slider.w).clamp(0.0, 1.0);
-            return Some(ControlAction::Brightness(ratio));
+            return Some(ControlAction::Brightness(Self::slider_ratio(self.bri_slider, pt.x)));
         }
         if d.clash_ok {
             if hit(self.clash_open) {
@@ -652,7 +656,7 @@ fn paint_thick_slider(
     let rad = r.h * 0.5;
     fill_rr(ctx, r, rad, d2d_color(palette.track, alpha));
     let ratio = ratio.clamp(0.0, 1.0);
-    let fill_w = (r.w * ratio).max(r.h);
+    let fill_w = r.h + (r.w - r.h).max(0.0) * ratio;
     if ratio > 0.005 {
         fill_rr(
             ctx,

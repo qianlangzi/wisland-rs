@@ -15,6 +15,7 @@ mod input_tray;
 mod knowledge_capture;
 mod notifications;
 mod placement;
+mod plugin_runtime;
 mod plugins;
 mod research;
 mod resources;
@@ -532,6 +533,7 @@ fn main() {
     let pointer_press: Option<PointerPress> = None;
     let tab_drag: Option<TabDragState> = None;
     let active_slider = None;
+    let last_brightness_edit = None;
     let show_normal_compact = false;
     let fs_hidden = false;
     let backdrop_needs_refresh = false;
@@ -716,6 +718,7 @@ fn main() {
         pointer_press,
         tab_drag,
         active_slider,
+        last_brightness_edit,
         show_normal_compact,
         fs_hidden,
         backdrop_needs_refresh,

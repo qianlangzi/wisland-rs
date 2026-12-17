@@ -484,7 +484,7 @@ impl ExpandedRenderState {
                 .plugin_tabs
                 .iter()
                 .find(|info| info.id == id)
-                .map(|info| info.label)
+                .map(|info| info.label.as_str())
                 .unwrap_or(id),
             other => other.label(),
         }
