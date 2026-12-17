@@ -635,6 +635,21 @@ impl AppState<'_> {
                     let _ = tx.send(AsyncMsg::KnowledgeHealth(generation, status));
                 });
             }
+            PanelAction::CheckUpdate => {
+                panel.status("正在检查更新…".into());
+                let configured = panel
+                    .draft
+                    .config
+                    .get_str("updates.github_repo")
+                    .unwrap_or_default()
+                    .trim();
+                let repo = if configured.is_empty() {
+                    "qianlangzi/wisland-rs".to_owned()
+                } else {
+                    configured.to_owned()
+                };
+                crate::workers::spawn_update_check(&self.rt, repo, &self.tx);
+            }
         }
     }
 

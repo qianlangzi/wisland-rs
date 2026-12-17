@@ -949,6 +949,9 @@ impl AppState<'_> {
             AsyncMsg::UpdateChecked(res) => {
                 match res {
                     Ok(UpdateStatus::Available(info)) => {
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.status(format!("发现新版本 {}，可点击灵动岛横幅前往下载", info.version));
+                        }
                         self.compact.activity = Some(ActivityBanner {
                             glyph: Glyphs::BOLT,
                             title: format!("发现新版本 {}", info.version),
@@ -960,6 +963,9 @@ impl AppState<'_> {
                         self.activity_until = Some(now + Duration::from_secs(8));
                     }
                     Ok(UpdateStatus::UpToDate(ver)) => {
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.status(format!("已是最新版本 v{ver}"));
+                        }
                         self.compact.activity = Some(ActivityBanner {
                             glyph: Glyphs::CHECK,
                             title: format!("已是最新版本 v{ver}"),
@@ -971,6 +977,9 @@ impl AppState<'_> {
                         self.activity_until = Some(now + Duration::from_secs(3));
                     }
                     Err(err) => {
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.status(err.clone());
+                        }
                         self.compact.activity = Some(ActivityBanner {
                             glyph: Glyphs::INFO,
                             title: "检查更新".into(),

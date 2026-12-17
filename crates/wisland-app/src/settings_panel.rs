@@ -17,6 +17,7 @@ pub enum PanelAction {
     Close,
     Save,
     CheckConnection,
+    CheckUpdate,
 }
 
 pub struct SettingsPanel {
@@ -279,6 +280,9 @@ impl SettingsPanel {
                         {
                             if key == "!knowledge_health" {
                                 return Some(PanelAction::CheckConnection);
+                            }
+                            if key == "!check_update" {
+                                return Some(PanelAction::CheckUpdate);
                             }
                             if let Some(text) =
                                 settings_input::inline_text(key, &self.view, &self.draft)

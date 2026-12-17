@@ -291,6 +291,7 @@ const SYSTEM: &[Field] = &[
     ("system.autostart", "开机自动启动", Bool),
     ("system.hardware_capsules", "硬件状态胶囊提醒", Bool),
     ("updates.github_repo", "更新源（GitHub owner/repo）", Text),
+    ("!check_update", "检查更新", Action),
     ("clash.config_dir", "Clash Verge 配置目录", Text),
     ("clash.app", "Clash Verge 程序", Text),
 ];
@@ -639,6 +640,7 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             .map_or_else(|| "默认".into(), |v| format!("{v}")),
         (_, Json(_)) => "编辑".into(),
         ("!bilibili_bridge_setup", _) => "打开引导页".into(),
+        ("!check_update", _) => format!("立即检查（当前 v{}）", env!("CARGO_PKG_VERSION")),
         (_, Action) if key.starts_with('!') => "打开".into(),
         _ if key.starts_with("notify.open.") => raw
             .as_str()
