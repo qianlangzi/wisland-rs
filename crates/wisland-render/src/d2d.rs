@@ -261,6 +261,11 @@ impl LiquidGlassRenderer {
         self.home_images.set_launchers(&self.d2d_ctx, keys);
     }
 
+    pub fn release_launcher_icons(&mut self) {
+        self.home_images.launchers = Default::default();
+        self.trim_idle_driver_memory();
+    }
+
     pub fn apply_launcher_icons(
         &mut self,
         decoded: Vec<((String, String), Option<crate::home_images::DecodedIcon>)>,

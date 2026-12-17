@@ -46,7 +46,20 @@ pub fn run_capture_worker(
     report: impl Fn(String, bool),
 ) {
     let mut queue = None;
-    for request in requests {
+    loop {
+        let request = if queue.is_some() {
+            match requests.recv_timeout(crate::resources::IDLE_GRACE) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    queue = None;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(request) = requests.recv() else { break };
+            request
+        };
         let store = match &mut queue {
             Some(store) => store,
             None => match KnowledgeStore::open_queue(&root) {
@@ -136,6 +149,10 @@ pub async fn sync_queue(root: PathBuf, config: Config, changed: impl Fn()) {
     else {
         return;
     };
+    // A configured sync queue must resume after a crash even if its page stays closed.
+    if let Err(error) = store.reset_editing() {
+        tracing::warn!(%error, "could not clear stale knowledge editor state");
+    }
     store.set_organizer_enabled(
         config
             .get_bool("knowledge.organizer_enabled")
@@ -379,4 +396,26 @@ fn edit_capture(
         .update_metadata(&task.id, &tags, &instructions, edited.as_deref())
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_without_opening_the_page_drains_pending_requests_on_shutdown() {
+        let root = std::env::temp_dir().join(format!("wisland-queue-{}", uuid::Uuid::new_v4()));
+        let (tx, rx) = mpsc::channel();
+        let mut config = Config::default();
+        config.set("knowledge.auto_upload", serde_json::json!(false));
+        for body in ["one", "two"] {
+            tx.send(CaptureRequest::new(vec![Material::Text(body.into())], &config)).unwrap();
+        }
+        drop(tx);
+        run_capture_worker(root.clone(), rx, |summary, saved| assert!(saved, "{summary}"));
+        let store = KnowledgeStore::open_queue(&root).unwrap();
+        assert_eq!(store.card_list("", None, false, 10).unwrap().total, 2);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

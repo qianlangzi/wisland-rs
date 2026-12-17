@@ -460,7 +460,7 @@ impl AppState<'_> {
                             false,
                         ));
                     } else {
-                        let _ = self.capture_tx.send(CaptureRequest::new(materials, &self.config));
+                        self.queue_capture(CaptureRequest::new(materials, &self.config));
                     }
                 }
                 _ => {}
@@ -468,10 +468,10 @@ impl AppState<'_> {
             WinEvent::TrayCommand { id } => self.handle_tray_command(id),
             WinEvent::FilesDropped(paths) => {
                 let materials = paths.into_iter().map(Material::File).collect();
-                let _ = self.capture_tx.send(CaptureRequest::new(materials, &self.config));
+                self.queue_capture(CaptureRequest::new(materials, &self.config));
             }
             WinEvent::TextDropped(text) => {
-                let _ = self.capture_tx.send(CaptureRequest::new(vec![Material::Text(text)], &self.config));
+                self.queue_capture(CaptureRequest::new(vec![Material::Text(text)], &self.config));
             }
             WinEvent::MouseWheel { delta, .. } if !self.geom.expanded && delta != 0.0 => {
                 let previous = self.compact.mode;

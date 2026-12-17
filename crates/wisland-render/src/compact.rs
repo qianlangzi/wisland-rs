@@ -410,7 +410,7 @@ impl SystemFonts {
 
 impl TextFormats {
     pub fn new(dwrite: &IDWriteFactory, custom_family: &str) -> windows::core::Result<Self> {
-        crate::bundled_fonts::ensure_gdi_registered();
+        // Only the GDI font picker needs registration. DirectWrite uses its own collection.
         let fonts = SystemFonts::load(dwrite, false).ok();
         let custom = custom_family.trim();
         let bundled = crate::bundled_fonts::canonical_name(custom);

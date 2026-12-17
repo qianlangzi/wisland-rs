@@ -5,6 +5,17 @@ use serde_json::{Map, Value, json};
 use wisland_core::config::{Config, write_json_atomic};
 use wisland_services::stocks::{StockAlert, StockQuote};
 
+pub(crate) fn enabled(config: &Config, watchlist: &[String]) -> bool {
+    config.get_f64("stocks.pct_alert").is_some_and(|v| v.is_finite() && v > 0.)
+        || config.get("stocks.alerts").and_then(Value::as_object).is_some_and(|rules| {
+            watchlist.iter().any(|item| {
+                wisland_services::stocks::normalize_stock_code(item).is_some_and(|(code, _)| {
+                    rules.keys().any(|rule| rule.eq_ignore_ascii_case(&code))
+                })
+            })
+        })
+}
+
 #[derive(Default)]
 pub struct AlertHistory {
     days: BTreeMap<String, BTreeMap<String, Map<String, Value>>>,
@@ -183,6 +194,20 @@ pub fn active_day(market: &str, now: DateTime<Utc>) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_watch_requires_percentage_or_matching_price_alert() {
+        let mut cfg = Config::default();
+        let watchlist = ["usAAPL".to_string()];
+        cfg.set("stocks.pct_alert", json!(3));
+        assert!(enabled(&cfg, &watchlist));
+        cfg.set("stocks.pct_alert", json!(0));
+        cfg.set("stocks.alerts", json!({"usNVDA": {"above": 50}}));
+        assert!(!enabled(&cfg, &watchlist));
+        cfg.set("stocks.alerts", json!({"usaapl": {"below": "100"}}));
+        assert!(enabled(&cfg, &watchlist));
+        assert!(enabled(&cfg, &[" usAAPL.OQ ".to_string()]));
+    }
 
     #[test]
     fn us_alerts_keep_fridays_trade_date_after_china_midnight() {

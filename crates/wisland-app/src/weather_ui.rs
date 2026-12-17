@@ -544,14 +544,12 @@ async fn request_json(request: reqwest::RequestBuilder) -> Option<Value> {
 }
 
 pub async fn run_weather_worker(
+    wake: std::sync::Arc<crate::workers::PageWake>,
     config: Config,
     cities: Vec<Value>,
     generation: u64,
     tx: mpsc::UnboundedSender<AsyncMsg>,
 ) {
-    let Some(client) = ClientWeather::new() else {
-        return;
-    };
     let config = std::sync::Arc::new(config);
     let mut coordinates: Vec<_> = cities.iter().map(coordinates).collect();
     let interval = config
@@ -559,6 +557,8 @@ pub async fn run_weather_worker(
         .unwrap_or(15)
         .clamp(5, 1440);
     loop {
+        wake.wait_visible().await;
+        let Some(client) = ClientWeather::new() else { return };
         // Keep all visible city temperatures current, with a bounded number of requests at once.
         let mut all_ok = true;
         for start in (0..cities.len()).step_by(3) {
@@ -592,6 +592,7 @@ pub async fn run_weather_worker(
                 }
             }
         }
+        drop(client);
         tokio::time::sleep(Duration::from_secs(if all_ok { interval * 60 } else { 30 })).await;
     }
 }
