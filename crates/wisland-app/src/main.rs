@@ -463,7 +463,7 @@ fn main() {
         sync_clipboard_views(store, &clip_path, &mut expanded);
     }
 
-    let knowledge_dir = PathBuf::from("data/knowledge");
+    let knowledge_dir = PathBuf::from(resources::KNOWLEDGE_DIR);
     let knowledge_sync = {
         let tx = tx.clone();
         rt.spawn(sync_queue(

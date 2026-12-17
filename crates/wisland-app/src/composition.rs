@@ -72,8 +72,8 @@ impl Buffer {
         let (x, y) = self.origin;
         (x == 0 || (b.x - 10.) * d >= x as f32)
             && (y == 0 || (b.y - 10.) * d >= y as f32)
-            && (x + self.size.0 == full.0 || (b.x + b.w + 10.) * d <= self.size.0 as f32)
-            && (y + self.size.1 == full.1 || (b.y + b.h + 10.) * d <= self.size.1 as f32)
+            && (x + self.size.0 == full.0 || (b.x + b.w + 10.) * d <= (x + self.size.0) as f32)
+            && (y + self.size.1 == full.1 || (b.y + b.h + 10.) * d <= (y + self.size.1) as f32)
     }
 }
 

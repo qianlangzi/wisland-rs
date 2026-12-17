@@ -980,7 +980,7 @@ pub fn apply(
             let store = if let Some(store) = knowledge {
                 store
             } else {
-                temporary = wisland_knowledge::KnowledgeStore::open_queue(Path::new("data/knowledge"))
+                temporary = wisland_knowledge::KnowledgeStore::open_queue(Path::new(crate::resources::KNOWLEDGE_DIR))
                     .map_err(|error| format!("无法检查待上传的知识库队列：{error}"))?;
                 &temporary
             };

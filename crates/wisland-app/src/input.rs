@@ -1077,11 +1077,9 @@ impl AppState<'_> {
                     play_target(&local, &self.expanded, &self.compact, logical)
                 };
                 if press.play.is_some() {
-                    let capsule=press.compact_play();
                     if let Some((app, title)) =
                         press.play_command(release, &self.media_app_id, &self.compact.media_title)
                     {
-                        if capsule {self.resume_until=Some(now+Duration::from_secs(4));}
                         self.request_playback(app, title, now);
                     }
                     continue;

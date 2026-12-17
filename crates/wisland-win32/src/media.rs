@@ -393,16 +393,33 @@ impl MediaController {
     pub fn set_playing_for(&self, app: &str, title: &str, desired: bool) -> bool {
         let Some(session) = self.target(app, title) else { return false };
         let Ok(info) = session.GetPlaybackInfo() else { return false };
+        let is_cloud = app.eq_ignore_ascii_case("cloudmusic.exe");
+        let now = Instant::now();
         if info.PlaybackStatus().is_ok_and(|current| (current == PlaybackStatus::Playing) == desired) {
-            // CloudMusic can still advertise "Pause" for seconds after it stopped.
-            // A second click during that interval must resume, not pause again.
-            if app.eq_ignore_ascii_case("cloudmusic.exe") {
-                return info.Controls().and_then(|c| c.IsPlayPauseToggleEnabled()).unwrap_or(false)
+            // CloudMusic can still advertise the previous status for seconds after a transition.
+            // Fall back to toggle only when we recently sent the opposite command or the stream
+            // monitor observes the opposite state, avoiding accidental resume when already paused.
+            if is_cloud
+                && self
+                    .cloud
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|c| c.should_toggle_when_reported_matches(desired, now))
+            {
+                let ok = info.Controls().and_then(|c| c.IsPlayPauseToggleEnabled()).unwrap_or(false)
                     && session.TryTogglePlayPauseAsync().and_then(|op| op.get()).unwrap_or(false);
+                if ok && let Some(c) = self.cloud.borrow_mut().as_mut() {
+                    c.record_command(desired, now);
+                }
+                return ok;
             }
             return true;
         }
-        Self::set_playing(&session, &info, desired)
+        let ok = Self::set_playing(&session, &info, desired);
+        if ok && is_cloud && let Some(c) = self.cloud.borrow_mut().as_mut() {
+            c.record_command(desired, now);
+        }
+        ok
     }
 
     fn set_playing(

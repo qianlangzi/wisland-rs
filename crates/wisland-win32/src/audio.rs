@@ -127,25 +127,57 @@ pub(crate) struct PlayerMeter {
 
 impl PlayerMeter {
     pub(crate) fn open(exe: &str) -> Option<Self> {
-        use windows::Win32::Media::Audio::{IAudioSessionControl2, IAudioSessionManager2};
+        use windows::Win32::Media::Audio::{
+            AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
+            IAudioSessionManager2,
+        };
         use windows::core::Interface;
         with_default_endpoint(|device| unsafe {
             let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
             let sessions = manager.GetSessionEnumerator()?;
-            let mut found = None;
+            let mut active = None;
+            let mut active_count = 0usize;
+            let mut inactive = None;
+            let mut inactive_count = 0usize;
             for i in 0..sessions.GetCount()? {
                 let Ok(session) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                let Ok(state) = session.GetState() else { continue };
+                if state == AudioSessionStateExpired {
+                    continue;
+                }
                 let Ok(pid) = session.GetProcessId() else { continue };
                 let Some(path) = crate::notify::exe_path_of_pid(pid) else { continue };
                 if !std::path::Path::new(&path).file_name().is_some_and(|name| name.eq_ignore_ascii_case(exe)) {
                     continue;
                 }
-                // Multiple streams are ambiguous. Fall back to SMTC in that case.
-                if found.is_some() { return Ok(None); }
-                found = Some(Self { meter: session.cast()?, volume: session.cast()?, session });
+                let meter = Self { meter: session.cast()?, volume: session.cast()?, session };
+                if state == AudioSessionStateActive {
+                    active_count += 1;
+                    if active_count > 1 {
+                        // Multiple active streams are ambiguous. Fall back to SMTC.
+                        return Ok(None);
+                    }
+                    active = Some(meter);
+                } else {
+                    inactive_count += 1;
+                    if inactive_count == 1 {
+                        inactive = Some(meter);
+                    }
+                }
             }
-            Ok(found)
+            if active_count == 1 {
+                Ok(active)
+            } else if inactive_count == 1 {
+                Ok(inactive)
+            } else {
+                Ok(None)
+            }
         }).flatten()
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        use windows::Win32::Media::Audio::AudioSessionStateExpired;
+        unsafe { self.session.GetState().is_ok_and(|state| state != AudioSessionStateExpired) }
     }
 
     pub(crate) fn audible(&self) -> Option<bool> {

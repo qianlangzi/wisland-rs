@@ -13,6 +13,7 @@ use crate::knowledge_capture::{CaptureRequest, run_capture_worker};
 use crate::workers::{AsyncMsg, ControlCommand, run_controls_worker};
 
 pub(crate) const IDLE_GRACE: Duration = Duration::from_secs(15);
+pub(crate) const KNOWLEDGE_DIR: &str = "data/knowledge";
 
 /// One action per idle interval. Uses the existing frame clock, no polling thread.
 #[derive(Default)]
@@ -39,6 +40,7 @@ pub(crate) struct IdleResources {
     lyrics: IdleTimer,
     pub launcher_generation: u64,
     pub knowledge_generation: u64,
+    pub knowledge_retry_at: Option<Instant>,
 }
 
 impl AppState<'_> {
@@ -71,24 +73,34 @@ impl AppState<'_> {
         }
 
         let knowledge = visible == Some(PageKey::Knowledge);
-        if knowledge && self.resources.knowledge.0.is_none() {
+        let should_open_knowledge = knowledge
+            && (self.resources.knowledge.0.is_none()
+                || (self.knowledge_store.is_none()
+                    && self.resources.knowledge_retry_at.is_some_and(|at| now >= at)));
+        if should_open_knowledge {
+            self.resources.knowledge_retry_at = None;
             // Opening SQLite can run migrations. Never block the expansion spring.
             let tx = self.tx.clone();
             let generation = self.resources.knowledge_generation;
             self.rt.spawn_blocking(move || {
-                match KnowledgeStore::open_queue(Path::new("data/knowledge")) {
+                let store = match KnowledgeStore::open_queue(Path::new(KNOWLEDGE_DIR)) {
                     Ok(mut store) => {
                         if let Err(error) = store.reset_editing() {
                             warn!(%error, "could not clear stale knowledge editor state");
                         }
-                        let _ = tx.send(AsyncMsg::KnowledgeReady(generation, Box::new(store)));
+                        Some(Box::new(store))
                     }
-                    Err(error) => warn!(%error, "could not open knowledge queue"),
-                }
+                    Err(error) => {
+                        warn!(%error, "could not open knowledge queue");
+                        None
+                    }
+                };
+                let _ = tx.send(AsyncMsg::KnowledgeReady(generation, store));
             });
         }
         if self.resources.knowledge.expired(now, knowledge, IDLE_GRACE) {
             self.resources.knowledge_generation += 1;
+            self.resources.knowledge_retry_at = None;
             self.knowledge_store = None;
             self.expanded.knowledge_cards = Vec::new();
             debug!("released knowledge UI queue and cards");
@@ -126,7 +138,7 @@ impl AppState<'_> {
             let (sender, rx) = mpsc::channel();
             let tx = self.tx.clone();
             let worker = std::thread::spawn(move || {
-                run_capture_worker(PathBuf::from("data/knowledge"), rx, |summary, saved| {
+                run_capture_worker(PathBuf::from(KNOWLEDGE_DIR), rx, |summary, saved| {
                     let _ = tx.send(AsyncMsg::Captured(summary, saved));
                 })
             });

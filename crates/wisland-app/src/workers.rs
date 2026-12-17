@@ -97,7 +97,7 @@ pub(crate) enum AsyncMsg {
     Radios(RadioState),
     Captured(String, bool),
     KnowledgeChanged,
-    KnowledgeReady(u64, Box<wisland_knowledge::KnowledgeStore>),
+    KnowledgeReady(u64, Option<Box<wisland_knowledge::KnowledgeStore>>),
     KnowledgeHealth(u64, String),
     Media(Instant, wisland_win32::MediaState),
     PlaybackFailed(Instant),
@@ -550,6 +550,7 @@ pub(crate) fn spawn_stocks(
         let mut history = stock_alerts::AlertHistory::read(&alert_path)
             .inspect_err(|error| warn!(%error, "could not read stock alerts"))
             .ok();
+        let mut svc: Option<StockService> = None;
         loop {
             let clock = chrono::Utc::now();
             let trading = ["a", "hk", "us"]
@@ -557,10 +558,12 @@ pub(crate) fn spawn_stocks(
                 .any(|market| stock_alerts::active_day(market, clock).is_some());
             if !wake.is_visible() {
                 if !alerts_enabled {
+                    svc = None;
                     wake.wait_visible().await;
                     continue;
                 }
                 if !trading {
+                    svc = None;
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(60)) => {}
                         _ = wake.wait_visible() => {}
@@ -568,8 +571,14 @@ pub(crate) fn spawn_stocks(
                     continue;
                 }
             }
-            let Ok(svc) = StockService::new() else { return };
-            if let Ok(quotes) = svc.fetch_quotes(&watchlist).await {
+            let client = match svc.as_ref() {
+                Some(client) => client,
+                None => match StockService::new() {
+                    Ok(client) => svc.insert(client),
+                    Err(_) => return,
+                },
+            };
+            if let Ok(quotes) = client.fetch_quotes(&watchlist).await {
                 let alerts = if let Some(history) = &mut history {
                     let alerts = history.evaluate(&quotes, &settings, clock);
                     if let Err(error) = history.persist(&alert_path) {
@@ -603,7 +612,11 @@ pub(crate) fn spawn_stocks(
                 ];
                 let _ = tx.send(AsyncMsg::Stocks(rows, alerts, statuses));
             }
-            drop(svc);
+            if !trading || !wake.is_visible() {
+                // Release HTTP pools during slow background intervals or off-hours,
+                // while keeping connection reuse during active visible polling.
+                svc = None;
+            }
             let delay = Duration::from_secs(if !trading {
                 interval_s.max(60)
             } else if wake.is_visible() {
@@ -1019,10 +1032,15 @@ impl AppState<'_> {
             }
             AsyncMsg::KnowledgeReady(generation, store) => {
                 if generation == self.resources.knowledge_generation {
-                    sync_knowledge_views(&store, &mut self.expanded);
-                    self.knowledge_store = Some(*store);
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
-                    tracing::debug!("loaded knowledge cards");
+                    if let Some(store) = store {
+                        sync_knowledge_views(&store, &mut self.expanded);
+                        self.knowledge_store = Some(*store);
+                        self.resources.knowledge_retry_at = None;
+                        self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
+                        tracing::debug!("loaded knowledge cards");
+                    } else {
+                        self.resources.knowledge_retry_at = Some(now + Duration::from_secs(2));
+                    }
                 }
             }
             AsyncMsg::KnowledgeChanged => {

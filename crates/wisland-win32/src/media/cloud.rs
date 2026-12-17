@@ -9,12 +9,17 @@ pub(super) struct CloudPlayback {
     reconnect: Option<Instant>,
     hint: StreamHint,
     reported: bool,
+    last_command: Option<(bool, Instant)>,
 }
 
 impl CloudPlayback {
     pub fn sync(&mut self, reported: bool, now: Instant) -> bool {
         self.reported = reported;
-        if self.reconnect.is_none_or(|next| now >= next) {
+        if self.meter.as_ref().is_some_and(|m| !m.is_live()) {
+            self.meter = None;
+            self.reconnect = None;
+        }
+        if self.meter.is_none() && self.reconnect.is_none_or(|next| now >= next) {
             self.meter = PlayerMeter::open("cloudmusic.exe");
             self.reconnect = Some(now + Duration::from_secs(5));
         }
@@ -24,6 +29,25 @@ impl CloudPlayback {
     pub fn sample(&mut self, now: Instant) -> bool {
         let audible = self.meter.as_ref().and_then(PlayerMeter::audible);
         self.hint.observe(self.reported, audible, now)
+    }
+
+    pub fn record_command(&mut self, desired: bool, now: Instant) {
+        self.last_command = Some((desired, now));
+    }
+
+    /// True when the player is likely in the opposite state despite SMTC reporting `desired`.
+    pub fn should_toggle_when_reported_matches(&mut self, desired: bool, now: Instant) -> bool {
+        let recently_sent_opposite = self
+            .last_command
+            .is_some_and(|(prev, at)| prev != desired && now.duration_since(at) < Duration::from_secs(5));
+        if recently_sent_opposite {
+            return true;
+        }
+        if self.meter.is_some() {
+            self.sample(now) != desired
+        } else {
+            false
+        }
     }
 
     pub fn monitoring(&self) -> bool {
@@ -116,5 +140,25 @@ mod tests {
         assert!(!hint.observe(true, Some(false), start + Duration::from_secs(2)));
         assert!(hint.observe(true, Some(false), start + Duration::from_secs(18)));
         assert!(hint.observe(true, Some(false), start + Duration::from_secs(19)));
+    }
+
+    #[test]
+    fn toggle_fallback_only_fires_after_recent_opposite_command_or_observed_edge() {
+        let start = Instant::now();
+        let mut cloud = CloudPlayback::default();
+        assert!(!cloud.should_toggle_when_reported_matches(false, start));
+        cloud.record_command(false, start);
+        assert!(cloud.should_toggle_when_reported_matches(
+            true,
+            start + Duration::from_secs(2)
+        ));
+        assert!(!cloud.should_toggle_when_reported_matches(
+            false,
+            start + Duration::from_secs(2)
+        ));
+        assert!(!cloud.should_toggle_when_reported_matches(
+            true,
+            start + Duration::from_secs(6)
+        ));
     }
 }
