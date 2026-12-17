@@ -99,7 +99,8 @@ pub(crate) enum AsyncMsg {
     KnowledgeChanged,
     KnowledgeReady(u64, Box<wisland_knowledge::KnowledgeStore>),
     KnowledgeHealth(u64, String),
-    Media(wisland_win32::MediaState),
+    Media(Instant, wisland_win32::MediaState),
+    PlaybackFailed(Instant),
     BilibiliSubtitles(crate::bilibili_bridge::BilibiliPayload),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
     Notifications(Vec<wisland_win32::NotificationItem>),
@@ -245,7 +246,8 @@ pub(crate) enum MediaCommand {
     Priority(Vec<String>),
     Seek { app: String, title: String, ratio: f64 },
     Previous { app: String, title: String },
-    PlayPause { app: String, title: String },
+    PlayPause { app: String, title: String, request: crate::home_state::PlaybackRequest },
+    PlaybackChanged,
     Next { app: String, title: String },
 }
 
@@ -253,13 +255,24 @@ pub(crate) fn run_media_worker(
     mut priority: Vec<String>,
     commands: std::sync::mpsc::Receiver<MediaCommand>,
     changes: &mpsc::UnboundedSender<AsyncMsg>,
+    wake: std::sync::Weak<std::sync::mpsc::Sender<MediaCommand>>,
+    hwnd: isize,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let media = MediaController::default();
-    let mut poll_interval = Duration::from_millis(180);
+    let mut next_poll = Instant::now() + Duration::from_millis(180);
     let mut timeline_visible = true;
+    let mut playing = false;
+    let queued = Arc::new(AtomicBool::new(false));
     loop {
-        match commands.recv_timeout(poll_interval) {
+        let mut wait = next_poll.saturating_duration_since(Instant::now());
+        if media.monitoring_cloud_music() {
+            // Sample the cached per-player meter only. No session enumeration,
+            // metadata query, cover decode or redraw on these extra ticks.
+            wait = wait.min(Duration::from_millis(90));
+        }
+        match commands.recv_timeout(wait) {
+            Ok(MediaCommand::PlaybackChanged) => queued.store(false, Ordering::Release),
             Ok(MediaCommand::Timeline(visible)) => timeline_visible = visible,
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
@@ -268,23 +281,42 @@ pub(crate) fn run_media_worker(
             Ok(MediaCommand::Previous { app, title }) => {
                 let _ = media.skip_for(&priority, &app, &title, false);
             }
-            Ok(MediaCommand::PlayPause { app, title }) => {
-                let _ = media.play_pause_for(&priority, &app, &title);
+            Ok(MediaCommand::PlayPause { app, title, request }) => {
+                if !media.set_playing_for(&app, &title, request.playing) {
+                    let _ = changes.send(AsyncMsg::PlaybackFailed(request.at));
+                }
             }
             Ok(MediaCommand::Next { app, title }) => {
                 let _ = media.skip_for(&priority, &app, &title, true);
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if Instant::now() < next_poll && !media.cloud_music_changed(playing) {
+                    continue;
+                }
+            }
         }
+        let sampled = Instant::now();
         let state = media
             .poll_for_display(&priority, timeline_visible)
             .unwrap_or_default();
-        // Keep active playback and direct transport commands responsive.
-        // Idle SMTC scans also enumerate every WASAPI audio session.
-        poll_interval = Duration::from_millis(if state.playing { 250 } else { 650 });
-        if changes.send(AsyncMsg::Media(state)).is_err() {
+        let sender = wake.clone();
+        let notified = queued.clone();
+        media.watch_playback(move || {
+            if let Some(tx) = sender.upgrade()
+                && !notified.swap(true, Ordering::AcqRel)
+            {
+                let _ = tx.send(MediaCommand::PlaybackChanged);
+            }
+        });
+        let redraw = playing != state.playing;
+        playing = state.playing;
+        next_poll = Instant::now() + Duration::from_millis(if playing { 250 } else { 650 });
+        if changes.send(AsyncMsg::Media(sampled, state)).is_err() {
             return;
+        }
+        if redraw {
+            wisland_win32::IslandWindow::wake_for_redraw(hwnd);
         }
     }
 }
@@ -589,6 +621,25 @@ pub(crate) fn spawn_stocks(
 
 
 impl AppState<'_> {
+    pub(crate) fn request_playback(&mut self, app: String, title: String, now: Instant) {
+        let playing = !self.compact.media_playing;
+        let request = crate::home_state::PlaybackRequest { at: now, playing };
+        if self.media_tx.send(MediaCommand::PlayPause { app, title, request }).is_err() {
+            return;
+        }
+        self.playback_request = Some(request);
+        self.compact.media_playing = playing;
+        self.expanded.home.media_playing = playing;
+        self.media_timeline.set_playing(playing, now);
+        if playing {
+            self.suppress_media_auto_show = false;
+            self.resume_until = None;
+        } else {
+            self.resume_until = Some(now + Duration::from_secs(6));
+        }
+        self.dirty = true;
+    }
+
     fn fetch_lyrics(&mut self, key: TrackKey) {
         let service = self.lyrics_service
             .get_or_insert_with(|| configured_lyrics(&self.config))
@@ -1029,7 +1080,17 @@ impl AppState<'_> {
                     self.dirty = true;
                 }
             }
-            AsyncMsg::Media(m) => {
+            AsyncMsg::PlaybackFailed(at) => {
+                if self.playback_request.is_some_and(|pending| pending.at == at) {
+                    self.playback_request = None;
+                }
+            }
+            AsyncMsg::Media(sampled, mut m) => {
+                m.playing = crate::home_state::PlaybackRequest::reconcile(
+                    &mut self.playback_request,
+                    self.media_app_id == m.app_id && self.compact.media_title == m.title,
+                    sampled, m.playing, m.app_id.eq_ignore_ascii_case("cloudmusic.exe"),
+                );
                 let was_playing = self.compact.media_playing;
                 if m.playing
                     && (!was_playing

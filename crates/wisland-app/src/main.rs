@@ -437,11 +437,14 @@ fn main() {
     let retry_lyrics = Instant::now();
     let line_index = None;
     let (media_tx, media_rx) = std::sync::mpsc::channel();
+    let media_tx = Arc::new(media_tx);
     let timeline_visible = true;
     let media_worker = {
+        let wake = Arc::downgrade(&media_tx);
+        let hwnd = window.hwnd();
         let priority = extract_string_list(&config, "media.priority");
         let tx = tx.clone();
-        std::thread::spawn(move || run_media_worker(priority, media_rx, &tx))
+        std::thread::spawn(move || run_media_worker(priority, media_rx, &tx, wake, hwnd))
     };
     let activations = notifications::Activations::default();
     let desktop_popups = notifications::DesktopPopups::configured(&config, work, target_dpi);
@@ -647,6 +650,7 @@ fn main() {
         retry_lyrics,
         line_index,
         media_tx,
+        playback_request: None,
         timeline_visible,
         media_worker,
         activations,

@@ -87,16 +87,13 @@ impl PointerPress {
         release: Option<PlayTarget>,
         app: &str,
         title: &str,
-    ) -> Option<MediaCommand> {
+    ) -> Option<(String, String)> {
         let (target, pressed_app, pressed_title) = self.play?;
         (release == Some(target)
             && !pressed_app.is_empty()
             && pressed_app == app
             && pressed_title == title)
-            .then_some(MediaCommand::PlayPause {
-                app: pressed_app,
-                title: pressed_title,
-            })
+            .then_some((pressed_app, pressed_title))
     }
 }
 
@@ -305,7 +302,7 @@ mod pointer_tests {
         );
         assert!(
             matches!(press(Some(PlayTarget::Compact)).play_command(Some(PlayTarget::Compact), "app", "song"),
-            Some(MediaCommand::PlayPause { app, title }) if app == "app" && title == "song")
+            Some((app, title)) if app == "app" && title == "song")
         );
     }
 }
@@ -1081,11 +1078,11 @@ impl AppState<'_> {
                 };
                 if press.play.is_some() {
                     let capsule=press.compact_play();
-                    if let Some(command) =
+                    if let Some((app, title)) =
                         press.play_command(release, &self.media_app_id, &self.compact.media_title)
                     {
                         if capsule {self.resume_until=Some(now+Duration::from_secs(4));}
-                        let _ = self.media_tx.send(command);
+                        self.request_playback(app, title, now);
                     }
                     continue;
                 }
@@ -1229,10 +1226,9 @@ impl AppState<'_> {
                                     });
                                 }
                                 HomeTarget::Play => {
-                                    let _ = self.media_tx.send(MediaCommand::PlayPause {
-                                        app: self.media_app_id.clone(),
-                                        title: self.compact.media_title.clone(),
-                                    });
+                                    self.request_playback(
+                                        self.media_app_id.clone(), self.compact.media_title.clone(), now,
+                                    );
                                 }
                                 HomeTarget::Next => {
                                     let _ = self.media_tx.send(MediaCommand::Next {

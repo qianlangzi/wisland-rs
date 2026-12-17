@@ -118,6 +118,54 @@ pub(crate) fn audible_process() -> Option<String> {
     }).flatten()
 }
 
+/// A single player's own stream. Keep these interfaces on the media worker's MTA.
+pub(crate) struct PlayerMeter {
+    meter: IAudioMeterInformation,
+    volume: windows::Win32::Media::Audio::ISimpleAudioVolume,
+    session: windows::Win32::Media::Audio::IAudioSessionControl2,
+}
+
+impl PlayerMeter {
+    pub(crate) fn open(exe: &str) -> Option<Self> {
+        use windows::Win32::Media::Audio::{IAudioSessionControl2, IAudioSessionManager2};
+        use windows::core::Interface;
+        with_default_endpoint(|device| unsafe {
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            let mut found = None;
+            for i in 0..sessions.GetCount()? {
+                let Ok(session) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                let Ok(pid) = session.GetProcessId() else { continue };
+                let Some(path) = crate::notify::exe_path_of_pid(pid) else { continue };
+                if !std::path::Path::new(&path).file_name().is_some_and(|name| name.eq_ignore_ascii_case(exe)) {
+                    continue;
+                }
+                // Multiple streams are ambiguous. Fall back to SMTC in that case.
+                if found.is_some() { return Ok(None); }
+                found = Some(Self { meter: session.cast()?, volume: session.cast()?, session });
+            }
+            Ok(found)
+        }).flatten()
+    }
+
+    pub(crate) fn audible(&self) -> Option<bool> {
+        use windows::Win32::Media::Audio::{AudioSessionStateActive, AudioSessionStateInactive};
+        unsafe {
+            if self.volume.GetMute().ok()?.as_bool() || self.volume.GetMasterVolume().ok()? <= 0.0 {
+                return None;
+            }
+            match self.session.GetState().ok()? {
+                state if state == AudioSessionStateInactive => Some(false),
+                state if state == AudioSessionStateActive => {
+                    let peak = self.meter.GetPeakValue().ok()?;
+                    peak.is_finite().then_some(peak > 0.00001)
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
 /// Sample on a dedicated COM apartment. The UI never waits for the endpoint,
 /// and a capacity-one channel stops polling when no frame needs audio.
 pub struct PeakMonitor {

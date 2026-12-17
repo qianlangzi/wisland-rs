@@ -725,6 +725,13 @@ impl IslandWindow {
         }
     }
 
+    /// Interrupt the UI wait without activating or expanding the window.
+    pub fn wake_for_redraw(hwnd: isize) {
+        if hwnd != 0 {
+            let _ = unsafe { PostMessageW(HWND(hwnd as _), WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
     /// Wake immediately on input even if the island has no pending animation.
     pub fn wait_for_input(timeout_ms: u32) {
         use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, QS_ALLINPUT, MWMO_INPUTAVAILABLE};

@@ -2,6 +2,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::kugou;
+mod cloud;
+
+struct PlaybackWatch(Session, windows::Foundation::EventRegistrationToken);
+
+impl Drop for PlaybackWatch {
+    fn drop(&mut self) {
+        let _ = self.0.RemovePlaybackInfoChanged(self.1);
+    }
+}
 use windows::Foundation::IAsyncOperation;
 use windows::Storage::Streams::DataReader;
 use std::cell::RefCell;
@@ -110,6 +119,8 @@ pub fn select_session_index(
 pub struct MediaController {
     cover: Mutex<CoverCache>,
     published: RefCell<Option<Session>>,
+    watch: RefCell<Option<PlaybackWatch>>,
+    cloud: RefCell<Option<cloud::CloudPlayback>>,
     manager: RefCell<Option<Manager>>,
     output: RefCell<OutputActivity>,
     // Release UIA references before uninitializing this worker's apartment.
@@ -217,6 +228,19 @@ impl MediaController {
                 need_timeline,
             )
         };
+        let mut selected = selected;
+        if let Some((session, state)) = selected.as_mut()
+            && state.app_id.eq_ignore_ascii_case("cloudmusic.exe")
+            && self.apartment.get().is_some_and(Option::is_some)
+        {
+            let mut cloud = self.cloud.borrow_mut();
+            if self.published.borrow().as_ref() != Some(&*session) {
+                *cloud = None;
+            }
+            state.playing = cloud.get_or_insert_with(Default::default).sync(state.playing, Instant::now());
+        } else {
+            self.cloud.replace(None);
+        }
         if selected.as_ref().is_some_and(|(_, state)| state.playing) {
             *self.output.borrow_mut() = OutputActivity::default();
         } else {
@@ -226,6 +250,7 @@ impl MediaController {
                     .is_none_or(|(_, state)| !process_matches_smtc(proc_name, &state.app_id))
             });
             if let Some(active) = self.output.borrow_mut().update(audible, Instant::now()) {
+                self.cloud.replace(None);
                 self.published.replace(None);
                 return Some(active);
             }
@@ -233,6 +258,34 @@ impl MediaController {
         let (session,state)=selected.unzip();
         self.published.replace(session);
         state
+    }
+
+    /// Subscribe only to the current session. A periodic poll remains the fallback.
+    pub fn watch_playback(&self, wake: impl Fn() + Send + 'static) {
+        use windows::Foundation::TypedEventHandler;
+        let published = self.published.borrow();
+        let mut watch = self.watch.borrow_mut();
+        if watch.as_ref().map(|w| &w.0) == published.as_ref() {
+            return;
+        }
+        *watch = None;
+        if let Some(session) = published.as_ref() {
+            let handler = TypedEventHandler::<Session, _>::new(move |_, _| {
+                wake();
+                Ok(())
+            });
+            if let Ok(token) = session.PlaybackInfoChanged(&handler) {
+                *watch = Some(PlaybackWatch(session.clone(), token));
+            }
+        }
+    }
+
+    pub fn monitoring_cloud_music(&self) -> bool {
+        self.cloud.borrow().as_ref().is_some_and(|c| c.monitoring())
+    }
+
+    pub fn cloud_music_changed(&self, playing: bool) -> bool {
+        self.cloud.borrow_mut().as_mut().is_some_and(|c| c.sample(Instant::now()) != playing)
     }
 
     fn sample(
@@ -333,11 +386,34 @@ impl MediaController {
     pub fn play_pause_for(&self, _priority: &[String], app: &str, title: &str) -> bool {
         let Some(session)=self.target(app,title) else {return false};
         let Ok(info)=session.GetPlaybackInfo() else{return false};
-        let playing=info.PlaybackStatus()==Ok(PlaybackStatus::Playing);
-        let Ok(controls)=info.Controls() else{return false};
-        let direct=if playing{controls.IsPauseEnabled()}else{controls.IsPlayEnabled()}.unwrap_or(false);
+        let Ok(status) = info.PlaybackStatus() else { return false };
+        Self::set_playing(&session, &info, status != PlaybackStatus::Playing)
+    }
+
+    pub fn set_playing_for(&self, app: &str, title: &str, desired: bool) -> bool {
+        let Some(session) = self.target(app, title) else { return false };
+        let Ok(info) = session.GetPlaybackInfo() else { return false };
+        if info.PlaybackStatus().is_ok_and(|current| (current == PlaybackStatus::Playing) == desired) {
+            // CloudMusic can still advertise "Pause" for seconds after it stopped.
+            // A second click during that interval must resume, not pause again.
+            if app.eq_ignore_ascii_case("cloudmusic.exe") {
+                return info.Controls().and_then(|c| c.IsPlayPauseToggleEnabled()).unwrap_or(false)
+                    && session.TryTogglePlayPauseAsync().and_then(|op| op.get()).unwrap_or(false);
+            }
+            return true;
+        }
+        Self::set_playing(&session, &info, desired)
+    }
+
+    fn set_playing(
+        session: &Session,
+        info: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackInfo,
+        desired: bool,
+    ) -> bool {
+        let Ok(controls) = info.Controls() else { return false };
+        let direct = if desired { controls.IsPlayEnabled() } else { controls.IsPauseEnabled() }.unwrap_or(false);
         if direct {
-            let op=if playing{session.TryPauseAsync()}else{session.TryPlayAsync()};
+            let op = if desired {session.TryPlayAsync()} else {session.TryPauseAsync()};
             if op.and_then(|o|o.get()).unwrap_or(false){return true;}
         }
         controls.IsPlayPauseToggleEnabled().unwrap_or(false) &&
