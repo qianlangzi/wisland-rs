@@ -93,6 +93,9 @@ pub struct IslandGeometry {
     // Size constraints only affect the drawn position. Preserve the requested
     // coordinate through overshoot, expansion and return to compact mode.
     along: Spring,
+    // Only the outline trails the pointer. Hit testing and window placement
+    // use the sampled center, independently of display refresh rate.
+    drag_trail: Option<[Spring; 2]>,
     bounds: RectF,
     compact_size: (f32, f32),
     layout_scale: f32,
@@ -151,6 +154,7 @@ impl IslandGeometry {
             motion_mode: MotionMode::Full,
             music_wave: None,
             along: Spring::new(requested, 280., 0.9, 0.1),
+            drag_trail: None,
             bounds,
             compact_size: (width, height),
             layout_scale: 1.0,
@@ -191,25 +195,32 @@ impl IslandGeometry {
     pub fn begin_drag(&mut self) {
         self.along.snap(self.edge.along(self.rect().center()));
         self.mode = IslandMode::Dragging;
-        self.cx.tune(900.0, 0.78);
-        self.cy.tune(900.0, 0.78);
+        self.reset_drag_trail();
         self.drag_to(PointF::new(self.cx.x, self.cy.x));
     }
 
+    fn reset_drag_trail(&mut self) {
+        self.drag_trail = (self.motion_mode != MotionMode::Quiet).then(|| {
+            [self.cx.x, self.cy.x].map(|x| Spring::new(x, 900., 0.78, 0.2))
+        });
+    }
+
     pub fn drag_to(&mut self, center: PointF) {
-        if self.motion_mode == MotionMode::Quiet {
-            self.cx.snap(center.x);
-            self.cy.snap(center.y);
-        } else {
-            self.cx.to(center.x, None, None);
-            self.cy.to(center.y, None, None);
+        if let Some([x, y]) = &mut self.drag_trail {
+            x.to(center.x, None, None);
+            y.to(center.y, None, None);
         }
+        self.cx.snap(center.x);
+        self.cy.snap(center.y);
     }
 
     pub fn change_work_area(&mut self, bounds: RectF, center: PointF) {
         self.bounds = bounds;
         self.cx.snap(center.x);
         self.cy.snap(center.y);
+        if self.mode == IslandMode::Dragging {
+            self.reset_drag_trail();
+        }
         self.neck_edge = None;
         self.neck_strength.snap(0.0);
         self.drip_origin = None;
@@ -252,8 +263,7 @@ impl IslandGeometry {
             .into_iter()
             .min_by(|&lhs, &rhs| weight(lhs).total_cmp(&weight(rhs)))
             .unwrap();
-        // A small magnet makes it possible to land exactly on the midpoint
-        // even when releasing before the drag spring catches up.
+        // Give the midpoint a small magnetic snap zone.
         let middle = edge.along(self.bounds.center());
         let mut center = center;
         if (edge.along(center) - middle).abs() <= 12.0 {
@@ -302,6 +312,7 @@ impl IslandGeometry {
         }
         self.edge = edge;
         self.mode = IslandMode::Snapping;
+        self.drag_trail = None;
         self.along.snap(edge.along(center));
         let along = clamp_along(
             self.bounds,
@@ -379,6 +390,15 @@ impl IslandGeometry {
                     self.align_anchored();
                 }
             }
+        }
+        let trail_moving = self.drag_trail.as_mut().is_some_and(|trail| {
+            for spring in trail.iter_mut() {
+                spring.step(dt);
+            }
+            trail.iter().any(|spring| !spring.is_at_rest())
+        });
+        if trail_moving {
+            return true;
         }
         [
             self.along,
@@ -459,9 +479,13 @@ impl IslandGeometry {
             let separated = self
                 .neck_edge
                 .is_none_or(|edge| self.gap(edge, body) > 4.0);
+            let (vx, vy) = match &self.drag_trail {
+                Some([x, y]) => (x.v, y.v),
+                None => (self.cx.v, self.cy.v),
+            };
             if separated
                 && self.motion_mode != MotionMode::Quiet
-                && self.cx.v.hypot(self.cy.v) > 30.0
+                && vx.hypot(vy) > 30.0
             {
                 let center = body.center();
                 let points = body_points(body, radii, 4.0);
@@ -470,8 +494,8 @@ impl IslandGeometry {
                     &points,
                     center.x,
                     center.y,
-                    self.cx.v,
-                    self.cy.v,
+                    vx,
+                    vy,
                     half_extent,
                     None,
                 ))

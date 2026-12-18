@@ -390,7 +390,7 @@ mod tests {
             let mut geometry = IslandGeometry::new(work, Edge::Top, 0.5, 160.0, 36.0);
             geometry.begin_drag();
             geometry.drag_to(point);
-            // Release before the spring has had time to catch up.
+            // Release in the same frame as the last pointer sample.
             geometry.end_drag();
             assert_eq!(geometry.edge, edge);
             for _ in 0..180 {

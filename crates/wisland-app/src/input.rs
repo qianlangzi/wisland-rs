@@ -407,6 +407,11 @@ pub(crate) struct TabDragState {
 
 
 impl AppState<'_> {
+    pub(crate) fn refresh_display_timing(&mut self) {
+        self.display_hz = self.window.refresh_hz().clamp(24, 1000);
+        self.interaction_period = animation_period(self.display_hz);
+    }
+
     pub(crate) fn handle_window_events(&mut self, now: Instant) {
     for ev in self.window.pump_events() {
         match ev {
@@ -2114,9 +2119,20 @@ impl AppState<'_> {
                     self.hover_leave_at = Some(now);
                 }
             }
+            WinEvent::DisplayChanged => {
+                self.refresh_display_timing();
+                if let Some(surface) = &mut self.composition {
+                    surface.adapter.schedule(now);
+                }
+                self.backdrop_needs_refresh = true;
+                self.dirty = true;
+            }
             WinEvent::DpiChanged { scale: new_dpi } => {
-                self.display_hz = self.window.refresh_hz().clamp(24, 1000);
-                self.interaction_period = animation_period(self.display_hz);
+                if self.geom.mode == IslandMode::Anchored {
+                    self.placement.dpi = new_dpi;
+                }
+                self.backdrop_needs_refresh = true;
+                self.refresh_display_timing();
                 if self.renderer.is_layered() {
                     let (pw, ph) = self.window.physical_size();
                     self.renderer.resize(pw, ph, new_dpi);

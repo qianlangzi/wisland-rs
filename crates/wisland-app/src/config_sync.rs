@@ -449,10 +449,18 @@ pub(crate) fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
 pub(crate) enum InputRegion {
     #[default]
     Unrestricted,
-    Bounded(RectF),
+    Bounded(RectF, f32),
 }
 
 impl InputRegion {
+    fn needs_update(&self, bounds: RectF, dpi: f32, animating: bool) -> bool {
+        // Equal logical bounds can map to a different physical window region.
+        match self {
+            Self::Bounded(old, scale) => *scale != dpi || needs_region_update(*old, bounds, animating),
+            Self::Unrestricted => !animating,
+        }
+    }
+
     pub(crate) fn sync(
         &mut self,
         window: &IslandWindow,
@@ -467,13 +475,10 @@ impl InputRegion {
         // per-pixel alpha hit-testing natively.
         if !layered && geom.mode == wisland_core::state::IslandMode::Anchored {
             let bounds = paths.bounds(body_bounds(geom));
-            let update = match self {
-                Self::Bounded(old) => needs_region_update(*old, bounds, animating),
-                Self::Unrestricted => !animating,
-            };
-            if update {
+            let dpi = window.dpi_scale();
+            if self.needs_update(bounds, dpi, animating) {
                 window.set_input_region(bounds);
-                *self = Self::Bounded(bounds);
+                *self = Self::Bounded(bounds, dpi);
             }
             return;
         }
@@ -481,6 +486,17 @@ impl InputRegion {
             window.clear_input_region();
             *self = Self::Unrestricted;
         }
+    }
+}
+
+#[test]
+fn region_tracks_dpi_even_when_logical_bounds_are_unchanged() {
+    let bounds = RectF { x: 100., y: 0., w: 210., h: 34. };
+    for dpi in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+        let region = InputRegion::Bounded(bounds, dpi);
+        assert!(!region.needs_update(bounds, dpi, false));
+        assert!(region.needs_update(bounds, dpi + 0.25, true));
+        assert!(region.needs_update(bounds, dpi + 0.25, false));
     }
 }
 

@@ -44,7 +44,7 @@ pub fn decode_launcher_icons(keys: &[(String, String)]) -> Vec<((String, String)
 
 #[derive(Default)]
 pub(crate) struct HomeImages {
-    cover_source: Option<Arc<[u8]>>,
+    pub(crate) cover_source: Option<Arc<[u8]>>,
     pub cover: Option<(ID2D1Bitmap1, Rgba)>,
     pub launchers: HashMap<(String, String), Option<ID2D1Bitmap1>>,
     pub clips: HashMap<String, Option<ID2D1Bitmap1>>,

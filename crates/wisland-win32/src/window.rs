@@ -188,6 +188,7 @@ pub enum WinEvent {
     },
     Wake,
     PowerChanged,
+    DisplayChanged,
     DeviceChanged {
         arrived: bool,
         bluetooth: bool,
@@ -1206,12 +1207,15 @@ unsafe extern "system" fn window_proc(
         WM_HOTKEY => WinEvent::Hotkey {
             id: wparam.0 as i32,
         },
+        WM_DISPLAYCHANGE => WinEvent::DisplayChanged,
         WM_POWERBROADCAST => {
+            const PBT_APMRESUMESUSPEND: usize = 0x0007;
             const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
-            if wparam.0 == PBT_APMPOWERSTATUSCHANGE {
-                WinEvent::PowerChanged
-            } else {
-                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+            match wparam.0 {
+                PBT_APMPOWERSTATUSCHANGE => WinEvent::PowerChanged,
+                PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => WinEvent::DisplayChanged,
+                _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
         }
         WM_DEVICECHANGE => {
@@ -1287,7 +1291,8 @@ unsafe extern "system" fn window_proc(
         events.pop();
     }
     events.push(event);
-    LRESULT(0)
+    // Acknowledge handled power broadcasts to Windows.
+    LRESULT(isize::from(msg == WM_POWERBROADCAST))
 }
 
 pub(crate) fn dropped_paths(hdrop: HDROP) -> Vec<PathBuf> {
@@ -1401,6 +1406,29 @@ pub fn process_working_set_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_and_resume_messages_request_a_refresh_without_battery_events() {
+        let window = IslandWindow::new(240., 90., "display events").unwrap();
+        let hwnd = window.state.hwnd.get();
+        window.pump_events();
+        unsafe {
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, WPARAM(32), LPARAM(0));
+            for code in [0x0007, 0x0012, 0x000A] {
+                let result = SendMessageW(hwnd, WM_POWERBROADCAST, WPARAM(code), LPARAM(0));
+                assert_eq!(result.0, 1);
+            }
+        }
+        let events: Vec<_> = window.pump_events().into_iter()
+            .filter(|e| matches!(e, WinEvent::DisplayChanged | WinEvent::PowerChanged))
+            .collect();
+        assert_eq!(events, [
+            WinEvent::DisplayChanged,
+            WinEvent::DisplayChanged,
+            WinEvent::DisplayChanged,
+            WinEvent::PowerChanged,
+        ]);
+    }
 
     #[test]
     fn mini_region_excludes_the_shadow_and_round_corners_on_all_edges() {

@@ -298,6 +298,36 @@ fn settle(island: &mut IslandGeometry) {
 }
 
 #[test]
+fn drag_tracks_each_sample_and_release_still_animates() {
+    let bounds = RectF { x: -1920., y: -100., w: 1920., h: 1080. };
+    for motion in [MotionMode::Full, MotionMode::Standard, MotionMode::Quiet] {
+        for hz in [30., 60., 90., 120., 144., 165., 240., 360.] {
+            let mut island = IslandGeometry::new(bounds, Edge::Top, 0.5, 160., 36.);
+            island.motion_mode = motion;
+            island.begin_drag();
+            for i in 1..=20 {
+                let p = PointF::new(-960. + i as f32 * 12.5, -82. + i as f32 * 8.);
+                island.drag_to(p);
+                island.step(1. / hz);
+                assert_eq!(PointF::new(island.cx.x, island.cy.x), p);
+            }
+            let mut quiet = island.clone();
+            quiet.motion_mode = MotionMode::Quiet;
+            assert_eq!(
+                island.build_paths().body != quiet.build_paths().body,
+                motion != MotionMode::Quiet,
+            );
+            island.end_drag();
+            assert_eq!(island.mode, IslandMode::Snapping);
+            assert_ne!(island.cy.x, island.cy.target);
+            settle(&mut island);
+            assert_eq!(island.mode, IslandMode::Anchored);
+            assert_eq!(island.cy.x, -82.);
+        }
+    }
+}
+
+#[test]
 fn island_expands_breaks_its_neck_and_snaps_back_on_every_edge() {
     let bounds = RectF {
         x: 100.0,

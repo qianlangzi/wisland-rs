@@ -191,7 +191,7 @@ fn main() {
                     &isl_cfg.font_family,
                 )?
             };
-            let surface = composition::Composition::new(host, expanded, t_start);
+            let surface = composition::Composition::new(host, expanded, t_start, gpu_pref);
             (Some(surface), renderer)
         } else {
             let renderer =

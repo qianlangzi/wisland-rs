@@ -295,7 +295,8 @@ impl LiquidGlassRenderer {
         };
         let device: IDXGIDevice = d3d.cast()?;
         let factory: IDXGIFactory6 = unsafe { device.GetAdapter()?.GetParent()? };
-        let swap_chain = composition_swapchain(&factory, d3d, visual, width, height)?;
+        let swap_chain = create_swapchain(&factory, d3d, width, height)?;
+        unsafe { attach_swapchain(visual, &swap_chain)? };
         let popup_ctx = unsafe {
             let ctx = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -364,7 +365,54 @@ impl LiquidGlassRenderer {
         pref: GpuPreference,
         custom_font_family: &str,
     ) -> Result<Self, RenderError> {
-        let (dxgi_factory, adapter, adapter_name) = select_dxgi_adapter(pref)?;
+        let renderer = Self::new_gpu(
+            select_dxgi_adapter(pref)?,
+            phys_width,
+            phys_height,
+            pref,
+            custom_font_family,
+        )?;
+        if let Surface::Gpu { swap_chain, .. } = &renderer.surface {
+            unsafe { attach_swapchain(visual_ptr, swap_chain)? };
+        }
+        Ok(renderer)
+    }
+
+    /// Re-evaluate Windows' automatic choice after a display change. The old
+    /// visual stays attached until render_composed publishes a complete frame.
+    pub fn replacement_for_auto(
+        &self,
+        custom_font_family: &str,
+    ) -> Result<Option<Self>, RenderError> {
+        let Surface::Gpu { d3d, .. } = &self.surface else {
+            return Ok(None);
+        };
+        let selected = select_dxgi_adapter(GpuPreference::Auto)?;
+        let device: IDXGIDevice = d3d.cast()?;
+        let current = unsafe { device.GetAdapter()?.GetDesc()?.AdapterLuid };
+        let next = unsafe { selected.1.GetDesc1()?.AdapterLuid };
+        if current == next {
+            return Ok(None);
+        }
+
+        let mut replacement = Self::new_gpu(
+            selected,
+            self.phys_width,
+            self.phys_height,
+            GpuPreference::Auto,
+            custom_font_family,
+        )?;
+        replacement.set_media_cover(self.home_images.cover_source.clone());
+        Ok(Some(replacement))
+    }
+
+    fn new_gpu(
+        (dxgi_factory, adapter, adapter_name): (IDXGIFactory6, IDXGIAdapter1, String),
+        phys_width: u32,
+        phys_height: u32,
+        pref: GpuPreference,
+        custom_font_family: &str,
+    ) -> Result<Self, RenderError> {
         info!(adapter = %adapter_name, "selected DXGI D3D11/Direct2D GPU adapter");
 
         let mut d3d_device: Option<ID3D11Device> = None;
@@ -412,10 +460,9 @@ impl LiquidGlassRenderer {
         let formats = TextFormats::new(&dwrite, custom_font_family)?;
         let brands = BrandIcons::load(&d2d_ctx);
 
-        let swap_chain = composition_swapchain(
+        let swap_chain = create_swapchain(
             &dxgi_factory,
             &d3d_device,
-            visual_ptr,
             phys_width,
             phys_height,
         )?;
@@ -448,6 +495,12 @@ impl LiquidGlassRenderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// A failed handoff may have queued SetContent before Commit failed.
+    /// Republish this chain even if its size and origin are unchanged.
+    pub fn invalidate_composition_binding(&mut self) {
+        self.composition_origin = None;
     }
 
     fn bind_swapchain_target(&mut self, dpi: f32) -> Result<(), RenderError> {
@@ -1230,21 +1283,17 @@ impl Drop for LiquidGlassRenderer {
     }
 }
 
-fn composition_swapchain(
-    factory: &IDXGIFactory6,
-    device: &ID3D11Device,
+unsafe fn attach_swapchain(
     visual: *mut c_void,
-    width: u32,
-    height: u32,
-) -> Result<IDXGISwapChain1, RenderError> {
-    let swap_chain = create_swapchain(factory, device, width, height)?;
+    swap_chain: &IDXGISwapChain1,
+) -> Result<(), RenderError> {
     unsafe {
         let visual: IDCompositionVisual = IUnknown::from_raw_borrowed(&visual)
             .ok_or(RenderError::NoAdapter)?
             .cast()?;
-        visual.SetContent(&swap_chain)?;
+        visual.SetContent(swap_chain)?;
     }
-    Ok(swap_chain)
+    Ok(())
 }
 
 fn create_swapchain(
@@ -1479,6 +1528,71 @@ mod layered_tests {
             let desc = unsafe { swap_chain.GetDesc1() }.unwrap();
             assert_eq!((desc.Width, desc.Height), (480, height));
         }
+    }
+
+    #[test]
+    fn adapter_handoff_preserves_old_chain_on_failure_and_skips_same_device() {
+        use windows::Win32::Graphics::DirectComposition::{
+            DCompositionCreateDevice, IDCompositionDevice,
+        };
+        let device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(None::<&IDXGIDevice>) }.unwrap();
+        let visual = unsafe { device.CreateVisual() }.unwrap();
+        // WARP stands in for the previous device on single-GPU test machines.
+        let mut old = unsafe {
+            LiquidGlassRenderer::new_for_composition_visual(
+                visual.as_raw(), 320, 128, GpuPreference::Software, "",
+            )
+        }.unwrap();
+        let body = RectF { x: 30., y: 0., w: 260., h: 36. };
+        let paths = IslandPaths {
+            body: anchored_path(body, Edge::Top, 12., 18.),
+            ..Default::default()
+        };
+        let palette = *ThemeState::new(ThemeMode::Dark).palette();
+        let frame = GlassFrame {
+            viewport_logical: (320., 128.),
+            dpi_scale: 1.,
+            body_rect: body,
+            paths: &paths,
+            palette,
+            edge: Edge::Top,
+            breath_color: palette.text,
+            breath_alpha: 0.,
+            breath_band_px: 0.,
+            use_backdrop: false,
+            compact: None,
+            compact_alpha: 0.,
+            mini_blend: 0.,
+            expanded: None,
+            expanded_alpha: 0.,
+        };
+        let publish = |chain: &IDXGISwapChain1, _| unsafe {
+            visual.SetContent(chain)?;
+            device.Commit()
+        };
+        let size = (320, 128);
+        old.render_composed(&frame, size, (0, 0), publish).unwrap();
+        let Some(mut next) = old.replacement_for_auto("").unwrap() else {
+            // The OS may already have selected the software adapter.
+            return;
+        };
+        assert!(next.replacement_for_auto("").unwrap().is_none());
+        let result = next.render_composed(&frame, size, (0, 0), |chain, _| unsafe {
+            visual.SetContent(chain)?;
+            Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+        });
+        assert!(result.is_err());
+        old.invalidate_composition_binding();
+        let mut restored = false;
+        old.render_composed(&frame, size, (0, 0), |chain, origin| {
+            restored = true;
+            publish(chain, origin)
+        }).unwrap();
+        assert!(restored);
+        next.render_composed(&frame, size, (0, 0), publish).unwrap();
+        drop(old);
+        next.render_composed(&frame, size, (0, 0), |_, _| panic!("already bound")).unwrap();
     }
 
     #[test]

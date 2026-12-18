@@ -332,7 +332,7 @@ impl AppState<'_> {
     self.compact.anim_time_s = self.t_start.elapsed().as_secs_f32();
 
 
-            self.drain_async_messages(now);
+            let fresh_backdrop = self.drain_async_messages(now);
     let phase = self.compact.anim_time_s % 4.2;
     self.compact.pet_blink = if phase > 4.02 {
         ((phase - 4.02) / 0.09).min(1.0)
@@ -350,12 +350,17 @@ impl AppState<'_> {
 
             self.handle_window_events(now);
             self.process_settings_and_weather(now);
-            self.tick_and_render(now, dt);
+            self.tick_and_render(now, dt, fresh_backdrop);
         }
         self.shutdown();
     }
 
-    fn tick_and_render(&mut self, now: Instant, dt: f32) {
+    fn tick_and_render(
+        &mut self,
+        now: Instant,
+        dt: f32,
+        fresh_backdrop: Option<wisland_win32::CapturedBackdrop>,
+    ) {
     if self.expanded.active_tab != self.previous_tab {
         let prev = self.previous_tab;
         let next = self.expanded.active_tab;
@@ -1270,6 +1275,30 @@ impl AppState<'_> {
         self.last_gpu_trim = now;
         self.renderer.trim_idle_driver_memory();
     }
+    // Wait for a valid capture so switching devices doesn't flash an empty
+    // background. Do not keep a second copy of the pixels between iterations.
+    let mut replacement = None;
+    if let Some(bd) = &fresh_backdrop
+        && let Some(surface) = &mut self.composition
+        && !self.fs_hidden && !resized
+        && (!self.geom.expanded || self.isl_cfg.expand_mode == "always")
+        && self.pointer_press.is_none() && self.hover_enter_at.is_none()
+        && self.hover_leave_at.is_none() && self.settings_panel.is_none()
+        && !self.desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+        && surface.adapter.take_if_ready(now, !motion_frame && !self.last_motion_frame)
+    {
+        match self.renderer.replacement_for_auto(&self.isl_cfg.font_family) {
+            Ok(Some(mut next)) => {
+                next.upload_preblurred_backdrop(
+                    bd.width, bd.height, &bd.rgba, self.window.dpi_scale(),
+                );
+                replacement = Some(next);
+                self.dirty = true;
+            }
+            Ok(None) => {}
+            Err(error) => warn!(%error, "keeping current display adapter"),
+        }
+    }
     let redraw = !self.fs_hidden && (animating || self.dirty || previous_mode != self.geom.mode
         || final_geometry_frame || self.last_motion_frame != motion_frame);
     if redraw {
@@ -1283,13 +1312,12 @@ impl AppState<'_> {
             }
         }
     }
+    // Moving between displays with the same DPI doesn't send WM_DPICHANGED.
+    if previous_mode == IslandMode::Snapping && self.geom.mode == IslandMode::Anchored {
+        self.refresh_display_timing();
+    }
     // Never start a capture for the previous location after resize or drag.
-    let capture_interval = if self.geom.mode != IslandMode::Anchored {
-        Duration::from_millis(50)
-    } else if self.geom.expanded && (animating || !self.nav_spring.is_at_rest()) {
-        self.blur_interval.max(Duration::from_millis(450))
-    } else if !animating && now.duration_since(self.last_background_change) > Duration::from_secs(2)
-    {
+    let capture_interval = if now.duration_since(self.last_background_change) > Duration::from_secs(2) {
         // A foreground switch, drag or resize bypasses the idle delay.
         let since_change = now.duration_since(self.last_background_change);
         let idle_ms = if !self.geom.expanded && since_change > Duration::from_secs(30) {
@@ -1307,15 +1335,15 @@ impl AppState<'_> {
     } else {
         self.blur_interval.max(Duration::from_millis(250))
     };
-    // Pause backdrop capture during anchored spring/tab animations so
-    // SetWindowDisplayAffinity + DwmFlush never interferes with smooth motion.
-    let anim_pause_capture =
-        self.geom.mode == IslandMode::Anchored && (animating || !self.nav_spring.is_at_rest());
+    // A moving viewport invalidates the result before the capture worker
+    // returns. Keep the last texture until the new position and shape settle.
+    if final_geometry_frame || (self.last_motion_frame && !motion_frame) {
+        self.backdrop_needs_refresh = true;
+    }
     if !self.fs_hidden
         && !self.capturing
-        && !anim_pause_capture
-        && ((self.backdrop_needs_refresh && (self.geom.mode == IslandMode::Anchored || resized))
-            || now.duration_since(self.last_capture) >= capture_interval)
+        && !motion_frame
+        && (self.backdrop_needs_refresh || now.duration_since(self.last_capture) >= capture_interval)
     {
         self.backdrop_needs_refresh = false;
         self.last_capture = now;
@@ -1393,7 +1421,26 @@ impl AppState<'_> {
         self.frames_since_trim = self.frames_since_trim.saturating_add(1);
         self.last_motion_frame = motion_frame;
         let result = if let Some(surface) = &self.composition {
-            surface.render(&mut self.renderer, &frame, self.window.physical_size(), self.scale)
+            let size = self.window.physical_size();
+            if let Some(mut next) = replacement {
+                match surface.render(&mut next, &frame, size, self.scale) {
+                    Ok(()) => {
+                        tracing::info!(from = self.renderer.adapter_name(), to = next.adapter_name(),
+                            "switched display adapter");
+                        self.renderer = next;
+                        self.launcher_icons_pending = true;
+                        self.resources.launcher_generation += 1;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        warn!(%error, "adapter switch failed, keeping previous renderer");
+                        self.renderer.invalidate_composition_binding();
+                        surface.render(&mut self.renderer, &frame, size, self.scale)
+                    }
+                }
+            } else {
+                surface.render(&mut self.renderer, &frame, size, self.scale)
+            }
         } else {
             self.renderer.render_update(&frame, motion_frame, None)
         };

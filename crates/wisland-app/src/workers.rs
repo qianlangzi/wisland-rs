@@ -685,7 +685,8 @@ impl AppState<'_> {
         }));
     }
 
-    pub(crate) fn drain_async_messages(&mut self, now: Instant) {
+    pub(crate) fn drain_async_messages(&mut self, now: Instant) -> Option<wisland_win32::CapturedBackdrop> {
+    let mut fresh_backdrop = None;
     // Drain async background messages (Stocks / Weather / Translate / Clash)
     while let Ok(msg) = self.rx.try_recv() {
         match msg {
@@ -714,6 +715,7 @@ impl AppState<'_> {
                         self.has_initial_backdrop = true;
                         self.dirty = true;
                     }
+                    fresh_backdrop = Some(bd);
                 }
             }
             AsyncMsg::LauncherIcons(generation, decoded) => {
@@ -1458,7 +1460,7 @@ impl AppState<'_> {
             }
         }
     }
-
+    fresh_backdrop
     }
 }
 

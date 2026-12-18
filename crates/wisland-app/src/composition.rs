@@ -4,12 +4,14 @@ use wisland_core::{
     shape::{Edge, RectF},
     state::IslandMode,
 };
-use wisland_render::{GlassFrame, LiquidGlassRenderer, RenderError};
+use wisland_render::{GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError};
 use wisland_win32::DirectCompositionHost;
 
 use crate::config_sync::viewport_size;
 
-const SHRINK_DELAY: Duration = Duration::from_millis(750);
+// Reuse the full chain across brief pointer excursions. Keep the delay
+// shorter than the driver's idle trim so the compact allocation wins at rest.
+const SHRINK_DELAY: Duration = Duration::from_secs(2);
 
 /// None means the small buffer is allowed. Reopening during the grace period
 /// keeps the existing full-size chain. Ambient compact animations need no resize.
@@ -80,12 +82,45 @@ impl Buffer {
 pub(crate) struct Composition {
     host: DirectCompositionHost,
     pub policy: BufferPolicy,
+    pub adapter: AdapterCheck,
+}
+
+// Use the startup preference, even if the settings panel has staged changes
+// that require a restart. A burst of wake/display notifications gets one check.
+pub(crate) struct AdapterCheck {
+    preference: GpuPreference,
+    due: Option<Instant>,
+}
+
+impl AdapterCheck {
+    fn new(preference: GpuPreference) -> Self {
+        Self {
+            preference,
+            due: None,
+        }
+    }
+
+    pub fn schedule(&mut self, now: Instant) {
+        if self.preference == GpuPreference::Auto {
+            self.due = Some(now + Duration::from_secs(1));
+        }
+    }
+
+    pub fn take_if_ready(&mut self, now: Instant, idle: bool) -> bool {
+        idle && self.due.take_if(|at| now >= *at).is_some()
+    }
 }
 
 impl Composition {
-    pub fn new(host: DirectCompositionHost, expanded: bool, now: Instant) -> Self {
+    pub fn new(
+        host: DirectCompositionHost,
+        expanded: bool,
+        now: Instant,
+        preference: GpuPreference,
+    ) -> Self {
         Self {
             host,
+            adapter: AdapterCheck::new(preference),
             policy: BufferPolicy {
                 last_full: expanded.then_some(now),
             },
@@ -117,6 +152,28 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_changes_coalesce_and_respect_explicit_gpu_choices() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        for preference in [
+            GpuPreference::Auto,
+            GpuPreference::LowPower,
+            GpuPreference::HighPerformance,
+            GpuPreference::Software,
+        ] {
+            let mut check = AdapterCheck::new(preference);
+            assert!(!check.take_if_ready(start, true));
+            check.schedule(start);
+            check.schedule(later);
+            assert!(!check.take_if_ready(later, true));
+            let ready = later + Duration::from_secs(1);
+            assert!(!check.take_if_ready(ready, false));
+            assert_eq!(check.take_if_ready(ready, true), preference == GpuPreference::Auto);
+            assert!(!check.take_if_ready(ready, true));
+        }
+    }
 
     #[test]
     fn expand_immediately_shrink_only_after_settling() {
