@@ -313,10 +313,24 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
         let _ = unsafe { EnableWindow(owner_hwnd, false) };
     }
 
+    // Avoid inheriting WS_EX_TOPMOST when spawned from the always-on-top island.
+    let owner_is_topmost = !owner_hwnd.is_invalid()
+        && ((unsafe { GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) } as u32) & WS_EX_TOPMOST.0) != 0;
+    let dialog_owner = if owner_is_topmost {
+        HWND::default()
+    } else {
+        owner_hwnd
+    };
+    let ex_style = if dialog_owner.is_invalid() {
+        WS_EX_APPWINDOW
+    } else {
+        WS_EX_TOOLWINDOW
+    };
+
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            ex_style,
             CLASS_NAME,
             w!("自定义倒计时"),
             WS_POPUP | WS_VISIBLE,
@@ -324,7 +338,7 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
             y,
             w,
             h,
-            owner_hwnd,
+            dialog_owner,
             None,
             hinst,
             Some(state_ptr.cast()),

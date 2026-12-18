@@ -49,6 +49,7 @@ pub struct ForegroundWindowState {
     pub is_fullscreen: bool,
     pub is_maximized: bool,
     pub is_own_process: bool,
+    pub is_non_topmost_app: bool,
 }
 
 fn window_pid(hwnd: HWND) -> u32 {
@@ -152,8 +153,37 @@ pub fn query_foreground_state(self_hwnd: isize) -> ForegroundWindowState {
         } else if covers_monitor {
             state.is_fullscreen = true;
         }
+        state.is_non_topmost_app = !state.is_fullscreen && ex & WS_EX_TOPMOST.0 == 0;
         state
     }
+}
+
+// WS_EX_TOPMOST can remain set even when a regular app is above the island.
+// Compare just these two windows, ignoring other islands and topmost overlays.
+pub(crate) fn is_above(candidate: HWND, island: HWND) -> bool {
+    struct Scan {
+        candidate: HWND,
+        island: HWND,
+        above: bool,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> BOOL {
+        let scan = unsafe { &mut *(context.0 as *mut Scan) };
+        if hwnd == scan.island {
+            return false.into();
+        }
+        if hwnd == scan.candidate {
+            scan.above = true;
+            return false.into();
+        }
+        true.into()
+    }
+
+    let mut scan = Scan { candidate, island, above: false };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM((&mut scan as *mut Scan) as isize));
+    }
+    scan.above
 }
 
 pub fn foreign_topmost_blockers(self_hwnd: isize, dpi_scale: f32) -> Vec<RectF> {

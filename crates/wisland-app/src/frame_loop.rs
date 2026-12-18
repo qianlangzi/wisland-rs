@@ -700,7 +700,7 @@ impl AppState<'_> {
                 self.dirty = true;
             }
         }
-        if self.hide_fullscreen || self.compact_on_maximize || hug {
+        if self.hide_fullscreen || self.compact_on_maximize || hug || self.isl_cfg.keep_on_top {
             let fg = query_foreground_state(self.window.hwnd());
             if self.hide_fullscreen {
                 if fg.is_fullscreen && !self.fs_hidden {
@@ -721,6 +721,9 @@ impl AppState<'_> {
                 self.fs_hidden = false;
                 self.window.show();
                 self.dirty = true;
+            }
+            if self.isl_cfg.keep_on_top {
+                self.window.maintain_topmost(fg, now);
             }
             if !fg.is_own_process {
                 let maximized = self.compact_on_maximize && !fg.is_fullscreen && fg.is_maximized;

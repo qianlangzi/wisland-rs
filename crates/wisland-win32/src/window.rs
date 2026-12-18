@@ -5,6 +5,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -213,6 +214,7 @@ struct WindowState {
     passthrough: Cell<bool>,
     text_focus: Cell<bool>,
     ime_pos: Cell<Option<(i32, i32)>>,
+    last_topmost_check: Cell<Option<(isize, bool, Instant)>>,
     panel: bool,
     shellhook_msg: Cell<u32>,
     hit_test: RefCell<Option<HitTestFn>>,
@@ -296,11 +298,13 @@ impl IslandWindow {
         } else {
             WS_EX_NOREDIRECTIONBITMAP
         };
-        let extended = backing | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         let (extended, style) = if panel {
-            (extended, WS_POPUP | WS_THICKFRAME)
+            (backing | WS_EX_APPWINDOW, WS_POPUP | WS_THICKFRAME)
         } else {
-            (extended | WS_EX_NOACTIVATE, WS_POPUP)
+            (
+                backing | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WS_POPUP,
+            )
         };
         let hwnd = unsafe {
             CreateWindowExW(
@@ -551,6 +555,7 @@ impl IslandWindow {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(hwnd);
             }
         }
     }
@@ -622,6 +627,11 @@ impl IslandWindow {
     }
 
     pub fn set_keep_on_top(&self, on: bool) {
+        self.state.last_topmost_check.set(None);
+        self.apply_topmost(on);
+    }
+
+    fn apply_topmost(&self, on: bool) {
         let insert_after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
         let _ = unsafe {
             SetWindowPos(
@@ -634,6 +644,33 @@ impl IslandWindow {
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
             )
         };
+    }
+
+    pub fn maintain_topmost(&self, fg: crate::ForegroundWindowState, now: Instant) {
+        let last = &self.state.last_topmost_check;
+        if !fg.is_non_topmost_app {
+            last.set(None);
+            return;
+        }
+        // Check immediately on focus/maximize changes, then at most once per second.
+        if let Some((hwnd, maximized, at)) = last.get()
+            && hwnd == fg.hwnd && maximized == fg.is_maximized
+            && now.duration_since(at) < Duration::from_secs(1)
+        {
+            return;
+        }
+        last.set(Some((fg.hwnd, fg.is_maximized, now)));
+        let island = self.state.hwnd.get();
+        let foreground = HWND(fg.hwnd as *mut _);
+        unsafe {
+            if IsWindowVisible(island).as_bool()
+                && (GetWindowLongPtrW(island, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0
+                    || crate::system::is_above(foreground, island))
+                && GetForegroundWindow() == foreground
+            {
+                self.apply_topmost(true);
+            }
+        }
     }
 
     /// Anchors the Windows IME composition & candidate window to a logical DIP
@@ -1035,24 +1072,36 @@ unsafe extern "system" fn window_proc(
             let flags = lparam.0 as u32;
             let himc = unsafe { ImmGetContext(hwnd) };
             if himc != 0 {
+                let mut handled = false;
                 let mut events = state.events.borrow_mut();
+                if flags == 0 {
+                    events.push(WinEvent::ImePreedit(String::new()));
+                    handled = true;
+                }
                 if flags & GCS_RESULTSTR != 0 {
                     let committed = unsafe { read_ime_string(himc, GCS_RESULTSTR) };
-                    events.push(WinEvent::ImePreedit(String::new()));
-                    for unit in committed {
-                        events.push(WinEvent::TextInput(unit));
+                    if !committed.is_empty() {
+                        events.push(WinEvent::ImePreedit(String::new()));
+                        for unit in committed {
+                            events.push(WinEvent::TextInput(unit));
+                        }
+                        handled = true;
                     }
                 }
                 if flags & GCS_COMPSTR != 0 {
                     let comp = unsafe { read_ime_string(himc, GCS_COMPSTR) };
                     let preedit = String::from_utf16_lossy(&comp);
                     events.push(WinEvent::ImePreedit(preedit));
+                    handled = true;
                 }
                 unsafe {
                     let _ = ImmReleaseContext(hwnd, himc);
                 }
+                if handled {
+                    return LRESULT(0);
+                }
             }
-            return LRESULT(0);
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         WM_IME_ENDCOMPOSITION if state.panel || state.text_focus.get() => {
             WinEvent::ImePreedit(String::new())
@@ -1152,11 +1201,18 @@ unsafe extern "system" fn window_proc(
                         left_down: wparam.0 & 1 != 0,
                     }
                 }
-                WM_LBUTTONDOWN => WinEvent::MouseDown {
-                    button: MouseButton::Left,
-                    logical,
-                    screen,
-                },
+                WM_LBUTTONDOWN => {
+                    if state.panel {
+                        unsafe {
+                            let _ = SetFocus(hwnd);
+                        }
+                    }
+                    WinEvent::MouseDown {
+                        button: MouseButton::Left,
+                        logical,
+                        screen,
+                    }
+                }
                 WM_LBUTTONUP => WinEvent::MouseUp {
                     button: MouseButton::Left,
                     logical,
@@ -1406,6 +1462,48 @@ pub fn process_working_set_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topmost_order_ignores_a_second_island_above_both_windows() {
+        let island = IslandWindow::new(80., 20., "island").unwrap();
+        let app = IslandWindow::new(80., 20., "app").unwrap();
+        let peer = IslandWindow::new(80., 20., "peer").unwrap();
+        let a = island.state.hwnd.get();
+        let b = app.state.hwnd.get();
+        let c = peer.state.hwnd.get();
+        // Both have WS_EX_TOPMOST, so only the actual order distinguishes them.
+        app.set_keep_on_top(true);
+        peer.set_keep_on_top(true);
+        assert!(crate::system::is_above(b, a));
+        island.set_keep_on_top(true);
+        peer.set_keep_on_top(true);
+        assert!(crate::system::is_above(c, a));
+        assert!(!crate::system::is_above(b, a));
+    }
+
+    #[test]
+    fn topmost_check_reacts_to_maximize_and_skips_ineligible_foregrounds() {
+        let island = IslandWindow::new(80., 20., "island").unwrap();
+        let mut fg = crate::ForegroundWindowState {
+            hwnd: island.hwnd(),
+            is_non_topmost_app: true,
+            ..Default::default()
+        };
+        let last = &island.state.last_topmost_check;
+        let start = Instant::now();
+        island.maintain_topmost(fg, start);
+        island.maintain_topmost(fg, start + Duration::from_millis(250));
+        assert_eq!(last.get(), Some((fg.hwnd, false, start)));
+        fg.is_maximized = true;
+        let changed = start + Duration::from_millis(500);
+        island.maintain_topmost(fg, changed);
+        assert_eq!(last.get(), Some((fg.hwnd, true, changed)));
+        let retry = changed + Duration::from_secs(1);
+        island.maintain_topmost(fg, retry);
+        assert_eq!(last.get(), Some((fg.hwnd, true, retry)));
+        island.maintain_topmost(crate::ForegroundWindowState::default(), retry);
+        assert_eq!(last.get(), None);
+    }
 
     #[test]
     fn display_and_resume_messages_request_a_refresh_without_battery_events() {

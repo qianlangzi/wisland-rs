@@ -146,10 +146,16 @@ impl SettingsPanel {
                 }
                 WinEvent::Escape => {
                     if self.view.editing.take().is_some() {
+                        self.select_all = false;
+                        self.view.select_all = false;
+                        self.view.ime_preedit.clear();
                         self.view.status.clear();
                         self.dirty = true;
                     } else if self.view.search_focused {
                         self.view.search_focused = false;
+                        self.select_all = false;
+                        self.view.select_all = false;
+                        self.view.ime_preedit.clear();
                         self.view.search.clear();
                         self.view.row_offset = 0;
                         self.sync(config);
@@ -163,6 +169,23 @@ impl SettingsPanel {
                         return Some(PanelAction::Save);
                     }
                 }
+                WinEvent::ImePreedit(preedit)
+                    if self.view.editing.is_some() || self.view.search_focused =>
+                {
+                    if !preedit.is_empty() && self.select_all {
+                        if let Some((_, text)) = self.view.editing.as_mut() {
+                            text.clear();
+                        } else if self.view.search_focused {
+                            self.view.search.clear();
+                            self.view.row_offset = 0;
+                            self.sync(config);
+                        }
+                        self.select_all = false;
+                        self.view.select_all = false;
+                    }
+                    self.view.ime_preedit = preedit;
+                    self.dirty = true;
+                }
                 WinEvent::TextInput(unit) if self.view.editing.is_some() => {
                     if matches!(unit, 9 | 13) {
                         if self.finish_edit(config) && self.draft.modified() {
@@ -170,11 +193,20 @@ impl SettingsPanel {
                         }
                     } else if let Some((_, text)) = self.view.editing.as_mut() {
                         match unit {
-                            1 => self.select_all = true,
+                            1 => {
+                                self.select_all = true;
+                                self.view.select_all = true;
+                            }
+                            3 => {
+                                if !text.is_empty() {
+                                    let _ = wisland_win32::write_clipboard_text(text);
+                                }
+                            }
                             8 => {
                                 if self.select_all {
                                     text.clear();
                                     self.select_all = false;
+                                    self.view.select_all = false;
                                 } else {
                                     text.pop();
                                 }
@@ -184,6 +216,7 @@ impl SettingsPanel {
                                     if self.select_all {
                                         text.clear();
                                         self.select_all = false;
+                                        self.view.select_all = false;
                                     }
                                     text.extend(
                                         paste
@@ -201,6 +234,7 @@ impl SettingsPanel {
                                     if self.select_all {
                                         text.clear();
                                         self.select_all = false;
+                                        self.view.select_all = false;
                                     }
                                     text.push(character);
                                 }
@@ -211,19 +245,57 @@ impl SettingsPanel {
                 }
                 WinEvent::TextInput(unit) if self.view.search_focused => {
                     match unit {
+                        1 => {
+                            self.select_all = true;
+                            self.view.select_all = true;
+                        }
+                        3 => {
+                            if !self.view.search.is_empty() {
+                                let _ = wisland_win32::write_clipboard_text(&self.view.search);
+                            }
+                        }
                         8 => {
-                            self.view.search.pop();
+                            if self.select_all {
+                                self.view.search.clear();
+                                self.select_all = false;
+                                self.view.select_all = false;
+                            } else {
+                                self.view.search.pop();
+                            }
                             self.view.row_offset = 0;
                             self.sync(config);
                         }
                         13 => {
                             self.view.search_focused = false;
+                            self.select_all = false;
+                            self.view.select_all = false;
+                            self.view.ime_preedit.clear();
+                        }
+                        22 => {
+                            if let Some(paste) = wisland_win32::read_clipboard_text() {
+                                if self.select_all {
+                                    self.view.search.clear();
+                                    self.select_all = false;
+                                    self.view.select_all = false;
+                                }
+                                let avail = 48usize.saturating_sub(self.view.search.chars().count());
+                                self.view.search.extend(
+                                    paste.chars().filter(|ch| !ch.is_control()).take(avail),
+                                );
+                                self.view.row_offset = 0;
+                                self.sync(config);
+                            }
                         }
                         _ => {
                             if let Some(character) = char::from_u32(u32::from(unit))
                                 && !character.is_control()
-                                && self.view.search.chars().count() < 48
+                                && (self.select_all || self.view.search.chars().count() < 48)
                             {
+                                if self.select_all {
+                                    self.view.search.clear();
+                                    self.select_all = false;
+                                    self.view.select_all = false;
+                                }
                                 self.view.search.push(character);
                                 self.view.row_offset = 0;
                                 self.sync(config);
@@ -275,7 +347,22 @@ impl SettingsPanel {
                     if zones.hit_close(logical) && zones.hit_close(start) {
                         let _ = self.finish_edit(config);
                         return Some(PanelAction::Close);
-                    } else if !self.finish_edit(config) {
+                    }
+                    // Clicking inside the currently active inline text field keeps it focused
+                    // and clears select-all instead of prematurely committing & re-opening it.
+                    if let Some((active_key, _)) = self.view.editing.as_ref()
+                        && zones.hit_row_action(logical) == Some(active_key.as_str())
+                        && zones.hit_row_action(start) == Some(active_key.as_str())
+                    {
+                        self.select_all = false;
+                        self.view.select_all = false;
+                        if let Some(ctrl) = zones.control_rect(active_key) {
+                            self.window.set_ime_position(ctrl.x + 10.0, ctrl.y + ctrl.h + 4.0);
+                        }
+                        self.dirty = true;
+                        continue;
+                    }
+                    if !self.finish_edit(config) {
                         continue;
                     } else if self.draft.modified() {
                         // Commit any finished inline edit immediately.
@@ -286,9 +373,19 @@ impl SettingsPanel {
                         self.edit("!open", path, config);
                     } else if zones.hit_search(logical) {
                         self.view.search_focused = true;
-                        self.window.set_ime_position(logical.x, logical.y + 18.0);
+                        self.view.ime_preedit.clear();
+                        self.select_all = !self.view.search.is_empty();
+                        self.view.select_all = self.select_all;
+                        if let Some(s) = zones.search {
+                            self.window.set_ime_position(s.x + 28.0, s.y + s.h + 4.0);
+                        } else {
+                            self.window.set_ime_position(logical.x, logical.y + 18.0);
+                        }
                     } else {
                         self.view.search_focused = false;
+                        self.select_all = false;
+                        self.view.select_all = false;
+                        self.view.ime_preedit.clear();
                         if let Some(index) = zones.hit_category(logical) {
                             self.view.search.clear();
                             self.select_category(index);
@@ -315,10 +412,18 @@ impl SettingsPanel {
                             if let Some(text) =
                                 settings_input::inline_text(key, &self.view, &self.draft)
                             {
+                                let has_text = !text.is_empty();
                                 self.view.editing = Some((key.into(), text));
-                                self.select_all = true;
+                                self.select_all = has_text;
+                                self.view.select_all = has_text;
+                                self.view.ime_preedit.clear();
                                 self.view.status.clear();
-                                self.window.set_ime_position(logical.x, logical.y + 18.0);
+                                if let Some(ctrl) = zones.control_rect(key) {
+                                    self.window
+                                        .set_ime_position(ctrl.x + 10.0, ctrl.y + ctrl.h + 4.0);
+                                } else {
+                                    self.window.set_ime_position(logical.x, logical.y + 18.0);
+                                }
                             } else {
                                 if self.view.rows.iter().any(|row| {
                                     row.key == key && row.control == SettingControl::Dialog
@@ -378,6 +483,9 @@ impl SettingsPanel {
     }
 
     fn finish_edit(&mut self, config: &Config) -> bool {
+        self.select_all = false;
+        self.view.select_all = false;
+        self.view.ime_preedit.clear();
         let Some((key, value)) = self.view.editing.take() else {
             return true;
         };
