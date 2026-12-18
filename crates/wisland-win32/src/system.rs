@@ -99,6 +99,35 @@ fn is_cloaked(hwnd: HWND) -> bool {
     }
 }
 
+fn classify_window_state(style: u32, rect: RECT, monitor: RECT, work: RECT) -> (bool, bool) {
+    let has_maximize = style & WS_MAXIMIZE.0 != 0;
+    let has_window_frame = (style & WS_CAPTION.0 == WS_CAPTION.0)
+        || (style & (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0) != 0);
+    let covers_monitor = rect.left <= monitor.left
+        && rect.top <= monitor.top
+        && rect.right >= monitor.right
+        && rect.bottom >= monitor.bottom;
+    let work_smaller_than_monitor = work.left > monitor.left
+        || work.top > monitor.top
+        || work.right < monitor.right
+        || work.bottom < monitor.bottom;
+    let covers_work = work_smaller_than_monitor
+        && rect.left <= work.left + 2
+        && rect.top <= work.top + 2
+        && rect.right >= work.right - 2
+        && rect.bottom >= work.bottom - 2;
+
+    if has_maximize && (has_window_frame || !covers_monitor) {
+        (true, false)
+    } else if covers_monitor {
+        (false, true)
+    } else if covers_work {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
 pub fn query_foreground_state(self_hwnd: isize) -> ForegroundWindowState {
     unsafe {
         let fg = GetForegroundWindow();
@@ -135,23 +164,16 @@ pub fn query_foreground_state(self_hwnd: isize) -> ForegroundWindowState {
             return state;
         }
         let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
-        let has_maximize = style & WS_MAXIMIZE.0 != 0;
-        let has_caption = style & WS_CAPTION.0 == WS_CAPTION.0;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         let mut rect = RECT::default();
-        let covers_monitor = GetMonitorInfoW(monitor, &mut info).as_bool()
-            && GetWindowRect(fg, &mut rect).is_ok()
-            && rect.left <= info.rcMonitor.left
-            && rect.top <= info.rcMonitor.top
-            && rect.right >= info.rcMonitor.right
-            && rect.bottom >= info.rcMonitor.bottom;
-        if has_maximize && (has_caption || !covers_monitor) {
-            state.is_maximized = true;
-        } else if covers_monitor {
-            state.is_fullscreen = true;
+        if GetMonitorInfoW(monitor, &mut info).as_bool() && GetWindowRect(fg, &mut rect).is_ok() {
+            let (is_maximized, is_fullscreen) =
+                classify_window_state(style, rect, info.rcMonitor, info.rcWork);
+            state.is_maximized = is_maximized;
+            state.is_fullscreen = is_fullscreen;
         }
         state.is_non_topmost_app = !state.is_fullscreen && ex & WS_EX_TOPMOST.0 == 0;
         state
@@ -689,5 +711,22 @@ mod tests {
             None
         );
         assert_eq!(nearest_free_center(50.0, 51.0, 0.0, 100.0, &[], 0.0), None);
+    }
+
+    #[test]
+    fn frameless_maximized_client_with_autohide_taskbar_is_maximized_not_fullscreen() {
+        let mon = RECT { left: 0, top: 0, right: 1536, bottom: 960 };
+        let rect = RECT { left: -7, top: -7, right: 1542, bottom: 966 };
+        // DingTalk / custom-titlebar clients: WS_MAXIMIZE | WS_THICKFRAME | WS_MAXIMIZEBOX, no WS_CAPTION.
+        let style = WS_VISIBLE.0 | WS_MAXIMIZE.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_SYSMENU.0;
+        assert_eq!(classify_window_state(style, rect, mon, mon), (true, false));
+
+        // True borderless fullscreen (games / F11): WS_POPUP without frame/maximizebox.
+        let fs_style = WS_VISIBLE.0 | WS_POPUP.0;
+        assert_eq!(classify_window_state(fs_style, mon, mon, mon), (false, true));
+
+        // Simulated maximize filling rcWork without WS_MAXIMIZE when taskbar is visible.
+        let work = RECT { left: 0, top: 0, right: 1536, bottom: 912 };
+        assert_eq!(classify_window_state(WS_VISIBLE.0 | WS_POPUP.0, work, mon, work), (true, false));
     }
 }
