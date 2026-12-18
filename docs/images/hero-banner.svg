@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="50%" stop-color="#0E1525"/>
+      <stop offset="100%" stop-color="#0A101D"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="22%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#38BDF8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="80%" cy="85%" r="52%">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.25"/>
+      <stop offset="60%" stop-color="#6366F1" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow3" cx="50%" cy="32%" r="36%">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="islandBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A2233" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0D111A" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="coverGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EC4899"/>
+      <stop offset="50%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="accentPill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-25%" width="130%" height="180%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+    <filter id="softShadow" x="-10%" y="-20%" width="120%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1200" height="440" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="440" rx="24" fill="url(#glow1)"/>
+  <rect width="1200" height="440" rx="24" fill="url(#glow2)"/>
+  <rect width="1200" height="440" rx="24" fill="url(#glow3)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="438.5" rx="23.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+
+  <!-- Subtle desktop top edge bar hint -->
+  <line x1="80" y1="22" x2="1120" y2="22" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+
+  <!-- Floating Dynamic Island Capsule (Top Center) -->
+  <g filter="url(#shadow)">
+    <rect x="330" y="22" width="540" height="62" rx="31" fill="url(#islandBg)" stroke="url(#rim)" stroke-width="1.5"/>
+    <!-- Album Cover -->
+    <rect x="346" y="34" width="38" height="38" rx="10" fill="url(#coverGrad)"/>
+    <circle cx="365" cy="53" r="8" fill="#FFFFFF" fill-opacity="0.22"/>
+    <circle cx="365" cy="53" r="3" fill="#FFFFFF"/>
+    <!-- Song + Live Lyrics -->
+    <text x="398" y="49" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="14" font-weight="600">夜曲 · 周杰伦</text>
+    <text x="398" y="66" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11.5">♪ 为你弹奏萧邦的夜曲 纪念我死去的爱情</text>
+    <!-- Live Audio Waveform -->
+    <g transform="translate(690, 41)">
+      <rect x="0" y="8" width="3.5" height="10" rx="1.75" fill="#38BDF8"/>
+      <rect x="7" y="2" width="3.5" height="22" rx="1.75" fill="#60A5FA"/>
+      <rect x="14" y="6" width="3.5" height="14" rx="1.75" fill="#818CF8"/>
+      <rect x="21" y="0" width="3.5" height="26" rx="1.75" fill="#A78BFA"/>
+      <rect x="28" y="9" width="3.5" height="8" rx="1.75" fill="#EC4899"/>
+    </g>
+    <!-- Divider -->
+    <line x1="742" y1="38" x2="742" y2="68" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+    <!-- Time & Weather -->
+    <text x="760" y="51" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="16" font-weight="700">21:45</text>
+    <text x="760" y="67" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">晴 22°C</text>
+    <!-- Pomodoro Ring -->
+    <circle cx="842" cy="53" r="13" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2.5"/>
+    <circle cx="842" cy="53" r="13" fill="none" stroke="#34D399" stroke-width="2.5" stroke-dasharray="56 82" stroke-linecap="round" transform="rotate(-90 842 53)"/>
+    <text x="842" y="57" text-anchor="middle" fill="#34D399" font-family="Segoe UI, sans-serif" font-size="9.5" font-weight="700">18m</text>
+  </g>
+
+  <!-- Main Brand Title & Tagline -->
+  <text x="600" y="166" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="56" font-weight="800" letter-spacing="1">Wisland</text>
+  <text x="600" y="206" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="20" font-weight="500">纯 Rust 原生打造的 Windows 10 / 11 桌面灵动岛</text>
+  <text x="600" y="236" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="14">告别 Electron 300MB 臃肿内存 · 液态玻璃质感 · 165Hz 物理弹簧动效 · 插件热插拔 · 一键自更新</text>
+
+  <!-- 4 Key Metric Glass Pills -->
+  <g filter="url(#softShadow)">
+    <!-- Pill 1 -->
+    <rect x="130" y="274" width="215" height="72" rx="16" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="237.5" y="307" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, sans-serif" font-size="24" font-weight="800">~30 MB</text>
+    <text x="237.5" y="330" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12.5">稳态常驻内存占用</text>
+
+    <!-- Pill 2 -->
+    <rect x="372" y="274" width="215" height="72" rx="16" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="479.5" y="307" text-anchor="middle" fill="#34D399" font-family="Segoe UI, sans-serif" font-size="24" font-weight="800">&lt; 0.6%</text>
+    <text x="479.5" y="330" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12.5">静默 CPU 零轮询占用</text>
+
+    <!-- Pill 3 -->
+    <rect x="614" y="274" width="215" height="72" rx="16" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="721.5" y="307" text-anchor="middle" fill="#A78BFA" font-family="Segoe UI, sans-serif" font-size="24" font-weight="800">165Hz+</text>
+    <text x="721.5" y="330" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12.5">D3D11 + DComp 物理动效</text>
+
+    <!-- Pill 4 -->
+    <rect x="856" y="274" width="215" height="72" rx="16" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="963.5" y="307" text-anchor="middle" fill="#F472B6" font-family="Segoe UI, sans-serif" font-size="24" font-weight="800">Win 10 / 11</text>
+    <text x="963.5" y="330" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12.5">单文件绿色运行 · 一键自更新</text>
+  </g>
+
+  <!-- Bottom Feature Tags -->
+  <text x="600" y="396" text-anchor="middle" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12.5">
+    音乐歌词 &amp; B站字幕  ·  免 Key 多引擎翻译  ·  番茄钟  ·  剪贴板 &amp; Obsidian 知识库  ·  行情 &amp; 天气  ·  Clash 控制  ·  Rhai 热插拔插件
+  </text>
+</svg>

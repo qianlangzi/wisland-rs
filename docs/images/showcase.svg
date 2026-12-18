@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+  <defs>
+    <linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="glassCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E293B" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="musicGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" rx="20" fill="url(#sbg)" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1"/>
+
+  <!-- Card 1: Compact Capsules -->
+  <g transform="translate(26, 26)">
+    <rect width="366" height="368" rx="16" fill="url(#glassCard)" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="20" y="34" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="15" font-weight="700">1. 收起态 · 多形态灵动胶囊</text>
+    <text x="20" y="54" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11.5">滚轮秒切视图 · 硬件/下载事件自动弹出</text>
+
+    <!-- Capsule A: Music + Lyrics -->
+    <rect x="20" y="76" width="326" height="48" rx="24" fill="#0B0E14" stroke="#38BDF8" stroke-opacity="0.35"/>
+    <rect x="30" y="84" width="32" height="32" rx="9" fill="url(#musicGrad)"/>
+    <text x="72" y="98" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12" font-weight="600">晴天 · 周杰伦</text>
+    <text x="72" y="112" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">故事的小黄花 从出生那年就飘着</text>
+    <rect x="308" y="94" width="3" height="12" rx="1.5" fill="#38BDF8"/>
+    <rect x="314" y="89" width="3" height="22" rx="1.5" fill="#818CF8"/>
+    <rect x="320" y="95" width="3" height="10" rx="1.5" fill="#EC4899"/>
+
+    <!-- Capsule B: System Monitor -->
+    <rect x="20" y="138" width="326" height="48" rx="24" fill="#0B0E14" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <circle cx="44" cy="162" r="10" fill="#10B981" fill-opacity="0.22"/>
+    <text x="44" y="166" text-anchor="middle" fill="#34D399" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700">⚡</text>
+    <text x="64" y="166" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">CPU 14%</text>
+    <text x="136" y="166" fill="#94A3B8" font-family="Segoe UI, sans-serif" font-size="12">RAM 48%</text>
+    <text x="214" y="166" fill="#38BDF8" font-family="Segoe UI, sans-serif" font-size="12">↓ 12.4M</text>
+    <text x="284" y="166" fill="#A78BFA" font-family="Segoe UI, sans-serif" font-size="12">↑ 1.2M</text>
+
+    <!-- Capsule C: Hardware & Download Progress -->
+    <rect x="20" y="200" width="326" height="48" rx="24" fill="#0B0E14" stroke="#34D399" stroke-opacity="0.35"/>
+    <circle cx="44" cy="224" r="11" fill="#38BDF8" fill-opacity="0.20"/>
+    <text x="44" y="228" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, sans-serif" font-size="11">↓</text>
+    <text x="66" y="220" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12" font-weight="600">正在更新 v0.1.5</text>
+    <text x="66" y="236" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">下载中 72% · 12.2 / 17.0 MB</text>
+    <rect x="242" y="220" width="84" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.12"/>
+    <rect x="242" y="220" width="60" height="6" rx="3" fill="url(#blueGrad)"/>
+
+    <!-- Capsule D: Compact Weather + Pet -->
+    <rect x="20" y="262" width="326" height="48" rx="24" fill="#0B0E14" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="42" y="291" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="16">☀</text>
+    <text x="68" y="291" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">21:45</text>
+    <text x="118" y="291" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12">杭州 · 晴 22°C</text>
+    <rect x="266" y="274" width="66" height="24" rx="12" fill="#38BDF8" fill-opacity="0.18" stroke="#38BDF8" stroke-opacity="0.4"/>
+    <text x="299" y="290" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">悬停展开</text>
+
+    <text x="20" y="346" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">✓ 支持四边吸附 · 自动避让其他悬浮窗 · 最大化自动缩迷你态</text>
+  </g>
+
+  <!-- Card 2: Expanded Island Panel -->
+  <g transform="translate(417, 26)">
+    <rect width="366" height="368" rx="16" fill="url(#glassCard)" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="20" y="34" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="15" font-weight="700">2. 展开态 · 液态玻璃工作台</text>
+    <text x="20" y="54" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11.5">翻译 · 控制中心 · 剪贴板 · 行情 · 知识库 · 插件</text>
+
+    <!-- Expanded Glass Mockup -->
+    <rect x="18" y="74" width="330" height="246" rx="18" fill="#0B0F18" stroke="#FFFFFF" stroke-opacity="0.15"/>
+    <!-- Nav Pills -->
+    <g transform="translate(28, 86)">
+      <rect x="0" y="0" width="46" height="24" rx="12" fill="#38BDF8" fill-opacity="0.22" stroke="#38BDF8" stroke-opacity="0.45"/>
+      <text x="23" y="16" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5" font-weight="600">控制</text>
+      <text x="68" y="16" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">翻译</text>
+      <text x="108" y="16" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">剪贴板</text>
+      <text x="154" y="16" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">行情</text>
+      <text x="194" y="16" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">知识</text>
+      <text x="242" y="16" text-anchor="middle" fill="#A78BFA" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">+ 插件</text>
+    </g>
+    <!-- Sliders -->
+    <rect x="30" y="124" width="176" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.07"/>
+    <rect x="30" y="124" width="128" height="26" rx="13" fill="#38BDF8" fill-opacity="0.32"/>
+    <text x="44" y="141" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">🔊 音量 72%</text>
+
+    <rect x="30" y="158" width="176" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.07"/>
+    <rect x="30" y="158" width="104" height="26" rx="13" fill="#F59E0B" fill-opacity="0.32"/>
+    <text x="44" y="175" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">☀ 亮度 60%</text>
+
+    <!-- Clash Card -->
+    <rect x="30" y="194" width="176" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="42" y="213" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11.5" font-weight="600">Clash Verge</text>
+    <rect x="40" y="222" width="44" height="20" rx="10" fill="#38BDF8" fill-opacity="0.25"/>
+    <text x="62" y="236" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10">规则</text>
+    <text x="104" y="236" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10">全局</text>
+    <text x="144" y="236" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10">直连</text>
+
+    <!-- Right Quick Tiles -->
+    <rect x="218" y="124" width="116" height="58" rx="12" fill="#38BDF8" fill-opacity="0.16" stroke="#38BDF8" stroke-opacity="0.32"/>
+    <text x="232" y="148" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12" font-weight="700">Wi-Fi</text>
+    <text x="232" y="166" fill="#CBD5E1" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">已连接 · 5G</text>
+
+    <rect x="218" y="194" width="116" height="58" rx="12" fill="#A855F7" fill-opacity="0.16" stroke="#A855F7" stroke-opacity="0.32"/>
+    <text x="232" y="218" fill="#C084FC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="12" font-weight="700">蓝牙</text>
+    <text x="232" y="236" fill="#CBD5E1" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">AirPods Pro</text>
+
+    <!-- Inline Translate Strip -->
+    <rect x="30" y="264" width="304" height="42" rx="11" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="44" y="282" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">Ctrl+Alt+J 极速免 Key 翻译（Google / Bing 并发竞速）</text>
+    <text x="44" y="298" fill="#34D399" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">Liquid Glass → 液态玻璃  /ˈlɪkwɪd ɡlɑːs/</text>
+
+    <text x="20" y="346" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">✓ 岛内直接打字 · 原生中文输入法内联拼音 · 拖入文件直达 Obsidian</text>
+  </g>
+
+  <!-- Card 3: Liquid Glass Settings & Plugins -->
+  <g transform="translate(808, 26)">
+    <rect width="366" height="368" rx="16" fill="url(#glassCard)" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="20" y="34" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="15" font-weight="700">3. 液态玻璃设置中心 &amp; 插件</text>
+    <text x="20" y="54" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11.5">全层级深度搜索 · Rhai 热插拔 · 一键原子更新</text>
+
+    <!-- Settings Window Mockup -->
+    <rect x="18" y="74" width="330" height="246" rx="14" fill="#0D111A" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <!-- Sidebar -->
+    <rect x="18" y="74" width="96" height="246" rx="14" fill="#080B12"/>
+    <line x1="114" y1="74" x2="114" y2="320" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <rect x="28" y="88" width="76" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="40" y="103" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="9.5">🔍 查找设置</text>
+    <rect x="26" y="122" width="80" height="24" rx="8" fill="#FFFFFF" fill-opacity="0.10"/>
+    <rect x="28" y="128" width="2.5" height="12" rx="1.25" fill="#A855F7"/>
+    <text x="38" y="138" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">插件管理</text>
+    <text x="38" y="164" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">外观个性化</text>
+    <text x="38" y="188" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">媒体与歌词</text>
+    <text x="38" y="212" fill="#94A3B8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">系统与控制</text>
+
+    <!-- Main Settings Content -->
+    <text x="128" y="102" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="13.5" font-weight="700">系统与插件</text>
+    <!-- Row 1: Toggle -->
+    <rect x="128" y="116" width="206" height="44" rx="11" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="140" y="136" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">开机自动启动</text>
+    <text x="140" y="150" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="9">无需管理员权限</text>
+    <rect x="288" y="128" width="34" height="18" rx="9" fill="#38BDF8"/>
+    <circle cx="312" cy="137" r="6.5" fill="#FFFFFF"/>
+
+    <!-- Row 2: Action Capsule Button -->
+    <rect x="128" y="168" width="206" height="44" rx="11" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="140" y="194" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">应用内更新</text>
+    <rect x="234" y="178" width="90" height="24" rx="12" fill="#38BDF8" fill-opacity="0.18" stroke="#38BDF8" stroke-opacity="0.45"/>
+    <text x="279" y="194" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10" font-weight="600">立即更新 v0.1.5</text>
+
+    <!-- Row 3: Plugin Hot Reload -->
+    <rect x="128" y="220" width="206" height="44" rx="11" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="140" y="246" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">外部插件</text>
+    <rect x="256" y="230" width="68" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <text x="290" y="246" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10">热重载</text>
+
+    <!-- Row 4: Recessed Input -->
+    <rect x="128" y="272" width="206" height="36" rx="10" fill="#07090E" stroke="#38BDF8" stroke-width="1.2"/>
+    <text x="140" y="294" fill="#F8FAFC" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="10.5">qianlangzi/wisland-rs</text>
+    <rect x="252" y="280" width="1.5" height="18" rx="0.75" fill="#38BDF8"/>
+
+    <text x="20" y="346" fill="#64748B" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="11">✓ 独立非置顶窗口 · SHA-256 校验替换 · 重启自动清理旧包</text>
+  </g>
+</svg>

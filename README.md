@@ -1,111 +1,155 @@
 <div align="center">
 
-<img src="assets/wisland.ico" width="84" height="84" alt="Wisland Logo" />
+<img src="docs/images/hero-banner.svg" alt="Wisland — Rust 原生 Windows 10/11 桌面灵动岛" width="100%" />
 
-# Wisland
+<br/>
 
-**原生 Rust 打造的 Windows 11 桌面灵动岛 · 极致丝滑 · 30 MB 级超低内存**
+[![Release](https://img.shields.io/github/v/release/qianlangzi/wisland-rs?style=for-the-badge&logo=github&color=38BDF8&label=最新版)](https://github.com/qianlangzi/wisland-rs/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/qianlangzi/wisland-rs/total?style=for-the-badge&color=10B981&label=总下载量)](https://github.com/qianlangzi/wisland-rs/releases)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/qianlangzi/wisland-rs/releases/latest)
+[![Rust](https://img.shields.io/badge/Rust-2024%20Native-F97316?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
 
-[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Windows 11](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/qianlangzi/wisland-rs/releases)
-[![DirectComposition](https://img.shields.io/badge/Renderer-D3D11%20%2B%20D2D1.3%20%2B%20DComp-6366F1)](#架构设计)
-[![Releases](https://img.shields.io/github/v/release/qianlangzi/wisland-rs?include_prereleases&label=Release&color=10B981)](https://github.com/qianlangzi/wisland-rs/releases)
+<br/>
 
-*告别 Electron / WebView2 动辄 300 MB 的内存占用——纯原生 Win32 + Direct3D 11 + Direct2D 1.3 + DirectComposition 驱动，165Hz 物理弹簧动效、实时毛玻璃背景取色，稳态仅 ~30 MB 内存与 < 0.6% CPU。*
+### 👉 [**直接下载最新版 wisland-app.exe（单文件绿色免安装）**](https://github.com/qianlangzi/wisland-rs/releases/latest) 👈
+
+[长什么样](#-长什么样) · [为什么选它](#-为什么是-wisland) · [核心功能](#-核心功能) · [30 秒上手](#-30-秒上手) · [插件二创](#-热插拔插件系统) · [从源码构建](#-开发者与源码构建)
 
 </div>
 
 ---
 
-## ✨ 为什么选择 Wisland？
+## 👀 长什么样？
 
-| 对比维度 | 常见 Electron / WebView2 桌面浮窗 | **Wisland (Rust 原生)** |
-| :--- | :--- | :--- |
-| **常驻内存占用** | 250 ~ 500 MB | **~30 MB**（无内存泄露，曲线平稳） |
-| **静默 CPU 占用** | 2% ~ 5% | **< 0.6%**（零空闲轮询） |
-| **交互帧率与手感** | 60Hz CSS 过渡 | **原生高刷（最高 165Hz+）弹簧物理动效** |
-| **系统级融合** | 受限于浏览器沙箱 | **Per-Monitor DPI v2 · 四边吸附 · 防浮窗遮挡 · 原生内联 IME** |
-| **启动速度** | 2 ~ 4 秒 | **毫秒级冷启动** |
+<div align="center">
+  <img src="docs/images/showcase.svg" alt="Wisland 界面总览：收起态灵动胶囊、展开态液态玻璃工作台与设置中心" width="100%" />
+</div>
+
+> **一句话概括体验**：平时安静贴在屏幕边缘当一颗 **30 MB 内存** 的液态玻璃胶囊（听歌显歌词、看时间天气、看 CPU/网速、接硬件/下载提醒）；鼠标一划或按下 `Ctrl+Alt+I`，以 **165Hz 物理弹簧动效** 丝滑展开成你的桌面全能工作台。
 
 ---
 
-## 🚀 核心功能一览
+## ⚡ 为什么是 Wisland？
 
-### 🎵 媒体控制、滚动歌词与 B 站字幕桥接
-- **全平台 SMTC 识别**：无缝支持酷狗音乐、网易云音乐、Chrome / Edge / Firefox / Zen 浏览器等播放器，自定义优先级。
-- **多源歌词 + B 站实时字幕**：内置酷狗 / 网易云 / LRCLIB 多级歌词回退；支持 B 站 CC / AI 字幕桥接（单语中文 / 外语原词 / 自动滚动双语同显），后台听 B 站歌也有同步歌词。
-- **封面取色 & 律动波形**：自动提取专辑封面主题色渲染毛玻璃渐变，配合实时音频律动波形。
+市面上大多数桌面灵动岛基于 Electron / WebView2，开着就像常驻了一个 Chrome 浏览器。**Wisland 从零用纯 Rust + Win32 + Direct3D 11 + Direct2D 1.3 + DirectComposition 原生打造**：
+
+| 对比项 | 常见 Electron / WebView2 浮窗 | **Wisland（Rust 纯原生）** |
+| :--- | :--- | :--- |
+| 🧠 **常驻内存** | 250 ~ 500 MB | **~30 MB**（无 GC 抖动，稳态一条直线） |
+| 🔋 **静默 CPU** | 2% ~ 5% | **< 0.6%**（事件驱动，隐藏即停采样） |
+| 🎞️ **动效帧率** | 60Hz CSS 过渡 | **原生高刷 165Hz+ 弹簧物理引擎** |
+| 🪟 **系统融合** | 网页套壳，易卡输入法/DPI | **Win10 & Win11 双兼容 · Per-Monitor DPI v2 · 原生中文内联 IME** |
+| 🚀 **更新体验** | 手动去网页下包、关程序、删旧包 | **应用内一键原子自更新（SHA-256 校验 + 无黑框重启 + 自动清理旧包）** |
+
+---
+
+## ✨ 核心功能
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🎵 媒体控制 · 滚动歌词 · B 站字幕
+- **全平台 SMTC 识别**：酷狗、网易云、Chrome / Edge / Firefox 等一键控播，支持自定义优先级。
+- **多源歌词 + B 站实时字幕**：酷狗 / 网易云 / LRCLIB 多级回退；接入 B 站 CC/AI 字幕（中文 / 原词 / 双语滚动），后台听 B 站也能同步显词。
+- **封面取色 & 律动波形**：自动提取专辑主色渲染液态玻璃渐变。
+
+</td>
+<td width="50%" valign="top">
 
 ### 🌐 免费免 Key 多引擎极速翻译
-- **零门槛、零费用**：无需配置任何大模型 API Key，开箱即用。
-- **并发竞速容灾链**：`自动` 模式下 **Google Translate (`dict-chrome-ex`)** 与 **Bing 微软翻译（国内直连，156 语种）** 并行竞速，谁先返回即刻采用，失败自动兜底 `clients5` / `MyMemory`。
-- **高效体验**：支持 130+ 语种、**中外智能互译**、查单词自动附带**音标与词性释义**、**岛内直接打字**（支持原生中文输入法内联拼音）以及全局快捷键 `Ctrl+Alt+J` 一键翻译剪贴板。
+- **零配置零费用**：无需填任何 API Key，开箱即用。
+- **并发竞速容灾**：Google Translate 与微软 Bing（国内直连）并发抢答，兜底 MyMemory，支持 **130+ 语种**、**中外智能互译**、**音标词典**。
+- **岛内直接打字**：支持原生中文输入法内联拼音；`Ctrl+Alt+J` 一键翻译剪贴板。
 
-### ⚡ 事件驱动硬件胶囊 & 系统监控
-- **硬件状态胶囊**：插拔电源、低电量、USB / 蓝牙外设连接与断开、CapsLock 切换时自动弹出细腻提醒（纯 Win32 事件驱动，静默 0% CPU）。
-- **按需系统监控**：收起态滚轮可切换「系统监控」胶囊，展开「控制」页右上角实时展示 **CPU % / 内存 / 网卡 ↓↑ 实时网速**（仅在可见时按需采样，隐藏即停止）。
-- **零插件下载监听**：自动监控 Windows `下载` 目录（Chrome / Edge / Firefox / aria2 等临时文件），收起态实时显示下载进度，完成后弹出「下载完成 · 点击打开」胶囊。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-### ⏱️ 番茄钟 & 手机闹钟式滚轮定时
-- 主页内置磨砂玻璃分段番茄钟胶囊（`● 25m` | `● 5m` | `自定义`），收起态右侧同步环形进度弧。
-- 点击「自定义」唤起原生 Win11 Acrylic **时 : 分 : 秒 滚轮选择器**，自由切换专注 / 休息模式。
+### 🎛️ 快捷控制中心 & 硬件胶囊
+- **丝滑原生控制**：1:1 跟手音量 / 原生 COM WMI 亮度滑块（~35ms 零黑框）、Wi-Fi / 蓝牙开关、**Clash Verge 节点与模式切换**。
+- **事件驱动硬件提醒**：插拔电源、低电量、蓝牙/USB 外设、CapsLock 切换自动弹出胶囊提醒。
+- **实时下载 & 系统监控**：零插件监听浏览器下载进度；按需展示 CPU / 内存 / 实时网速。
 
-### 📋 剪贴板历史 & 知识收集（Obsidian 直达）
-- **剪贴板历史**：自动记录文字与高清图片截图，大圆角双列预览卡片、一键复制、置顶与清空。
-- **知识收集**：将文字、截图或文件拖入灵动岛即可归档；同层原地展开内联搜索框实时过滤；点击知识卡片通过 `obsidian://open` 直达对应的 Obsidian 笔记。
+</td>
+<td width="50%" valign="top">
 
-### 🌤️ 天气、自选股与快捷控制中心
-- **多城市天气**：免 Key Open-Meteo 实时天气与多日预报，支持收起态绑定常驻城市。
-- **自选股与基金**：沪深京 A 股 / 港股 / 美股实时行情、分时走势与涨跌幅提醒。
-- **控制中心**：系统音量/亮度滑块、Wi-Fi / 蓝牙开关、Clash Verge 节点与模式切换（未运行 Clash 时自动优雅降级为「任务管理器 / 下载目录 / 系统设置」快捷工具卡）。
+### 📋 剪贴板 · 番茄钟 · 知识库 · 行情天气
+- **剪贴板历史**：自动记录文字与高清截图，双列卡片预览、置顶与一键复制。
+- **番茄钟 & 滚轮定时**：内置 25m / 5m 快捷专注与原生时分秒滚轮选择器，收起态同步环形进度。
+- **Obsidian 知识收集**：文字/截图/文件拖入即归档，点击直达对应笔记。
+- **行情 & 天气**：A 股 / 港股 / 美股分时与提醒 + 免 Key 多城市实时天气。
+
+</td>
+</tr>
+</table>
+
+---
+
+## 🧩 热插拔插件系统
+
+不想改主程序源码，也想在灵动岛里加自己的专属功能？Wisland 内置 **`wisland-sdk` + Rhai 脚本热插拔引擎**：
+
+- **零重启安装**：在「设置 → 插件管理」选择任意插件的 `manifest.json`，校验后立即热加载到导航栏。
+- **修改即生效**：写完脚本点一下「热重载」，无需重启灵动岛。
+- **完整开发指南**：查看 [docs/PLUGIN_DEV.md](docs/PLUGIN_DEV.md) 几分钟写出你的第一个桌面小组件。
+
+---
+
+## 🚀 30 秒上手
+
+1. 前往 [**Releases 页面**](https://github.com/qianlangzi/wisland-rs/releases/latest) 下载：
+   - **单文件直跑**：`wisland-app.exe`（双击即用，无需安装）
+   - **便携压缩包**：`wisland-rs-vX.Y.Z-windows-x86_64.zip`（含示例配置与图标）
+2. 双击运行 `wisland-app.exe`（支持 **Windows 10 1903+** 与 **Windows 11 x64**）。
+3. 右键系统托盘图标可随时开启 **开机自动启动**、打开 **液态玻璃设置中心** 或点击 **检查更新**（后续新版本直接在应用内一键下载并自动重启替换，无需再手动下载删旧包）。
+
+> [!NOTE]
+> **首次下载提示 SmartScreen 怎么办？**
+> 本项目为免费开源软件，暂未购买商业代码签名证书。首次从浏览器下载运行时若出现 Windows Defender SmartScreen 蓝/红框提示，点击 **「更多信息 → 仍要运行」** 即可（后续使用应用内一键自更新不会再触发）。
 
 ---
 
 ## ⌨️ 默认全局快捷键
 
-| 快捷键 | 功能 |
+| 快捷键 | 动作 |
 | :--- | :--- |
 | `Ctrl + Alt + I` | 展开 / 收起灵动岛 |
 | `Ctrl + Alt + J` | 快速翻译当前剪贴板内容 |
 | `Ctrl + Alt + V` | 打开剪贴板历史 |
 | `Ctrl + Alt + K` | 一键收集剪贴板内容到知识库 |
 
-> 所有快捷键均可在「设置 → 全局快捷键」中自由修改。
+*所有快捷键、四边吸附位置、主题配色、动效档位均可在「设置中心」可视化修改并实时生效。*
 
 ---
 
-## 🏗️ 架构设计
+## 🛠️ 开发者与源码构建
+
+<details>
+<summary><b>点击展开：架构设计（Mermaid 图）</b></summary>
 
 ```mermaid
 flowchart TB
-    App["wisland-app\n主事件循环 · 输入分发 · 设置面板 · 诊断日志"]
-    Render["wisland-render\nD3D11 + D2D1.3 + DirectWrite 渲染引擎"]
-    Win32["wisland-win32\nDComp 合成 · 硬件/媒体/下载/剪贴板 · 注册表自启 · IME"]
-    Services["wisland-services\n免费多引擎翻译 · 歌词 · 天气 · 行情 · GitHub 更新检查"]
-    Knowledge["wisland-knowledge\nSQLite 本地队列 · Obsidian 笔记同步 · SSH 隧道"]
+    App["wisland-app\n主事件循环 · 输入分发 · 设置面板 · 插件宿主 · 诊断日志"]
+    Render["wisland-render\nD3D11 + D2D1.3 + DirectWrite 液态玻璃渲染引擎"]
+    Win32["wisland-win32\nDComp 合成 · Win10/11 兼容 · 媒体/硬件/WMI/IME"]
+    Services["wisland-services\n免 Key 翻译 · 歌词 · 天气 · 行情 · 原子自更新"]
+    Knowledge["wisland-knowledge\nSQLite 本地队列 · Obsidian 同步 · SSH 隧道"]
+    Sdk["wisland-sdk\n声明式 UI 组件 · 弹簧动效 · Rhai 插件协议"]
     Core["wisland-core\n弹簧物理 · 液态轮廓几何 · 主题配色 · 配置管理"]
 
-    App --> Render
-    App --> Win32
-    App --> Services
-    App --> Knowledge
-    Render --> Core
+    App --> Render & Win32 & Services & Knowledge & Sdk
+    Render --> Core & Sdk
     Win32 --> Core
     Services --> Core
 ```
 
----
+</details>
 
-## 📦 下载与安装
-
-### 方式一：直接下载发行版（推荐）
-前往 [Releases](https://github.com/qianlangzi/wisland-rs/releases) 下载最新版本：
-- **安装版**：`Wisland-Setup-x64.exe`（支持桌面快捷方式与开机自启）
-- **绿色便携版**：`Wisland-portable-x64.zip`（解压后双击 `wisland-app.exe` 即可运行）
-
-> 首次启动会展示 3 步轻引导卡片；右键系统托盘图标可随时开关 **开机自动启动**、**检查更新**、**打开日志目录** 或打开原生 Win11 风格设置中心。
-
-### 方式二：从源码构建
+<details>
+<summary><b>点击展开：从源码编译 & 一键打包</b></summary>
 
 需要 **Windows 10/11 (x64)** 与 **Rust 工具链 (stable)**：
 
@@ -114,38 +158,35 @@ flowchart TB
 git clone https://github.com/qianlangzi/wisland-rs.git
 cd wisland-rs
 
-# 运行全量测试
+# 运行单元测试
 cargo test --workspace -- --test-threads=1
 
-# 编译 Release 版本
+# 编译 Release 正式版
 cargo build --release -p wisland-app
 
-# 运行
+# 启动运行
 .\target\release\wisland-app.exe
 ```
 
-### 一键打包发行版（便携 ZIP + Inno Setup 安装包）
+一键构建发布包（输出到 `dist/`）：
 
 ```powershell
 .\packaging\build-release.ps1
 ```
-产物将自动输出到 `dist/` 目录（若本机已安装 Inno Setup 6，将同步生成标准 `.exe` 安装包）。
+
+</details>
+
+<details>
+<summary><b>点击展开：隐私说明与诊断日志</b></summary>
+
+- **完全本地优先**：`config.json`、剪贴板历史、知识库索引与滚动日志（`logs/`）全部保存在本机；不主动上报任何遥测数据。
+- **一键脱敏诊断**：在「设置 → 配置文件与重置 → 导出脱敏诊断日志」可一键生成已自动隐藏所有密钥/Token 的诊断报告，方便提 Issue 排查问题。
+
+</details>
 
 ---
 
-## 🛠️ 隐私与诊断
+## 🙏 致谢与开源协议
 
-- **完全本地优先**：所有配置文件（`config.json`）、剪贴板历史、知识库索引与滚动日志（`logs/`）均保存在本机；未触发翻译/行情/天气/检查更新时无多余网络请求。
-- **崩溃兜底与一键脱敏**：遇到异常退出时自动生成 `logs/crash-*.log`；在「设置 → 配置文件与重置 → 导出脱敏诊断日志」中可一键生成已自动脱敏所有密钥/Token 的诊断报告，便于反馈问题。
-
----
-
-## 🙏 致谢
-
-本项目灵感与产品原型来自 [AsamiAkito/wisland](https://github.com/AsamiAkito/wisland)（MIT License），在此基础上使用纯 Rust + Win32 / Direct2D / DirectComposition 原生重构，并进行了性能优化与功能扩展。
-
----
-
-## 📄 License
-
-本项目基于 [MIT License](LICENSE) 开源，并保留原项目版权声明。欢迎提交 Issue 与 Pull Request！
+- 产品原型灵感源自 [AsamiAkito/wisland](https://github.com/AsamiAkito/wisland)（MIT License），在此基础上使用纯 Rust + Win32 / Direct2D / DirectComposition 原生重构并大幅扩展。
+- 本项目基于 [MIT License](LICENSE) 开源。如果 Wisland 让你的 Windows 桌面更顺手，欢迎点个 ⭐ **Star** 支持，也欢迎提 Issue 和 PR！
