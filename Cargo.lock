@@ -2431,7 +2431,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wisland-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "regex",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-knowledge"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "regex",
@@ -2481,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-knowledge-server"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-render"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "thiserror",
  "tracing",
@@ -2513,7 +2513,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-sdk"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-services"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2541,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "wisland-win32"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rusqlite",
  "serde",
