@@ -435,10 +435,14 @@ impl TextFormats {
                 ),
                 resolve(
                     &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
-                    "Segoe UI Variable Display",
+                    "Segoe UI",
                 ),
             )
         };
+        let icon_family = resolve(
+            &["Segoe Fluent Icons", "Segoe MDL2 Assets"],
+            "Segoe MDL2 Assets",
+        );
         let make = |family: &str, size: f32, weight| -> windows::core::Result<IDWriteTextFormat> {
             let weight = if grouped_black && family == "Arial" {
                 DWRITE_FONT_WEIGHT_BLACK
@@ -504,7 +508,7 @@ impl TextFormats {
             title_sm: make(ui_family, 13.5, DWRITE_FONT_WEIGHT_BOLD)?,
             body_medium: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)?,
             media_line: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
-            media_control: make("Segoe Fluent Icons", 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            media_control: make(icon_family, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             body_sub: make(ui_family, 11.8, DWRITE_FONT_WEIGHT_NORMAL)?,
             label_sm: make(ui_family, 10.8, DWRITE_FONT_WEIGHT_NORMAL)?,
             num_big: make(num_family, 22.0, DWRITE_FONT_WEIGHT_BOLD)?,
@@ -516,11 +520,11 @@ impl TextFormats {
             weather_description: make(ui_family, 14.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
             weather_label: make(ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             weather_number: make(num_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            icon_xs: make("Segoe Fluent Icons", 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            icon_sm: make("Segoe Fluent Icons", 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            icon_md: make("Segoe Fluent Icons", 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            icon_lg: make("Segoe Fluent Icons", 18.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            icon_hero: make("Segoe Fluent Icons", 42.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_xs: make(icon_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_sm: make(icon_family, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_md: make(icon_family, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_lg: make(icon_family, 18.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            icon_hero: make(icon_family, 42.0, DWRITE_FONT_WEIGHT_NORMAL)?,
         })
     }
 }

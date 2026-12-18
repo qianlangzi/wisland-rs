@@ -25,14 +25,47 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let rc_path = out_dir.join("wisland_icon.rc");
+    let manifest_path = out_dir.join("wisland.manifest");
     let res_path = out_dir.join("wisland_icon.res");
+
+    let manifest_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Wisland.App" type="win32"/>
+  <description>Wisland Dynamic Island for Windows</description>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#;
+    if let Err(err) = fs::write(&manifest_path, manifest_xml) {
+        println!("cargo:warning=failed to write app manifest: {err}");
+        return;
+    }
 
     let canonical_ico = fs::canonicalize(&ico_path).unwrap_or(ico_path);
     let ico_str = canonical_ico
         .to_string_lossy()
         .trim_start_matches(r"\\?\")
         .replace('\\', "\\\\");
-    let rc_content = format!("1 ICON \"{ico_str}\"\n");
+    let manifest_str = manifest_path
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "\\\\");
+    let rc_content = format!("1 ICON \"{ico_str}\"\n1 24 \"{manifest_str}\"\n");
     if let Err(err) = fs::write(&rc_path, rc_content) {
         println!("cargo:warning=failed to write resource script: {err}");
         return;

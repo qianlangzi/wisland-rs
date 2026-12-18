@@ -2,7 +2,7 @@
 use windows::Win32::{
     Foundation::{COLORREF, HWND, RECT},
     Graphics::{Dwm::*, Gdi::*},
-    UI::Controls::MARGINS,
+    UI::{Controls::MARGINS, WindowsAndMessaging::GetClientRect},
 };
 
 pub(crate) fn backdrop(hwnd: HWND, dark: bool, kind: DWM_SYSTEMBACKDROP_TYPE, top: i32) -> bool {
@@ -14,14 +14,41 @@ pub(crate) fn backdrop(hwnd: HWND, dark: bool, kind: DWM_SYSTEMBACKDROP_TYPE, to
             size_of::<i32>() as u32,
         )
     };
-    let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
-    let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+    // Win10 20H1+ & Win11 use attribute 20; Win10 1903/1909 used undocumented attribute 19.
+    if set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark)).is_err() {
+        let _ = set(DWMWINDOWATTRIBUTE(19), i32::from(dark));
+    }
+    let rounded = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0).is_ok();
     let margins = MARGINS {
         cyTopHeight: top,
         ..Default::default()
     };
-    set(DWMWA_SYSTEMBACKDROP_TYPE, kind.0).is_ok()
-        && unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok() }
+    let ok = set(DWMWA_SYSTEMBACKDROP_TYPE, kind.0).is_ok()
+        && unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok() };
+    // On Windows 10, DWMWA_WINDOW_CORNER_PREFERENCE is unavailable; apply a clean
+    // rounded window region for GDI transient popups (text/duration dialogs, tray menus).
+    if !rounded && kind == DWMSBT_TRANSIENTWINDOW {
+        apply_win10_round_region(hwnd, 12);
+    }
+    ok
+}
+
+fn apply_win10_round_region(hwnd: HWND, radius: i32) {
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
+        return;
+    }
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    unsafe {
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+        if !rgn.is_invalid() && SetWindowRgn(hwnd, rgn, true) == 0 {
+            let _ = DeleteObject(rgn);
+        }
+    }
 }
 
 pub(crate) fn acrylic(hwnd: HWND, dark: bool, top: i32) -> bool {
