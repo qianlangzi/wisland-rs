@@ -544,7 +544,13 @@ fn build_category_rows(
             if let Some(title) = section_heading(key) {
                 group = title;
             }
-            let value = value_text(cfg, key, input);
+            let value = if key == "!check_update"
+                && let Some(label) = &view.update_action_label
+            {
+                label.clone()
+            } else {
+                value_text(cfg, key, input)
+            };
             let mut item = row(key, label, value, true);
             item.group = group.to_owned();
             item.description = description(key).to_owned();

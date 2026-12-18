@@ -71,6 +71,22 @@ use workers::{
 fn main() {
     let t_start = Instant::now();
     enable_per_monitor_dpi();
+    // If launched by the self-updater, wait for the previous process to exit cleanly
+    // so it releases the single-instance lock and unlocks `wisland-app.exe.old`.
+    let mut args = std::env::args().skip(1);
+    let mut wait_pid: Option<u32> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            wait_pid = args.next().and_then(|s| s.parse::<u32>().ok());
+        } else if let Some(val) = arg.strip_prefix("--wait-pid=") {
+            wait_pid = val.parse::<u32>().ok();
+        }
+    }
+    if let Some(pid) = wait_pid {
+        wisland_win32::wait_for_process_exit(pid, 8_000);
+    }
+    wisland_services::updater::cleanup_old_update_artifacts();
+
     let benchmark_mode = std::env::args().any(|a| a == "--benchmark");
     let profile_time = std::env::args().find_map(|arg| {
         let seconds = arg
@@ -764,6 +780,8 @@ fn main() {
         last_monitor_sample,
         download_watcher,
         activity_open_path,
+        pending_update: None,
+        update_installing: false,
         cover_hover,
         media_timeline,
         sample_at,

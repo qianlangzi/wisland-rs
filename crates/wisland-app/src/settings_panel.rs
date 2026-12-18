@@ -115,6 +115,12 @@ impl SettingsPanel {
         self.dirty = true;
     }
 
+    pub fn set_update_label(&mut self, label: Option<String>, config: &Config) {
+        self.view.update_action_label = label;
+        self.sync(config);
+        self.dirty = true;
+    }
+
     pub fn saved(&mut self, config: &Config) {
         self.draft = Draft::new(config);
         self.status("已自动保存".into());

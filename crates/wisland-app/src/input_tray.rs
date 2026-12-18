@@ -30,6 +30,13 @@ impl AppState<'_> {
                     .set_tray_menu(crate::config_sync::default_tray_items());
             }
             CMD_CHECK_UPDATE => {
+                if self.update_installing {
+                    return;
+                }
+                if self.pending_update.is_some() {
+                    self.start_pending_update(std::time::Instant::now());
+                    return;
+                }
                 let configured = self
                     .config
                     .get_str("updates.github_repo")

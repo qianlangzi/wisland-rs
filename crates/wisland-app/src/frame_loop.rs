@@ -207,6 +207,8 @@ pub(crate) struct AppState<'a> {
     pub(crate) last_monitor_sample: Instant,
     pub(crate) download_watcher: Option<wisland_win32::DownloadWatcher>,
     pub(crate) activity_open_path: Option<PathBuf>,
+    pub(crate) pending_update: Option<wisland_services::updater::UpdateInfo>,
+    pub(crate) update_installing: bool,
     pub(crate) cover_hover: wisland_core::spring::Spring,
     pub(crate) media_timeline: home_state::MediaTimeline,
     pub(crate) sample_at: Instant,

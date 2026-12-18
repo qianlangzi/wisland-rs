@@ -134,6 +134,7 @@ pub struct SettingsViewState {
     pub hover_pos: Option<PointF>,
     pub plugins: Vec<wisland_sdk::PluginMeta>,
     pub matched_categories: Option<Vec<usize>>,
+    pub update_action_label: Option<String>,
 }
 
 impl Default for SettingsViewState {
@@ -157,6 +158,7 @@ impl Default for SettingsViewState {
             hover_pos: None,
             plugins: Vec::new(),
             matched_categories: None,
+            update_action_label: None,
         }
     }
 }

@@ -18,7 +18,10 @@ use wisland_services::{
     lyrics::{LyricsService, LyricsTrack, TrackKey},
     stocks::StockService,
     translate::{TranslationResult, shared_translate_service},
-    updater::{UpdateStatus, check_github_release},
+    updater::{
+        UpdateInfo, UpdateStatus, apply_staged_update, check_github_release,
+        download_and_stage_update,
+    },
 };
 use wisland_win32::{
     ClashClient, ClashSnapshot, MediaController, NotificationItem, RadioState, WpnDbPoller,
@@ -91,6 +94,12 @@ pub(crate) enum AsyncMsg {
     WeatherCityAdded(Result<serde_json::Value, String>),
     Translated(Result<TranslationResult, String>),
     UpdateChecked(Result<UpdateStatus, String>),
+    UpdateProgress {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    UpdateApplied(Result<String, String>),
     Clash(ClashSnapshot),
     ClashDelay(String, Option<u32>),
     ClashTunFailed(bool),
@@ -350,6 +359,35 @@ pub(crate) fn spawn_update_check(
     rt.spawn(async move {
         let res = check_github_release(&repo, env!("CARGO_PKG_VERSION")).await;
         let _ = tx.send(AsyncMsg::UpdateChecked(res));
+    });
+}
+
+pub(crate) fn spawn_update_install(
+    rt: &tokio::runtime::Runtime,
+    info: UpdateInfo,
+    tx: &mpsc::UnboundedSender<AsyncMsg>,
+    hwnd: isize,
+) {
+    let tx = tx.clone();
+    rt.spawn(async move {
+        let version = info.version.clone();
+        let tx_prog = tx.clone();
+        let ver_prog = version.clone();
+        let staged = download_and_stage_update(&info, move |downloaded, total| {
+            let _ = tx_prog.send(AsyncMsg::UpdateProgress {
+                version: ver_prog.clone(),
+                downloaded,
+                total,
+            });
+            wisland_win32::IslandWindow::wake_for_redraw(hwnd);
+        })
+        .await;
+        let res = match staged {
+            Ok(path) => apply_staged_update(&path).map(|()| version),
+            Err(err) => Err(err),
+        };
+        let _ = tx.send(AsyncMsg::UpdateApplied(res));
+        wisland_win32::IslandWindow::wake_for_redraw(hwnd);
     });
 }
 
@@ -685,6 +723,32 @@ impl AppState<'_> {
         }));
     }
 
+    pub(crate) fn start_pending_update(&mut self, now: Instant) {
+        if self.update_installing {
+            return;
+        }
+        let Some(info) = self.pending_update.clone() else {
+            return;
+        };
+        let ver = info.version.clone();
+        self.update_installing = true;
+        if let Some(settings) = self.settings_panel.as_mut() {
+            settings.set_update_label(Some("正在更新…".into()), &self.config);
+            settings.status(format!("正在连接并下载 {ver}…"));
+        }
+        self.compact.activity = Some(ActivityBanner {
+            glyph: Glyphs::REFRESH,
+            title: format!("正在更新 {ver}"),
+            sub: "正在连接下载…".into(),
+            accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
+            progress: Some(0.0),
+        });
+        self.activity_open_path = None;
+        self.activity_until = Some(now + Duration::from_secs(60));
+        self.dirty = true;
+        spawn_update_install(&self.rt, info, &self.tx, self.window.hwnd());
+    }
+
     pub(crate) fn drain_async_messages(&mut self, now: Instant) -> Option<wisland_win32::CapturedBackdrop> {
     let mut fresh_backdrop = None;
     // Drain async background messages (Stocks / Weather / Translate / Clash)
@@ -962,21 +1026,26 @@ impl AppState<'_> {
             AsyncMsg::UpdateChecked(res) => {
                 match res {
                     Ok(UpdateStatus::Available(info)) => {
+                        let ver = info.version.clone();
+                        self.pending_update = Some(info);
                         if let Some(settings) = self.settings_panel.as_mut() {
-                            settings.status(format!("发现新版本 {}，可点击灵动岛横幅前往下载", info.version));
+                            settings.set_update_label(Some(format!("立即更新到 {ver}")), &self.config);
+                            settings.status(format!("发现新版本 {ver}，点击按钮或灵动岛直接更新"));
                         }
                         self.compact.activity = Some(ActivityBanner {
                             glyph: Glyphs::BOLT,
-                            title: format!("发现新版本 {}", info.version),
-                            sub: "点击前往下载".into(),
+                            title: format!("发现新版本 {ver}"),
+                            sub: "点击立即更新并重启".into(),
                             accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
                             progress: None,
                         });
-                        self.activity_open_path = Some(std::path::PathBuf::from(info.url));
-                        self.activity_until = Some(now + Duration::from_secs(8));
+                        self.activity_open_path = None;
+                        self.activity_until = Some(now + Duration::from_secs(15));
                     }
                     Ok(UpdateStatus::UpToDate(ver)) => {
+                        self.pending_update = None;
                         if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.set_update_label(None, &self.config);
                             settings.status(format!("已是最新版本 v{ver}"));
                         }
                         self.compact.activity = Some(ActivityBanner {
@@ -1002,6 +1071,74 @@ impl AppState<'_> {
                         });
                         self.activity_open_path = None;
                         self.activity_until = Some(now + Duration::from_secs(4));
+                    }
+                }
+                self.dirty = true;
+            }
+            AsyncMsg::UpdateProgress {
+                version,
+                downloaded,
+                total,
+            } => {
+                let pct = total
+                    .filter(|&t| t > 0)
+                    .map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                let sub = match (pct, total) {
+                    (Some(p), Some(t)) => {
+                        let mb_tot = t as f64 / (1024.0 * 1024.0);
+                        format!("下载中 {:.0}% · {mb_done:.1}/{mb_tot:.1} MB", p * 100.0)
+                    }
+                    _ => format!("下载中 {mb_done:.1} MB…"),
+                };
+                if let Some(settings) = self.settings_panel.as_mut() {
+                    settings.status(format!("正在更新 {version} · {sub}"));
+                }
+                self.compact.activity = Some(ActivityBanner {
+                    glyph: Glyphs::REFRESH,
+                    title: format!("正在更新 {version}"),
+                    sub,
+                    accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
+                    progress: pct,
+                });
+                self.activity_open_path = None;
+                self.activity_until = Some(now + Duration::from_secs(30));
+                self.dirty = true;
+            }
+            AsyncMsg::UpdateApplied(res) => {
+                match res {
+                    Ok(version) => {
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.status(format!("{version} 已就绪，正在重启…"));
+                        }
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::CHECK,
+                            title: format!("已更新到 {version}"),
+                            sub: "正在重启 Wisland…".into(),
+                            accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
+                            progress: Some(1.0),
+                        });
+                        self.running = false;
+                    }
+                    Err(err) => {
+                        self.update_installing = false;
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            let label = self
+                                .pending_update
+                                .as_ref()
+                                .map(|u| format!("重试更新到 {}", u.version));
+                            settings.set_update_label(label, &self.config);
+                            settings.status(err.clone());
+                        }
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::INFO,
+                            title: "更新失败".into(),
+                            sub: err,
+                            accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
+                            progress: None,
+                        });
+                        self.activity_open_path = None;
+                        self.activity_until = Some(now + Duration::from_secs(6));
                     }
                 }
                 self.dirty = true;

@@ -2056,6 +2056,12 @@ impl AppState<'_> {
                             self.dirty = true;
                         }
                     } else if self.compact.mode == CompactViewMode::Activity
+                        && self.pending_update.is_some()
+                        && !self.update_installing
+                        && self.activity_open_path.is_none()
+                    {
+                        self.start_pending_update(now);
+                    } else if self.compact.mode == CompactViewMode::Activity
                         && let Some(path) = self.activity_open_path.take()
                     {
                         let _ = launch_app(&path.to_string_lossy());

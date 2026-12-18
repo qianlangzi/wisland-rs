@@ -608,7 +608,17 @@ impl AppState<'_> {
                 selected.unwrap_or(self.last_settings_category),
                 self.plugins.metas(),
             ) {
-                Ok(panel) => self.settings_panel = Some(panel),
+                Ok(mut panel) => {
+                    if self.update_installing {
+                        panel.set_update_label(Some("正在更新…".into()), &self.config);
+                    } else if let Some(info) = &self.pending_update {
+                        panel.set_update_label(
+                            Some(format!("立即更新到 {}", info.version)),
+                            &self.config,
+                        );
+                    }
+                    self.settings_panel = Some(panel);
+                }
                 Err(error) => {
                     warn!(%error,"could not open preferences");
                     let _ = self.tx.send(AsyncMsg::Captured("设置窗口打开失败".into(), false));
@@ -657,19 +667,25 @@ impl AppState<'_> {
                 });
             }
             PanelAction::CheckUpdate => {
-                panel.status("正在检查更新…".into());
-                let configured = panel
-                    .draft
-                    .config
-                    .get_str("updates.github_repo")
-                    .unwrap_or_default()
-                    .trim();
-                let repo = if configured.is_empty() {
-                    "qianlangzi/wisland-rs".to_owned()
+                if self.update_installing {
+                    panel.status("正在下载并安装更新，请稍候…".into());
+                } else if self.pending_update.is_some() {
+                    self.start_pending_update(now);
                 } else {
-                    configured.to_owned()
-                };
-                crate::workers::spawn_update_check(&self.rt, repo, &self.tx);
+                    panel.status("正在检查更新…".into());
+                    let configured = panel
+                        .draft
+                        .config
+                        .get_str("updates.github_repo")
+                        .unwrap_or_default()
+                        .trim();
+                    let repo = if configured.is_empty() {
+                        "qianlangzi/wisland-rs".to_owned()
+                    } else {
+                        configured.to_owned()
+                    };
+                    crate::workers::spawn_update_check(&self.rt, repo, &self.tx);
+                }
             }
             PanelAction::InstallPlugin => {
                 let owner_hwnd = panel.hwnd();
