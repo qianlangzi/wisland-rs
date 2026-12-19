@@ -35,7 +35,7 @@ use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 // Keep the playing contour visible on quiet outputs and devices without a
 // usable meter. The volume controls and equalizer still use the real signal.
 fn music_wave_level(peak: f32) -> f32 {
-    0.30 + 0.37 * peak.sqrt()
+    0.30 + 0.37 * peak.max(0.0).sqrt()
 }
 
 #[test]
@@ -48,6 +48,8 @@ fn playing_wave_moves_even_without_a_meter_and_respects_quiet_motion() {
     assert_ne!(first, flat);
     assert_ne!(geom.build_paths(), first);
     assert!(music_wave_level(0.2) > music_wave_level(0.));
+    assert_eq!(music_wave_level(-0.0001), music_wave_level(0.));
+    assert!(music_wave_level(f32::NAN).is_finite());
     geom.motion_mode = MotionMode::Quiet;
     assert_eq!(geom.build_paths(), flat);
 }
