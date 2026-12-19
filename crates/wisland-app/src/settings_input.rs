@@ -715,7 +715,7 @@ fn description(key: &str) -> &'static str {
         "stocks.research.api_url" => "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。",
         "stocks.pct_alert" => "当天涨跌幅达到设定值时提醒，0 表示关闭。",
         "weather.api_key" => "留空使用无需密钥的 Open-Meteo。",
-        "weather.city" => "自动定位失败时使用的默认城市。",
+        "weather.city" => "未绑定收起态城市时显示这里设置的城市。",
         "weather.cities" => "可增删城市，也可选填纬度、经度。",
         "weather.pinned_city" => "绑定后，收起态持续显示这座城市的天气。",
         "translate.engine" => "无需 API Key，自动模式优先走极速 Google，失败自动回退国内直连的 Bing 微软翻译与 MyMemory。",

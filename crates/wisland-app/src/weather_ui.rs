@@ -15,10 +15,9 @@ use wisland_win32::{IslandWindow, prompt_text};
 use crate::{AsyncMsg, settings_input::choose};
 
 pub fn primary(config: &Config) -> Value {
-    for key in ["weather.pinned_city", "weather.ip_city"] {
-        if let Some(city) = config.get(key).filter(|city| city_name(city).is_some()) {
-            return city.clone();
-        }
+    // Legacy ip_city is only a saved location, not a live geolocation service.
+    if let Some(city) = config.get("weather.pinned_city").filter(|city| city_name(city).is_some()) {
+        return city.clone();
     }
     json!({
         "name":config.get_str("weather.city").filter(|name| !name.trim().is_empty()).unwrap_or("上海"),
@@ -239,7 +238,7 @@ pub fn pick_city(window: &IslandWindow, config: &Config, city: &Value) -> Result
         items.push((0, "绑定主城市".into()));
     }
     if pinned.is_some() {
-        items.push((1, "取消绑定（恢复跟随公网 IP）".into()));
+        items.push((1, "取消绑定（恢复默认城市）".into()));
     }
     if !is_primary && !is_network && saved_index.is_some() {
         items.push((2, "删除该城市".into()));
@@ -772,6 +771,18 @@ mod tests {
         assert_eq!(saved(&config), [first]);
         assert!(config.get("weather.pinned_city").unwrap().is_null());
         assert_eq!(city_name(&primary(&config)), Some("上海"));
+    }
+
+    #[test]
+    fn unpin_uses_default_city_even_with_an_old_ip_location() {
+        let mut cfg = Config::default();
+        cfg.set("weather.city", json!("广州"));
+        cfg.set("weather.ip_city", json!({"name":"上海"}));
+        cfg.set("weather.pinned_city", json!({"name":"北京"}));
+        assert_eq!(city_name(&primary(&cfg)), Some("北京"));
+        cfg.set("weather.pinned_city", Value::Null);
+        assert_eq!(city_name(&primary(&cfg)), Some("广州"));
+        assert_eq!(city_name(&cities(&cfg)[1]), Some("上海"));
     }
 
     #[test]
