@@ -38,15 +38,20 @@ impl Config {
     }
 
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
+        let value = Self::read_object(path)?;
+        let mut config = Self::default_config();
+        merge(&mut config.0, value);
+        Ok(config)
+    }
+
+    fn read_object(path: &Path) -> Result<Value, ConfigError> {
         let bytes = fs::read(path)?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
         let value: Value = serde_json::from_slice(bytes)?;
         if !value.is_object() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "配置须为 JSON 对象").into());
         }
-        let mut config = Self::default_config();
-        merge(&mut config.0, value);
-        Ok(config)
+        Ok(value)
     }
 
     /// Applies only the values edited since the form was opened.
@@ -80,6 +85,13 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        // Never replace an unreadable file with defaults, including when an
+        // external editor temporarily leaves the file in an invalid state.
+        match Self::read_object(path) {
+            Ok(_) => {}
+            Err(ConfigError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         write_json_atomic(path, &self.0)
     }
 

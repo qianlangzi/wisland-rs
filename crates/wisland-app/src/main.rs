@@ -130,7 +130,18 @@ fn main() {
         }
     };
     let config_path = PathBuf::from("config.json");
-    let config = Config::load_or_default(&config_path);
+    let config = match Config::read(&config_path) {
+        Ok(config) => config,
+        Err(wisland_core::config::ConfigError::Io(e))
+            if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(error) => {
+            warn!(%error, "unreadable config, keeping original file");
+            wisland_win32::view_text(0, "无法读取配置", &format!(
+                "已保留原文件，本次暂用默认设置。请修复 config.json 后重新加载配置。\n{error}"
+            ));
+            Config::default()
+        }
+    };
     let isl_cfg = config.island();
 
     let scale = (isl_cfg.scale as f32).clamp(0.5, 2.5);

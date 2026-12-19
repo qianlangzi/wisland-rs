@@ -87,6 +87,9 @@ fn config_recovers_from_missing_corrupt_and_non_object_json() {
     for invalid in ["{\"island\":", "[]", "null"] {
         fs::write(&path, invalid).unwrap();
         assert_eq!(Config::load_or_default(&path), Config::default());
+        let mut recovered = Config::load_or_default(&path);
+        recovered.set("island.theme", json!("sky"));
+        assert!(recovered.save(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
     }
     let mut config = Config::default();
