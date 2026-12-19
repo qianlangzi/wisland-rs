@@ -904,6 +904,10 @@ impl AppState<'_> {
                     job.abort();
                 }
                 self.lyrics_service = None;
+                if let Some(job) = self.details_job.take() {
+                    job.abort();
+                }
+                self.track_details = Default::default();
                 self.lyric_generation += 1;
                 self.lyric_key = None;
                 self.lyrics_track = None;

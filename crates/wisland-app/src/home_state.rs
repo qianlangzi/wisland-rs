@@ -358,6 +358,7 @@ pub struct MediaTimeline {
     position_s: f64,
     duration_s: f64,
     position_known: bool,
+    estimated: bool,
     can_seek: bool,
     playing: bool,
     stamp: Instant,
@@ -370,6 +371,7 @@ impl MediaTimeline {
             position_s: 0.0,
             duration_s: 0.0,
             position_known: false,
+            estimated: false,
             can_seek: false,
             playing: false,
             stamp: now,
@@ -379,8 +381,24 @@ impl MediaTimeline {
 
     pub fn update(&mut self, media: &MediaState, now: Instant, changed: bool) {
         let sampled = media.sampled_at.unwrap_or(now);
+        // A caption-only player has no absolute clock. Count from first
+        // observation, freeze on pause and hand back to the real clock as
+        // soon as Windows or the player supplies one.
+        if !media.position_known && media.is_music_player() && media.supports_lyrics()
+            && (media.playing || (!changed && self.position_known))
+        {
+            self.position_s = if changed { 0. } else { self.current_position(sampled).unwrap_or(0.) };
+            self.stamp = sampled;
+            self.duration_s = media.duration_s.max(0.);
+            self.position_known = true;
+            self.estimated = true;
+            self.can_seek = false;
+            self.playing = media.playing;
+            self.seek_at = None;
+            return;
+        }
         let mut pos = media.position_s.max(0.);
-        if !changed && let Some(old) = self.current_position(sampled) {
+        if !changed && !self.estimated && let Some(old) = self.current_position(sampled) {
             let error = pos - old;
             if let Some(seek) = self.seek_at
                 && (sampled < seek
@@ -399,6 +417,7 @@ impl MediaTimeline {
         self.position_s = pos;
         self.duration_s = media.duration_s.max(0.0);
         self.position_known = media.position_known;
+        self.estimated = false;
         self.can_seek = media.can_seek && self.duration_s > 0.0;
         self.playing = media.playing && media.position_known;
         self.stamp = sampled;
@@ -436,6 +455,10 @@ impl MediaTimeline {
         } else {
             pos.max(0.0)
         })
+    }
+
+    pub fn estimated(&self) -> bool {
+        self.estimated
     }
 
     pub fn duration(&self) -> f64 {
@@ -625,6 +648,39 @@ mod tests {
         let late = at + Duration::from_secs(6);
         assert!(PlaybackRequest::reconcile(&mut request, true, late, true, true));
         assert!(request.is_none());
+    }
+
+    #[test]
+    fn caption_clock_survives_polls_pauses_and_yields_to_native_time() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut clock = MediaTimeline::new(t);
+        let mut m = MediaState {
+            playing: true,
+            app_id: "audio:cloudmusic".into(),
+            title: "网易云音乐".into(),
+            ..Default::default()
+        };
+        clock.update(&m, t, true);
+        assert_eq!(clock.current_position(at(1)), None);
+        m.title = "歌名".into();
+        m.artist = "歌手".into();
+        clock.update(&m, at(1), true);
+        m.duration_s = 180.;
+        clock.update(&m, at(3), false);
+        assert!(clock.estimated() && !clock.can_seek());
+        assert_eq!(clock.current_position(at(5)), Some(4.));
+        m.playing = false;
+        clock.update(&m, at(6), false);
+        assert_eq!(clock.current_position(at(9)), Some(5.));
+        m.playing = true;
+        clock.update(&m, at(10), true);
+        assert_eq!(clock.current_position(at(11)), Some(1.));
+        m.position_known = true;
+        m.position_s = 42.;
+        clock.update(&m, at(12), false);
+        assert!(!clock.estimated());
+        assert_eq!(clock.current_position(at(13)), Some(43.));
     }
 
     #[test]

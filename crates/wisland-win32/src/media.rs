@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::kugou;
+mod caption;
 mod cloud;
 
 struct PlaybackWatch(Session, windows::Foundation::EventRegistrationToken);
@@ -40,14 +41,46 @@ pub struct MediaState {
     pub video: bool,
 }
 
-impl MediaState{
-    pub fn supports_lyrics(&self)->bool{
-        !self.title.is_empty() && !self.video && !self.app_id.starts_with("audio:")
-            && !["douyin","bilibili","抖音","哔哩哔哩"].iter().any(|s| self.app_id.to_lowercase().contains(s)||self.title.to_lowercase().contains(s))
+impl MediaState {
+    pub fn is_music_player(&self) -> bool {
+        caption::player(&self.app_id).is_some()
+    }
+
+    fn missing_title(&self) -> bool {
+        self.title.trim().is_empty() || (self.artist.is_empty()
+            && caption::player(&self.app_id).is_some_and(|p| self.title.trim().eq_ignore_ascii_case(p.label)))
+    }
+
+    pub fn supports_lyrics(&self) -> bool {
+        if self.video || self.missing_title() || (self.app_id.starts_with("audio:")
+            && (!self.is_music_player() || self.artist.is_empty()))
+        {
+            return false;
+        }
+        let app = self.app_id.to_lowercase();
+        let title = self.title.to_lowercase();
+        !["douyin", "bilibili", "抖音", "哔哩哔哩"]
+            .iter().any(|s| app.contains(s) || title.contains(s))
+    }
+
+    fn fill_from_caption(&mut self, captions: &mut caption::Captions) {
+        if self.video || (!self.artist.is_empty() && !self.missing_title()) {
+            return;
+        }
+        if let Some((title, artist)) = captions.track(&self.app_id)
+            && (self.missing_title() || title == self.title)
+            && (self.artist.is_empty() || artist == self.artist)
+        {
+            self.title = title;
+            self.artist = artist;
+        }
     }
 }
 
 fn source_label(app:&str)->String{
+    if let Some(player) = caption::player(app) {
+        return player.label.into();
+    }
     let id=app.to_lowercase();
     for (key,label) in [("douyin","抖音"),("bilibili","哔哩哔哩"),("chrome","Google Chrome"),("msedge","Microsoft Edge"),("firefox","Firefox"),("kugou","酷狗音乐"),("cloudmusic","网易云音乐")]{
         if id.contains(key){return label.into()}
@@ -56,6 +89,11 @@ fn source_label(app:&str)->String{
 }
 
 fn process_matches_smtc(process: &str, smtc_app_id: &str) -> bool {
+    if let Some(player) = caption::player(process)
+        && Some(player) == caption::player(smtc_app_id)
+    {
+        return true;
+    }
     let proc_norm = process.trim().to_ascii_lowercase();
     let proc_stem = proc_norm.strip_suffix(".exe").unwrap_or(&proc_norm);
     let app_norm = smtc_app_id.trim().to_ascii_lowercase();
@@ -123,6 +161,8 @@ pub struct MediaController {
     cloud: RefCell<Option<cloud::CloudPlayback>>,
     manager: RefCell<Option<Manager>>,
     output: RefCell<OutputActivity>,
+    captions: RefCell<caption::Captions>,
+    last_reconnect: std::cell::Cell<Option<Instant>>,
     // Release UIA references before uninitializing this worker's apartment.
     timeline: std::cell::RefCell<kugou::Timeline>,
     apartment: std::cell::OnceCell<Option<Apartment>>,
@@ -143,7 +183,7 @@ impl CoverCache {
             self.retry_at = None;
             self.bytes = None;
         }
-        if !state.title.is_empty() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
+        if properties.is_some() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
             if let Some(bytes) = properties.and_then(read_cover)
                 && self.bytes.as_deref() != Some(bytes.as_ref())
             {
@@ -212,6 +252,7 @@ impl MediaController {
                     priority,
                     cache,
                     &mut kugou::Timeline::default(),
+                    &mut caption::Captions::default(),
                     None,
                     &mut None,
                     need_timeline,
@@ -223,6 +264,7 @@ impl MediaController {
                 priority,
                 &self.cover,
                 &mut self.timeline.borrow_mut(),
+                &mut self.captions.borrow_mut(),
                 self.published.borrow().as_ref(),
                 &mut self.manager.borrow_mut(),
                 need_timeline,
@@ -249,15 +291,37 @@ impl MediaController {
                     .as_ref()
                     .is_none_or(|(_, state)| !process_matches_smtc(proc_name, &state.app_id))
             });
-            if let Some(active) = self.output.borrow_mut().update(audible, Instant::now()) {
+            if let Some(mut active) = self.output.borrow_mut().update(audible, Instant::now()) {
+                // A manager can keep returning an empty session list after an audio
+                // service restart. Retry only while a real player is audible.
+                if active.is_music_player()
+                    && self.last_reconnect.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+                {
+                    self.manager.replace(None);
+                    self.last_reconnect.set(Some(Instant::now()));
+                }
                 self.cloud.replace(None);
                 self.published.replace(None);
+                self.complete_output(&mut active, need_timeline);
                 return Some(active);
             }
         }
-        let (session,state)=selected.unzip();
+        let (session, state) = selected.unzip();
         self.published.replace(session);
         state
+    }
+
+    fn complete_output(&self, state: &mut MediaState, need_timeline: bool) {
+        state.fill_from_caption(&mut self.captions.borrow_mut());
+        if need_timeline && kugou::matches(&state.app_id)
+            && self.apartment.get().is_some_and(Option::is_some)
+            && let Some((position, duration, _)) = self.timeline.borrow_mut().sample(true)
+        {
+            state.position_s = position;
+            state.duration_s = duration;
+            state.position_known = true;
+        }
+        state.sampled_at = Some(Instant::now());
     }
 
     /// Subscribe only to the current session. A periodic poll remains the fallback.
@@ -292,6 +356,7 @@ impl MediaController {
         priority: &[String],
         cover_cache: &Mutex<CoverCache>,
         native: &mut kugou::Timeline,
+        captions: &mut caption::Captions,
         previous: Option<&Session>,
         manager: &mut Option<Manager>,
         need_timeline: bool,
@@ -320,9 +385,11 @@ impl MediaController {
                 state.can_prev = controls.IsPreviousEnabled().unwrap_or(false);
             }
         }
-        if state.title.trim().is_empty() && state.playing{
-            state.title=source_label(&state.app_id);
-            state.video=true;
+        // Resolve partial sessions before indexing thumbnails by track.
+        state.fill_from_caption(captions);
+        if state.title.trim().is_empty() && state.playing {
+            state.title = source_label(&state.app_id);
+            state.video = true;
         }
         if let Ok(timeline) = session.GetTimelineProperties() {
             let seconds = |ticks: i64| ticks as f64 / 1e7;
@@ -378,9 +445,20 @@ impl MediaController {
     fn target(&self,app:&str,title:&str)->Option<Session>{
         let session=self.published.borrow().clone()?;
         if app.is_empty() || app_id(&session)!=app {return None}
-        let raw=properties(&session)?.Title().ok()?.to_string_lossy();
-        let actual=if raw.trim().is_empty(){source_label(app)}else{raw};
-        (actual==title).then_some(session)
+        let props = properties(&session)?;
+        let mut actual = MediaState {
+            app_id: app.to_owned(),
+            title: props.Title().ok()?.to_string_lossy(),
+            artist: props.Artist().unwrap_or_default().to_string_lossy(),
+            ..Default::default()
+        };
+        if actual.missing_title() {
+            actual.fill_from_caption(&mut self.captions.borrow_mut());
+            if actual.title.trim().is_empty() {
+                actual.title = source_label(app);
+            }
+        }
+        (actual.title == title).then_some(session)
     }
 
     pub fn play_pause_for(&self, _priority: &[String], app: &str, title: &str) -> bool {
@@ -508,7 +586,14 @@ fn selected_session(
 ) -> Option<(Session, Option<Properties>)> {
     // Reuse only the worker's controller. Enumerate its live sessions every
     // time, and reacquire it after any failed enumeration (e.g. audio reset).
-    let manager=cached.take().or_else(|| Manager::RequestAsync().ok()?.get().ok())?;
+    let manager = cached.take().or_else(|| {
+        Manager::RequestAsync().and_then(|op| op.get()).inspect_err(|err| {
+            static WARNING: std::sync::Once = std::sync::Once::new();
+            WARNING.call_once(|| {
+                tracing::warn!(hresult = ?err.code(), "Windows media sessions unavailable, trying audio output");
+            });
+        }).ok()
+    })?;
     let current=manager.GetCurrentSession().ok();
     let mut candidates=Vec::new();
     if let Ok(sessions)=manager.GetSessions()
@@ -546,6 +631,25 @@ fn selected_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a KuGou desktop player with an active SMTC track"]
+    fn kugou_caption_fallback_matches_live_session() {
+        let media = MediaController::new();
+        let native = media.poll_state(&["kugou".into()]).unwrap();
+        assert!(kugou::matches(&native.app_id) && !native.title.is_empty());
+        let mut output = MediaState {
+            app_id: "audio:KuGou".into(),
+            title: "酷狗音乐".into(),
+            playing: true,
+            ..Default::default()
+        };
+        media.complete_output(&mut output, true);
+        assert!(output.supports_lyrics());
+        assert!(output.title == native.title && output.artist == native.artist);
+        assert!(output.position_known && output.duration_s > 0.);
+        assert!(!output.can_seek && !output.can_play_pause);
+    }
 
     #[test]
     fn identifies_video_apps_and_browser_sessions_without_sending_titles_to_lyrics(){

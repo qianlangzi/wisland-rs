@@ -1,4 +1,6 @@
 mod local;
+mod details;
+pub use details::TrackDetails;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

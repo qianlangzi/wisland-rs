@@ -669,6 +669,8 @@ fn main() {
         lyrics_service: None,
         lyrics_job,
         lyrics_track,
+        track_details: Default::default(),
+        details_job: None,
         lyric_key,
         lyric_generation,
         retry_lyrics,

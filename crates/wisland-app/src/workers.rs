@@ -113,6 +113,7 @@ pub(crate) enum AsyncMsg {
     PlaybackFailed(Instant),
     BilibiliSubtitles(crate::bilibili_bridge::BilibiliPayload),
     Lyrics(u64, Option<Arc<LyricsTrack>>),
+    TrackDetails(u64, wisland_services::lyrics::TrackDetails),
     Notifications(Vec<wisland_win32::NotificationItem>),
     ActivationDone(String, bool),
     FundQuote(u64, Result<PublishedNav, String>),
@@ -1258,6 +1259,12 @@ impl AppState<'_> {
                 }
                 self.bilibili_cache = Some(payload);
             }
+            AsyncMsg::TrackDetails(generation, details) => {
+                if generation == self.lyric_generation {
+                    self.track_details = details;
+                    self.details_job = None;
+                }
+            }
             AsyncMsg::Lyrics(generation, track) => {
                 if generation == self.lyric_generation {
                     self.lyrics_job = None;
@@ -1300,12 +1307,29 @@ impl AppState<'_> {
                 }
                 let key = TrackKey::new(&m.app_id, &m.title, &m.artist, &m.album, m.duration_s);
                 let changed = self.lyric_key.as_ref() != Some(&key);
-                self.media_timeline.update(&m, now, changed);
-                self.dirty |= self.renderer.set_media_cover(m.cover.clone());
-                self.compact.accent = self.renderer.media_accent();
                 if changed {
                     self.lyric_generation += 1;
                     self.lyric_key = Some(key.clone());
+                    self.track_details = Default::default();
+                    if let Some(job) = self.details_job.take() {
+                        job.abort();
+                    }
+                    if m.is_music_player() && m.supports_lyrics()
+                        && (m.cover.is_none() || m.duration_s <= 0.)
+                        && self.config.get_bool("media.lyrics").unwrap_or(true)
+                    {
+                        let service = self.lyrics_service
+                            .get_or_insert_with(|| configured_lyrics(&self.config)).clone();
+                        let tx = self.tx.clone();
+                        let generation = self.lyric_generation;
+                        let lookup = key.clone();
+                        let need_cover = m.cover.is_none();
+                        self.details_job = Some(self.rt.spawn(async move {
+                            if let Some(details) = service.player_details(&lookup, need_cover).await {
+                                let _ = tx.send(AsyncMsg::TrackDetails(generation, details));
+                            }
+                        }));
+                    }
                     self.retry_lyrics = now;
                     if let Some(job) = self.lyrics_job.take() {
                         job.abort();
@@ -1317,6 +1341,15 @@ impl AppState<'_> {
                     self.compact.media_label.clear();
                     self.dirty = true;
                 }
+                // Keep the original key stable. A catalog duration must never
+                // trigger a new lookup, replace native data or enable seeking.
+                if m.duration_s <= 0. {
+                    m.duration_s = self.track_details.duration_s;
+                }
+                self.media_timeline.update(&m, now, changed);
+                let cover = m.cover.clone().or_else(|| self.track_details.cover.clone());
+                self.dirty |= self.renderer.set_media_cover(cover);
+                self.compact.accent = self.renderer.media_accent();
                 let bili_enabled = self.config.get_bool("media.bilibili_bridge").unwrap_or(true);
                 let cache_matches = bili_enabled
                     && self
@@ -1370,10 +1403,12 @@ impl AppState<'_> {
                 }
                 let new_pos = self.media_timeline.current_position(now);
                 if self.expanded.home.duration != self.media_timeline.duration()
+                    || self.expanded.home.position_estimated != self.media_timeline.estimated()
                     || self.expanded.home.can_seek != self.media_timeline.can_seek()
                     || self.expanded.home.position != new_pos
                 {
                     self.expanded.home.duration = self.media_timeline.duration();
+                    self.expanded.home.position_estimated = self.media_timeline.estimated();
                     self.expanded.home.can_seek = self.media_timeline.can_seek();
                     self.expanded.home.position = new_pos;
                     self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;

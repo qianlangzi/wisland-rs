@@ -47,6 +47,7 @@ pub struct HomeView {
     pub can_next: bool,
     pub can_prev: bool,
     pub position: Option<f64>,
+    pub position_estimated: bool,
     pub duration: f64,
     pub can_seek: bool,
     pub cover_hover: f32,
@@ -451,7 +452,7 @@ fn paint_player(
     } else {
         format!("{} · {}", view.media_title, view.media_artist)
     };
-    let title = RectF { x: center - 92.0, y: cover.y + size - 10.0, w: 184.0, h: 22.0 };
+    let title = RectF { x: center - 92.0, y: cover.y + size, w: 184.0, h: 20.0 };
     let shadow = if palette.dark { Rgba::new(0, 0, 0, 120) } else { Rgba::new(255, 255, 255, 170) };
     for (dx, dy) in [(0.0, 0.7), (0.7, 0.0), (-0.7, 0.0), (0.0, -0.7)] {
         draw_txt(ctx, &formats.home_track, &label, RectF { x: title.x + dx, y: title.y + dy, ..title },
@@ -471,7 +472,9 @@ fn paint_player(
     }
     let time_fg = d2d_color(palette.text, palette.t3 * alpha);
     let times = RectF { y: layout.seek.y + 13.0, h: 14.0, ..layout.seek };
-    let position = view.position.map(format_time).unwrap_or_else(|| "--:--".into());
+    let position = view.position.map(|pos| {
+        if view.position_estimated { format!("≈{}", format_time(pos)) } else { format_time(pos) }
+    }).unwrap_or_else(|| "--:--".into());
     draw_txt(ctx, &formats.home_number, &position, times, time_fg, DWRITE_TEXT_ALIGNMENT_LEADING);
     if view.duration > 0.0 {
         draw_txt(ctx, &formats.home_number, &format_time(view.duration), times, time_fg,

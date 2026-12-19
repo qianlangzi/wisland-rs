@@ -32,6 +32,26 @@ use crate::placement::Placement;
 use crate::settings_panel::SettingsPanel;
 use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 
+// Keep the playing contour visible on quiet outputs and devices without a
+// usable meter. The volume controls and equalizer still use the real signal.
+fn music_wave_level(peak: f32) -> f32 {
+    0.30 + 0.37 * peak.sqrt()
+}
+
+#[test]
+fn playing_wave_moves_even_without_a_meter_and_respects_quiet_motion() {
+    let mut geom = IslandGeometry::default();
+    let flat = geom.build_paths();
+    geom.music_wave = Some((music_wave_level(0.), 0.));
+    let first = geom.build_paths();
+    geom.music_wave = Some((music_wave_level(0.), 0.2));
+    assert_ne!(first, flat);
+    assert_ne!(geom.build_paths(), first);
+    assert!(music_wave_level(0.2) > music_wave_level(0.));
+    geom.motion_mode = MotionMode::Quiet;
+    assert_eq!(geom.build_paths(), flat);
+}
+
 pub(crate) enum ActiveSlider {
     Volume(RectF),
     Brightness(RectF),
@@ -96,6 +116,8 @@ pub(crate) struct AppState<'a> {
     pub(crate) lyrics_service: Option<Arc<LyricsService>>,
     pub(crate) lyrics_job: Option<tokio::task::JoinHandle<()>>,
     pub(crate) lyrics_track: Option<Arc<LyricsTrack>>,
+    pub(crate) track_details: wisland_services::lyrics::TrackDetails,
+    pub(crate) details_job: Option<tokio::task::JoinHandle<()>>,
     pub(crate) lyric_key: Option<TrackKey>,
     pub(crate) lyric_generation: u64,
     pub(crate) retry_lyrics: Instant,
@@ -1142,7 +1164,7 @@ impl AppState<'_> {
         && !self.geom.expanded
         && self.compact.mode == CompactViewMode::Media
         && self.compact.media_playing)
-        .then_some((peak_now, self.compact.anim_time_s));
+        .then_some((music_wave_level(peak_now), self.compact.anim_time_s));
     if mini_active && self.geom.motion_mode != MotionMode::Quiet {
         self.dirty = true;
     }
