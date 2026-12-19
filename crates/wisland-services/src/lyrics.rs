@@ -140,21 +140,27 @@ impl TrackKey {
 const CACHE_CAPACITY: usize = 128;
 
 #[derive(Default)]
-struct TrackCache {
-    tracks: HashMap<TrackKey, Arc<LyricsTrack>>,
+struct TrackCache<T, const CAP: usize> {
+    tracks: HashMap<TrackKey, T>,
     recency: VecDeque<TrackKey>,
 }
 
-impl TrackCache {
+impl<T: Clone, const CAP: usize> TrackCache<T, CAP> {
+    fn get(&mut self, key: &TrackKey) -> Option<T> {
+        let value = self.tracks.get(key)?.clone();
+        self.touch(key);
+        Some(value)
+    }
+
     fn touch(&mut self, key: &TrackKey) {
         self.recency.retain(|entry| entry != key);
         self.recency.push_back(key.clone());
     }
 
-    fn insert(&mut self, key: TrackKey, track: Arc<LyricsTrack>) {
+    fn insert(&mut self, key: TrackKey, track: T) {
         self.touch(&key);
         self.tracks.insert(key, track);
-        if self.tracks.len() > CACHE_CAPACITY
+        if self.tracks.len() > CAP
             && let Some(oldest) = self.recency.pop_front()
         {
             self.tracks.remove(&oldest);
@@ -175,7 +181,8 @@ pub struct LyricsService {
     client: Client,
     sources: Vec<Source>,
     custom_url: String,
-    cache: Mutex<TrackCache>,
+    cache: Mutex<TrackCache<Arc<LyricsTrack>, CACHE_CAPACITY>>,
+    details: Mutex<TrackCache<TrackDetails, 16>>,
 }
 
 impl LyricsService {
@@ -204,6 +211,7 @@ impl LyricsService {
             sources,
             custom_url: custom_url.trim().into(),
             cache: Mutex::default(),
+            details: Mutex::default(),
         }
     }
 
@@ -235,8 +243,7 @@ impl LyricsService {
 
         {
             let mut cache = self.cache.lock().unwrap();
-            if let Some(track) = cache.tracks.get(&key).cloned() {
-                cache.touch(&key);
+            if let Some(track) = cache.get(&key) {
                 return Some(track);
             }
         }

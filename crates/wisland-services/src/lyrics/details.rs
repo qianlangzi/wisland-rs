@@ -4,10 +4,11 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TrackDetails {
     pub duration_s: f64,
     pub cover: Option<Arc<[u8]>>,
+    picture: Option<Url>,
 }
 
 impl LyricsService {
@@ -20,6 +21,32 @@ impl LyricsService {
         {
             return None;
         }
+        let cached = self.details.lock().ok()?.get(key);
+        let mut details = match cached {
+            Some(hit) => hit,
+            None => {
+                let (duration_s, picture) = self.lookup_details(key).await?;
+                TrackDetails {
+                    duration_s,
+                    picture,
+                    cover: None,
+                }
+            }
+        };
+        if need_cover
+            && details.cover.is_none()
+            && let Some(url) = details.picture.clone()
+        {
+            details.cover = self.album_picture(url).await;
+        }
+        self.details
+            .lock()
+            .ok()?
+            .insert(key.clone(), details.clone());
+        Some(details)
+    }
+
+    async fn lookup_details(&self, key: &TrackKey) -> Option<(f64, Option<Url>)> {
         let keyword = format!("{} {}", key.title, key.artist);
         let result = json(
             self.client
@@ -28,13 +55,7 @@ impl LyricsService {
                 .query(&[("s", keyword.as_str()), ("type", "1"), ("limit", "8")]),
         )
         .await?;
-        let (duration_s, picture) = select_song(&result, key)?;
-        let cover = if need_cover && let Some(url) = picture {
-            self.album_picture(url).await
-        } else {
-            None
-        };
-        Some(TrackDetails { duration_s, cover })
+        select_song(&result, key)
     }
 
     async fn album_picture(&self, url: Url) -> Option<Arc<[u8]>> {
@@ -125,6 +146,28 @@ fn select_song(result: &Value, key: &TrackKey) -> Option<(f64, Option<Url>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn details_lru_reuses_artwork_and_evicts_the_oldest_entry() {
+        let service = LyricsService::new(["netease"]);
+        let key = |n: u32| TrackKey::new("player", &n.to_string(), "artist", "", 0.);
+        let bytes: Arc<[u8]> = Arc::from([1, 2, 3]);
+        for n in 0..16 {
+            service.details.lock().unwrap().insert(
+                key(n),
+                TrackDetails {
+                    duration_s: 200.,
+                    cover: Some(bytes.clone()),
+                    picture: None,
+                },
+            );
+        }
+        let hit = service.player_details(&key(0), true).await.unwrap();
+        assert!(Arc::ptr_eq(&bytes, &hit.cover.unwrap()));
+        let mut cache = service.details.lock().unwrap();
+        cache.insert(key(16), TrackDetails::default());
+        assert!(cache.get(&key(0)).is_some() && cache.get(&key(1)).is_none());
+    }
 
     #[tokio::test]
     #[ignore = "requires live music catalog and artwork endpoints"]
