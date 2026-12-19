@@ -173,7 +173,7 @@ fn sanitize_text(text: &str) -> String {
         regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"<>]+"#).unwrap()
     );
     static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
-        regex::Regex::new(r#"(?i)(?:token|api[_-]?key|secret|passw(?:or)?d|cookie|authorization|auth|signature|key)["']?\s*[:=]|\bbearer\s+"#).unwrap()
+        regex::Regex::new(r#"(?i)\b(?:token|api[_-]?key|secret|passw(?:or)?d|cookie|authorization|auth|signature|key)["']?\s*[:=]|\bbearer\s+"#).unwrap()
     );
     let clean = URL.replace_all(text, "[URL]");
     // Omit the whole affected line: quoted values and headers can contain spaces.
@@ -271,11 +271,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wisland-report-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(logs_dir(&dir)).unwrap();
         fs::write(logs_dir(&dir).join("wisland.log"),
-            "normal line\nGET https://example.org/?token=LEAK1\nAuthorization: Bearer LEAK2\napi_key = LEAK3").unwrap();
+            "normal line hotkey=Ctrl+Alt+I page_key=home\nGET https://example.org/?token=LEAK1\nAuthorization: Bearer LEAK2\napi_key = LEAK3\nkey=LEAK6").unwrap();
         let mut cfg = Config::default();
         cfg.set("media.lyrics_custom_url", json!("https://me:LEAK4@example.org/?key=LEAK5"));
         let report = fs::read_to_string(export_diagnostics(&cfg, &dir).unwrap()).unwrap();
-        assert!(report.contains("normal line") && !report.contains("LEAK"));
+        assert!(report.contains("normal line hotkey=Ctrl+Alt+I page_key=home") && !report.contains("LEAK"));
         fs::remove_dir_all(dir).unwrap();
     }
 

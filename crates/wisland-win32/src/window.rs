@@ -1483,7 +1483,7 @@ mod tests {
 
     #[test]
     fn wm_char_combines_surrogates_across_pumps() {
-        let panel = IslandWindow::new_panel(800., 540., "unicode test").unwrap();
+        let panel = IslandWindow::new_panel(80., 60., "unicode test").unwrap();
         let mut text = String::new();
         for unit in "A𠮷😄中".encode_utf16() {
             unsafe { SendMessageW(panel.state.hwnd.get(), WM_CHAR, WPARAM(unit as usize), LPARAM(1)); }

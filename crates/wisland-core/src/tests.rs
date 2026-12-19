@@ -103,6 +103,8 @@ fn config_recovers_from_missing_corrupt_and_non_object_json() {
         recovered.set("island.theme", json!("sky"));
         assert!(recovered.save(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        recovered.replace_file(&path).unwrap();
+        assert_eq!(Config::read(&path).unwrap().get_str("island.theme"), Some("sky"));
     }
     let mut config = Config::default();
     config.set("island.blur_fps", json!("fast"));

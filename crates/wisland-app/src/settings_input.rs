@@ -1131,7 +1131,7 @@ pub fn apply(
 ) -> Result<Config, String> {
     let next = draft.candidate(config);
     validate(&next, config)?;
-    if &next == config {
+    if !draft.replace && &next == config {
         return Ok(next);
     }
     let changed: Vec<_> = HOTKEYS
@@ -1150,8 +1150,12 @@ pub fn apply(
             }
         }
         let save = || {
-            next.save(path)
-                .map_err(|error| format!("设置保存失败：{error}"))
+            let res = if draft.replace {
+                next.replace_file(path)
+            } else {
+                next.save(path)
+            };
+            res.map_err(|error| format!("设置保存失败：{error}"))
         };
         let connects = |config: &Config| {
             config

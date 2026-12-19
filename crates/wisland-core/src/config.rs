@@ -101,6 +101,11 @@ impl Config {
         write_json_atomic(path, &self.0)
     }
 
+    /// Explicitly overwrites the target file (used for user-confirmed reset or import).
+    pub fn replace_file(&self, path: &Path) -> Result<(), ConfigError> {
+        write_json_atomic(path, &self.0)
+    }
+
     pub fn raw(&self) -> &Value {
         &self.0
     }

@@ -984,6 +984,14 @@ impl AppState<'_> {
                         self.expanded.pointer_down = false;
                         self.pointer_press = None;
                         self.window.release_mouse_capture();
+                        if self.geom.expanded
+                            && self.isl_cfg.expand_mode == "hover"
+                            && !self.expanded.translate.editing
+                            && !self.expanded.knowledge_search_open
+                            && !self.placement.to_client(&self.geom).hit_test(logical)
+                        {
+                            self.hover_leave_at = Some(now);
+                        }
                     } else if let Some(slider) = self.active_slider.as_ref() {
                         match slider {
                             crate::frame_loop::ActiveSlider::MediaSeek { track, generation } => {
@@ -1177,12 +1185,13 @@ impl AppState<'_> {
                 if let Some(slider) = self.active_slider.take() {
                     self.pointer_press = None;
                     self.window.release_mouse_capture();
+                    let local = self.placement.to_client(&self.geom);
                     if let crate::frame_loop::ActiveSlider::MediaSeek { track, generation } = slider {
                         self.expanded.home.seek_preview = None;
                         self.expanded.home.pressed = None;
                         self.expanded.home.hover = None;
                         self.dirty = true;
-                        let body = body_bounds(&self.placement.to_client(&self.geom));
+                        let body = body_bounds(&local);
                         if self.geom.expanded && !self.fs_hidden
                             && let Some(ratio) = seek_ratio(&self.expanded, body, track, logical, generation, self.lyric_generation)
                         {
@@ -1194,6 +1203,14 @@ impl AppState<'_> {
                                 ratio,
                             });
                         }
+                    }
+                    if self.geom.expanded
+                        && self.isl_cfg.expand_mode == "hover"
+                        && !self.expanded.translate.editing
+                        && !self.expanded.knowledge_search_open
+                        && !local.hit_test(logical)
+                    {
+                        self.hover_leave_at = Some(now);
                     }
                     continue;
                 }
