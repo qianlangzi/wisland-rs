@@ -312,7 +312,13 @@ impl SettingsPanel {
                     }
                     self.dirty = true;
                 }
-                WinEvent::MouseWheel { delta, logical } if logical.x >= SETTINGS_SIDE_W => {
+                WinEvent::MouseWheel { delta, logical } if logical.x < SETTINGS_SIDE_W => {
+                    let max = layout_settings_hit_zones(bounds, &self.view).max_category_offset;
+                    self.view.category_offset = self.view.category_offset.min(max)
+                        .saturating_add_signed(-delta.signum() as isize).min(max);
+                    self.dirty = true;
+                }
+                WinEvent::MouseWheel { delta, .. } => {
                     let zones = layout_settings_hit_zones(bounds, &self.view);
                     if delta > 0.0 {
                         self.view.row_offset = self.view.row_offset.saturating_sub(1);
@@ -539,6 +545,9 @@ impl SettingsPanel {
 
     fn sync(&mut self, config: &Config) {
         settings_input::sync(Some(&self.draft), config, &mut self.view);
+        if self.view.search_focused {
+            self.view.category_offset = 0;
+        }
         self.view.row_offset = self
             .view
             .row_offset

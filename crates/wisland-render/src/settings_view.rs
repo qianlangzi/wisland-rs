@@ -121,6 +121,7 @@ pub struct SettingsViewState {
     pub category_idx: usize,
     pub rows: Vec<SettingRowView>,
     pub row_offset: usize,
+    pub category_offset: usize,
     pub modified: bool,
     pub status: String,
     pub search: String,
@@ -145,6 +146,7 @@ impl Default for SettingsViewState {
             category_idx: 0,
             rows: Vec::new(),
             row_offset: 0,
+            category_offset: 0,
             modified: false,
             status: String::new(),
             search: String::new(),
@@ -172,6 +174,7 @@ struct VisibleRow {
 
 #[derive(Clone, Debug, Default)]
 pub struct SettingsHitZones {
+    pub max_category_offset: usize,
     pub close_btn: Option<RectF>,
     pub cancel_btn: Option<RectF>,
     pub apply_btn: Option<RectF>,
@@ -279,10 +282,17 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
     };
 
     let query = state.search.trim().to_lowercase();
-    let show_sections = query.is_empty();
     let mut nav_y = w.y + HEADER + 54.0;
-    // Keep all sections reachable down to the 540 DIP minimum panel height.
-    let step = ((w.h - 200.0) / SETTINGS_CATEGORIES.len() as f32).clamp(24.0, 38.0);
+    let count = SETTINGS_CATEGORIES.len();
+    let available = (bottom - nav_y - 12.0).max(0.0);
+    let headers = CATEGORY_SECTIONS.len() as f32 * 32.0 - 10.0;
+    let show_sections = query.is_empty() && available >= headers + count as f32 * 24.0;
+    let space = available - if show_sections { headers } else { 0.0 };
+    let step = (space / count as f32).clamp(24.0, 38.0);
+    let visible = ((space + 2.0) / 24.0).floor() as usize;
+    let matches_count = state.matched_categories.as_ref().map_or(count, Vec::len);
+    zones.max_category_offset = matches_count.saturating_sub(visible);
+    let mut skip = state.category_offset.min(zones.max_category_offset);
     let item_h = step - 2.0;
     for (i, &(key, title, _, _)) in SETTINGS_CATEGORIES.iter().enumerate() {
         let matches = if let Some(matched) = &state.matched_categories {
@@ -293,6 +303,10 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
             })
         };
         if !matches {
+            continue;
+        }
+        if skip > 0 {
+            skip -= 1;
             continue;
         }
         if show_sections
@@ -308,7 +322,7 @@ pub fn layout_settings_hit_zones(w: RectF, state: &SettingsViewState) -> Setting
             ));
             nav_y += 22.0;
         }
-        if nav_y + item_h <= bottom - 12.0 {
+        if nav_y + item_h <= bottom - 12.0 + 0.01 {
             zones
                 .categories
                 .push((i, rect(w.x + 12.0, nav_y, SETTINGS_SIDE_W - 24.0, item_h)));
@@ -1212,6 +1226,21 @@ fn draw_txt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_sidebar_reaches_every_category() {
+        for h in [690., 540., 520., 485.5, 453.5, 350.] {
+            let mut state = SettingsViewState::default();
+            let bounds = rect(0., 0., 910., h);
+            let first = layout_settings_hit_zones(bounds, &state);
+            if h >= 453.5 {
+                assert_eq!(first.categories.len(), SETTINGS_CATEGORIES.len());
+            }
+            state.category_offset = first.max_category_offset;
+            let last = layout_settings_hit_zones(bounds, &state);
+            assert_eq!(last.categories.last().unwrap().0, SETTINGS_CATEGORIES.len()-1);
+        }
+    }
 
     #[test]
     fn narrow_panel_keeps_all_categories_and_wrapped_row_targets() {
