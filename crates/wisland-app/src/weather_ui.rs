@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use wisland_core::config::Config;
 use wisland_render::{
     CompactRenderState, ExpandedRenderState, WeatherCityView, WeatherDayView, WeatherHourView,
-    WeatherPageView,
+    WeatherPageView, format_temperature as temperature,
 };
 use wisland_services::weather::{
     FORECAST_FIELDS, WeatherForecast, WeatherIcon, WeatherReport, local_time, parse_openweather,
@@ -421,11 +421,6 @@ fn wind_direction(degrees: f64) -> &'static str {
         "西风",
         "西北风",
     ][((degrees + 22.5).rem_euclid(360.0) / 45.0) as usize]
-}
-
-fn temperature(value: f64) -> String {
-    // Suppress a negative zero after rounding.
-    format!("{}°", value.round_ties_even() as i32)
 }
 
 pub fn report_view(city: &str, report: WeatherReport) -> WeatherPageView {

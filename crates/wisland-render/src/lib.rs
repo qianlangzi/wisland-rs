@@ -210,5 +210,6 @@ mod tests {
 }
 
 pub use weather_view::{
+    temperature as format_temperature,
     WeatherAction, WeatherCityView, WeatherDayView, WeatherHourView, WeatherPageView,
 };

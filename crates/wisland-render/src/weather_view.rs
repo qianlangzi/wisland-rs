@@ -14,6 +14,16 @@ use crate::{
     pages_m4::{draw_txt, fill_circle, fill_rr, fill_rr_linear_grad},
 };
 
+pub fn temperature(value: f64) -> String {
+    format!("{}°", value.round_ties_even() as i32)
+}
+
+#[test]
+fn temperature_rounds_without_negative_zero() {
+    for value in [-0.5, -0.3, 0., 0.3] { assert_eq!(temperature(value), "0°"); }
+    assert_eq!(temperature(-0.6), "-1°");
+}
+
 #[derive(Clone, Debug)]
 pub struct WeatherHourView {
     pub hour: String,
@@ -335,7 +345,7 @@ pub(crate) fn paint_weather_page(
                 draw_txt(
                     ctx,
                     &f.weather_number,
-                    &format!("{temp:.0}°"),
+                    &temperature(temp),
                     area,
                     fg,
                     DWRITE_TEXT_ALIGNMENT_TRAILING,
