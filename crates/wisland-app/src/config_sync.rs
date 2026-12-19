@@ -842,12 +842,9 @@ impl AppState<'_> {
                     );
                 }
             }
-            if changed("island.compact_view") {
+            if changed("island.compact_view") || changed("island.auto_cycle_s") {
                 self.base_view = compact_view(&next.compact_view);
-                self.suppress_media_auto_show = true;
-                self.last_cycle = now;
-            }
-            if changed("island.auto_cycle_s") {
+                self.wheel_view = None;
                 self.last_cycle = now;
             }
             self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);

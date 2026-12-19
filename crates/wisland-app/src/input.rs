@@ -486,21 +486,13 @@ impl AppState<'_> {
                 ) {
                     previous
                 } else {
-                    self.base_view
+                    self.wheel_view.map_or(self.base_view, |(view, _)| view)
                 };
-                self.base_view = cycle_compact_view(selected, delta < 0.0);
-                self.suppress_media_auto_show = true;
+                // Browse without changing the saved preference or the rotation base.
+                let temporary = cycle_compact_view(selected, delta < 0.0);
+                let seconds = if self.auto_cycle_s == 0 { 15 } else { self.auto_cycle_s.min(15) };
+                self.wheel_view = Some((temporary, now + Duration::from_secs(seconds)));
                 self.last_cycle = now;
-                let key = match self.base_view {
-                    CompactViewMode::Media => "music",
-                    CompactViewMode::Pet => "pet",
-                    CompactViewMode::Monitor => "monitor",
-                    _ => "clock",
-                };
-                self.config.set("island.compact_view", serde_json::json!(key));
-                if let Err(error) = self.config.save(&self.config_path) {
-                    warn!(%error,"could not save compact view");
-                }
                 if self.geom.motion_mode != MotionMode::Quiet {
                     self.compact.switch_from = Some(previous);
                     self.compact.switch_direction = delta.signum();

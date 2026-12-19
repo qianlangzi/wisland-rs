@@ -609,7 +609,6 @@ fn main() {
     let stock_wheel_remainder = 0.0_f32;
     let market_wheel_remainder = 0.0_f32;
     let compact_switch_at = None;
-    let suppress_media_auto_show = false;
     let resume_until: Option<Instant> = None;
     let flash_processes = extract_flash_processes(&config);
     let last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
@@ -795,7 +794,7 @@ fn main() {
         stock_wheel_remainder,
         market_wheel_remainder,
         compact_switch_at,
-        suppress_media_auto_show,
+        wheel_view: None,
         resume_until,
         flash_processes,
         last_flash_by_kind,

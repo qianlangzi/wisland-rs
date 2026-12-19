@@ -54,6 +54,26 @@ fn playing_wave_moves_even_without_a_meter_and_respects_quiet_motion() {
     assert_eq!(geom.build_paths(), flat);
 }
 
+fn next_auto_view(current: CompactViewMode, default: CompactViewMode, has_track: bool) -> CompactViewMode {
+    use CompactViewMode::*;
+    match (current, default) {
+        (Clock, _) => Pet,
+        (Pet, Monitor) => Monitor,
+        (Pet, Media) if has_track => Media,
+        _ => Clock,
+    }
+}
+
+#[test]
+fn rotation_escapes_monitor_and_skips_empty_media() {
+    use CompactViewMode::*;
+    assert_eq!(next_auto_view(Monitor, Monitor, false), Clock);
+    assert_eq!(next_auto_view(Media, Media, false), Clock);
+    assert_eq!(next_auto_view(Clock, Pet, false), Pet);
+    assert_eq!(next_auto_view(Pet, Media, false), Clock);
+    assert_eq!(next_auto_view(Pet, Monitor, true), Monitor);
+}
+
 pub(crate) enum ActiveSlider {
     Volume(RectF),
     Brightness(RectF),
@@ -220,7 +240,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) stock_wheel_remainder: f32,
     pub(crate) market_wheel_remainder: f32,
     pub(crate) compact_switch_at: Option<Instant>,
-    pub(crate) suppress_media_auto_show: bool,
+    pub(crate) wheel_view: Option<(CompactViewMode, Instant)>,
     pub(crate) resume_until: Option<Instant>,
     pub(crate) flash_processes: BTreeMap<String, ToastApp>,
     pub(crate) last_flash_by_kind: BTreeMap<String, Instant>,
@@ -981,20 +1001,20 @@ impl AppState<'_> {
         }
     }
 
-    if self.auto_cycle_s > 0
+    if self.wheel_view.is_some_and(|(_, until)| now >= until) {
+        self.wheel_view = None;
+        self.last_cycle = now;
+        self.dirty = true;
+    }
+    if self.wheel_view.is_none() && self.auto_cycle_s > 0
         && !self.geom.expanded
         && !self.passthrough
         && now.duration_since(self.last_cycle) >= Duration::from_secs(self.auto_cycle_s)
     {
         self.last_cycle = now;
-        if matches!(self.base_view, CompactViewMode::Clock | CompactViewMode::Pet) {
-            self.base_view = if self.base_view == CompactViewMode::Clock {
-                CompactViewMode::Pet
-            } else {
-                CompactViewMode::Clock
-            };
-            self.dirty = true;
-        }
+        self.base_view = next_auto_view(self.base_view, crate::input::compact_view(&self.isl_cfg.compact_view),
+            !self.compact.media_title.is_empty());
+        self.dirty = true;
     }
 
     if self.clipboard_copied_until.is_some_and(|until| now >= until) {
@@ -1029,8 +1049,9 @@ impl AppState<'_> {
         CompactViewMode::Activity
     } else {
         self.activity_open_path = None;
-        if self.media_auto_show
-            && !self.suppress_media_auto_show
+        if let Some((temporary, _)) = self.wheel_view {
+            temporary
+        } else if self.media_auto_show
             && (self.compact.media_playing
                 || (self.compact.mode == CompactViewMode::Media
                     && (play_zone_hover

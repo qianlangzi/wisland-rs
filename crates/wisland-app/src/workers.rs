@@ -703,8 +703,8 @@ impl AppState<'_> {
         self.compact.media_playing = playing;
         self.expanded.home.media_playing = playing;
         self.media_timeline.set_playing(playing, now);
+        self.wheel_view = None;
         if playing {
-            self.suppress_media_auto_show = false;
             self.resume_until = None;
         } else {
             self.resume_until = Some(now + Duration::from_secs(6));
@@ -1292,12 +1292,10 @@ impl AppState<'_> {
                     sampled, m.playing, m.app_id.eq_ignore_ascii_case("cloudmusic.exe"),
                 );
                 let was_playing = self.compact.media_playing;
-                if m.playing
-                    && (!was_playing
-                        || self.compact.media_title != m.title
-                        || self.media_app_id != m.app_id)
+                if was_playing != m.playing || (m.playing
+                    && (self.compact.media_title != m.title || self.media_app_id != m.app_id))
                 {
-                    self.suppress_media_auto_show = false;
+                    self.wheel_view = None;
                 }
                 if self.media_app_id != m.app_id || self.compact.media_title != m.title {
                     self.resume_until = None;
