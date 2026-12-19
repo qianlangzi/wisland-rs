@@ -225,7 +225,8 @@
     "hardware_capsules": true
   },
   "updates": {
-    "github_repo": "qianlangzi/wisland-rs"
+    "github_repo": "qianlangzi/wisland-rs",
+    "mirror_url": "http://8.160.161.158/wisland"
   },
   "clash": {
     "config_dir": "%APPDATA%/io.github.clash-verge-rev.clash-verge-rev",

@@ -3,17 +3,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod mirror;
+pub use mirror::check_release;
+mod transfer;
+pub use transfer::{download_and_stage_update, download_with_source};
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const EXPECTED_ASSET_NAME: &str = "wisland-app.exe";
 const MIN_BINARY_BYTES: u64 = 1_000_000;
+const AGENT: &str = concat!("Wisland/", env!("CARGO_PKG_VERSION"), " (Windows x64)");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateInfo {
     pub version: String,
     pub url: String,
     pub download_url: String,
+    pub alternate_url: Option<String>,
     pub sha256: Option<String>,
     pub size: Option<u64>,
     pub notes: String,
@@ -117,7 +124,7 @@ async fn check_github_release_redirect(repo: &str) -> Result<(String, String), S
     let url = format!("https://github.com/{repo}/releases/latest");
     let resp = crate::shared_http_client()
         .get(&url)
-        .header("User-Agent", concat!("wisland/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", AGENT)
         .send()
         .await
         .map_err(|e| format!("检查更新失败：{}", e.without_url()))?;
@@ -139,7 +146,7 @@ pub async fn check_github_release(
     let api_result = crate::shared_http_client()
         .get(&url)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", concat!("wisland/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", AGENT)
         .send()
         .await;
     let (tag, html_url, download_url, sha256, size, notes) = match api_result {
@@ -195,6 +202,7 @@ pub async fn check_github_release(
             version: tag,
             url: html_url,
             download_url,
+            alternate_url: None,
             sha256,
             size,
             notes,
@@ -233,102 +241,6 @@ fn hex_lower(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
-}
-
-/// Downloads the updated binary to `<current_exe>.new`, streams progress, and validates
-/// PE header (`MZ`), minimum size, and optional SHA-256 digest before returning the staged path.
-pub async fn download_and_stage_update<F>(
-    info: &UpdateInfo,
-    mut on_progress: F,
-) -> Result<PathBuf, String>
-where
-    F: FnMut(u64, Option<u64>),
-{
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("无法定位当前程序路径：{e}"))?;
-    let (staged_path, _) = staging_paths(&current_exe);
-
-    let mut file = File::create(&staged_path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            "当前安装目录无写入权限，请以管理员身份运行或手动替换更新".to_owned()
-        } else {
-            format!("创建更新临时文件失败：{e}")
-        }
-    })?;
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("初始化下载客户端失败：{e}"))?;
-
-    let mut resp = client
-        .get(&info.download_url)
-        .header("User-Agent", concat!("wisland/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await
-        .map_err(|e| {
-            let _ = fs::remove_file(&staged_path);
-            format!("下载更新失败：{}", e.without_url())
-        })?;
-
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        let _ = fs::remove_file(&staged_path);
-        return Err(format!("下载更新包失败（HTTP {code}）"));
-    }
-
-    let total = resp.content_length().or(info.size);
-    let mut downloaded: u64 = 0;
-    let mut hasher = Sha256::new();
-    let mut header = [0u8; 2];
-    let mut header_len = 0usize;
-    let mut last_report = std::time::Instant::now()
-        .checked_sub(std::time::Duration::from_secs(1))
-        .unwrap_or_else(std::time::Instant::now);
-
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        let _ = fs::remove_file(&staged_path);
-        format!("下载中断：{}", e.without_url())
-    })? {
-        if header_len < 2 {
-            let take = (2 - header_len).min(chunk.len());
-            header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
-            header_len += take;
-        }
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|e| {
-            let _ = fs::remove_file(&staged_path);
-            format!("写入更新文件失败：{e}")
-        })?;
-        downloaded += chunk.len() as u64;
-        if last_report.elapsed() >= std::time::Duration::from_millis(80)
-            || total.is_some_and(|t| downloaded >= t)
-        {
-            last_report = std::time::Instant::now();
-            on_progress(downloaded, total);
-        }
-    }
-    file.flush().map_err(|e| {
-        let _ = fs::remove_file(&staged_path);
-        format!("写入更新文件失败：{e}")
-    })?;
-    drop(file);
-
-    if downloaded < MIN_BINARY_BYTES || header_len < 2 || &header != b"MZ" {
-        let _ = fs::remove_file(&staged_path);
-        return Err("下载的文件不是有效的可执行程序，已取消更新".into());
-    }
-
-    if let Some(expected) = &info.sha256 {
-        let actual = hex_lower(&hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(&staged_path);
-            return Err("更新包 SHA-256 校验失败，已自动清理并取消更新".into());
-        }
-    }
-
-    Ok(staged_path)
 }
 
 /// Atomically swaps `<current_exe>` with `staged_path` (renaming the running exe to `.old`,

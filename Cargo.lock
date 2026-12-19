@@ -2529,6 +2529,7 @@ dependencies = [
  "flate2",
  "regex",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
