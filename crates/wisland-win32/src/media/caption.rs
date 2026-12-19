@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    IsWindowVisible, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -68,16 +68,27 @@ impl Player {
         Some((title.to_owned(), artist.to_owned()))
     }
 
+    fn owns(self, hwnd: HWND) -> bool {
+        (unsafe { IsWindow(hwnd).as_bool() })
+            && crate::notify::exe_name_of_hwnd(hwnd.0 as isize) == self.exe
+    }
+
     fn read(self, hwnd: HWND) -> Option<(String, String)> {
         unsafe {
-            if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
-                || !(5..512).contains(&GetWindowTextLengthW(hwnd))
-                || crate::notify::exe_name_of_hwnd(hwnd.0 as isize) != self.exe
-            {
+            if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+                return None;
+            }
+            // Same-process GetWindowTextW can synchronously message our UI thread.
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() {
                 return None;
             }
             let mut buf = [0u16; 513];
             let len = GetWindowTextW(hwnd, &mut buf) as usize;
+            if !(5..512).contains(&len) || !buf[..len].windows(3).any(|s| s == [32, 45, 32]) {
+                return None;
+            }
             self.parse(&String::from_utf16_lossy(&buf[..len]))
         }
     }
@@ -93,9 +104,11 @@ impl Captions {
     pub fn track(&mut self, app: &str) -> Option<(String, String)> {
         let player = player(app)?;
         if let Some(hwnd) = self.window
-            && let Some(track) = player.read(hwnd)
+            && player.owns(hwnd)
         {
-            return Some(track);
+            // A temporary app-only caption between tracks isn't a failed search.
+            // Keep polling this HWND without installing the enumeration cooldown.
+            return player.read(hwnd);
         }
         if self
             .miss
@@ -109,7 +122,9 @@ impl Captions {
         }
         unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> BOOL {
             let search = unsafe { &mut *(context.0 as *mut Search) };
-            if let Some(track) = search.player.read(hwnd) {
+            if let Some(track) = search.player.read(hwnd)
+                && search.player.owns(hwnd)
+            {
                 // Minimized and tray-only players can still have a valid caption.
                 search.found = Some((hwnd, track));
                 return (!unsafe { IsWindowVisible(hwnd) }.as_bool()).into();

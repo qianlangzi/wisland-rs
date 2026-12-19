@@ -646,7 +646,9 @@ mod tests {
         };
         media.complete_output(&mut output, true);
         assert!(output.supports_lyrics());
-        assert!(output.title == native.title && output.artist == native.artist);
+        // KuGou's caption lists collaborators while SMTC may report only the lead.
+        assert!(output.title == native.title);
+        assert!(output.artist == native.artist || output.artist.split('、').next() == Some(native.artist.as_str()));
         assert!(output.position_known && output.duration_s > 0.);
         assert!(!output.can_seek && !output.can_play_pause);
     }
