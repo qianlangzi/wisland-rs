@@ -136,7 +136,11 @@ impl SettingsPanel {
     }
 
     pub fn poll(&mut self, config: &Config, path: &Path, palette: &Palette) -> Option<PanelAction> {
-        for event in self.window.pump_events() {
+        self.handle_events(self.window.pump_events(), config, path, palette)
+    }
+
+    fn handle_events(&mut self, events: Vec<WinEvent>, config: &Config, path: &Path, palette: &Palette) -> Option<PanelAction> {
+        for event in events {
             let bounds = self.bounds();
             match event {
                 WinEvent::DpiChanged { .. } | WinEvent::Resized => {
@@ -368,9 +372,12 @@ impl SettingsPanel {
                         self.dirty = true;
                         continue;
                     }
+                    // A failed save leaves a modified draft. It must not consume
+                    // subsequent clicks needed to correct the invalid field.
+                    let was_editing = self.view.editing.is_some();
                     if !self.finish_edit(config) {
                         continue;
-                    } else if self.draft.modified() {
+                    } else if was_editing && self.draft.modified() {
                         // Commit any finished inline edit immediately.
                         return Some(PanelAction::Save);
                     } else if zones.hit_apply(logical) && zones.hit_apply(start) {
@@ -530,5 +537,44 @@ impl SettingsPanel {
             .row_offset
             .min(self.view.rows.len().saturating_sub(1));
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wisland_core::theme::{ThemeMode, ThemeState};
+
+    fn panel(cfg: &Config, category_idx: usize) -> SettingsPanel {
+        let window = IslandWindow::new_layered(SETTINGS_W, SETTINGS_H, "Settings test", true).unwrap();
+        let (w, h) = window.physical_size();
+        let surface = LiquidGlassRenderer::new_layered(window.hwnd(), w, h, "").unwrap();
+        let mut panel = SettingsPanel {
+            window, surface, _composition: None, draft: Draft::new(cfg),
+            view: SettingsViewState { category_idx, ..Default::default() },
+            dirty: true, backdrop_dark: None, pressed: None, select_all: false,
+        };
+        panel.sync(cfg);
+        panel
+    }
+
+    fn click(pt: PointF) -> Vec<WinEvent> {
+        vec![
+            WinEvent::MouseDown { button: MouseButton::Left, logical: pt, screen: pt },
+            WinEvent::MouseUp { button: MouseButton::Left, logical: pt, screen: pt },
+        ]
+    }
+
+    #[test]
+    fn invalid_draft_can_be_edited_again() {
+        let cfg = Config::default();
+        let mut panel = panel(&cfg, 1);
+        panel.draft.config.set("hotkeys.toggle", serde_json::json!("A"));
+        panel.status("invalid".into());
+        let pt = layout_settings_hit_zones(panel.bounds(), &panel.view)
+            .control_rect("hotkeys.toggle").unwrap().center();
+        let theme = ThemeState::new(ThemeMode::Dark);
+        assert!(panel.handle_events(click(pt), &cfg, Path::new(""), theme.palette()).is_none());
+        assert_eq!(panel.view.editing.unwrap().1, "A");
     }
 }
