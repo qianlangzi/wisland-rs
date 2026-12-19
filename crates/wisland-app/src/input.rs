@@ -195,6 +195,42 @@ mod pointer_tests {
     }
 
     #[test]
+    fn compact_pet_face_stays_interactive_while_margins_and_badges_expand() {
+        let now = Instant::now();
+        let mut compact = CompactRenderState {
+            mode: CompactViewMode::Pet,
+            badges: vec!["chat".into()],
+            ..Default::default()
+        };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let (w, h) = compact.size_hint_for_edge(edge);
+            let geom = IslandGeometry::new(RectF { x: 0., y: 0., w: 900., h: 680. }, edge, 0.5, w, h);
+            let body = body_bounds(&geom);
+            let face = compact.pet_center(body, edge);
+            let (margin, badge) = if edge.is_horizontal() {
+                (
+                    PointF::new(body.x + 12.0, body.center().y),
+                    PointF::new(body.x + body.w - 16.0, body.center().y),
+                )
+            } else {
+                (
+                    PointF::new(body.center().x, body.y + 10.0),
+                    PointF::new(body.center().x, body.y + body.h - 14.0),
+                )
+            };
+            let mut since = None;
+            update_compact_hover(&mut compact, &geom, margin, &mut since, now);
+            assert_eq!(since, Some(now), "{edge:?} margin should expand");
+            update_compact_hover(&mut compact, &geom, face, &mut since, now + Duration::from_millis(50));
+            assert_eq!(since, None, "{edge:?} pet face should suppress hover expand");
+            update_compact_hover(&mut compact, &geom, badge, &mut since, now + Duration::from_millis(80));
+            assert!(since.is_some(), "{edge:?} badge area should expand");
+        }
+        let mini = IslandGeometry::new(RectF { x: 0., y: 0., w: 900., h: 680. }, Edge::Top, 0.5, MINI_LENGTH, MINI_DEPTH);
+        assert!(!compact.in_pet_zone(body_bounds(&mini), Edge::Top, body_bounds(&mini).center()));
+    }
+
+    #[test]
     fn hovering_padded_control_cancels_pending_expansion_on_each_edge(){
         let now=Instant::now();
         let mut compact=CompactRenderState{mode:CompactViewMode::Media,media_playing:true,can_play_pause:true,media_title:"video".into(),badges:vec!["chat".into()],..Default::default()};
@@ -330,7 +366,10 @@ pub(crate) fn update_compact_hover(
     enter: &mut Option<Instant>,
     now: Instant,
 ) {
-    if compact.in_play_zone(body_bounds(local), local.edge, point) {
+    let body = body_bounds(local);
+    if compact.in_play_zone(body, local.edge, point)
+        || compact.in_pet_zone(body, local.edge, point)
+    {
         *enter = None;
     } else {
         enter.get_or_insert(now);
@@ -961,6 +1000,13 @@ impl AppState<'_> {
                         self.compact.play_pressed=true;
                         self.dirty=true;
                     }
+                    let compact_pet = !self.geom.expanded
+                        && !(self.minimized_for_maximize && !self.show_normal_compact)
+                        && self.compact.in_pet_zone(body_bounds(&local), local.edge, logical);
+                    if compact_pet != self.compact.pet_pressed {
+                        self.compact.pet_pressed = compact_pet;
+                        self.dirty = true;
+                    }
                     self.hover_enter_at = None;
                     self.hover_leave_at = None;
                     if self.geom.expanded && self.expanded.active_tab == PageKey::Home {
@@ -1084,6 +1130,9 @@ impl AppState<'_> {
                 }
                 if !left_down && self.geom.mode != IslandMode::Dragging && !self.compact.play_pressed {
                     self.pointer_press = None;
+                    if std::mem::take(&mut self.compact.pet_pressed) {
+                        self.dirty = true;
+                    }
                     if self.expanded.home.pressed.take().is_some() {
                         self.dirty = true;
                     }
@@ -1239,6 +1288,10 @@ impl AppState<'_> {
                     self.compact.play_pressed=false;
                     self.window.release_mouse_capture();
                     self.dirty=true;
+                }
+                let was_pet_pressed = std::mem::take(&mut self.compact.pet_pressed);
+                if was_pet_pressed {
+                    self.dirty = true;
                 }
                 if self.expanded.home.pressed.take().is_some() {
                     self.dirty = true;
@@ -2138,8 +2191,15 @@ impl AppState<'_> {
                     } else if self.minimized_for_maximize && !self.show_normal_compact {
                         self.show_normal_compact = true;
                         self.dirty = true;
+                    } else if was_pet_pressed
+                        && self.compact.in_pet_zone(body_bounds(&local), local.edge, logical)
+                    {
+                        self.pet.tap(now);
+                        self.rotation_elapsed = Duration::ZERO;
+                        self.dirty = true;
                     } else if self.isl_cfg.expand_mode != "never"
                         && !self.compact.in_play_zone(body_bounds(&local), local.edge, logical)
+                        && !self.compact.in_pet_zone(body_bounds(&local), local.edge, logical)
                     {
                         self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
                         self.dirty = true;
@@ -2164,6 +2224,7 @@ impl AppState<'_> {
                     self.dirty = true;
                 }
                 self.dirty |= std::mem::take(&mut self.compact.play_pressed);
+                self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
                 self.pointer_press = None;
                 self.hover_enter_at = None;
                 if self.expanded.home.pressed.take().is_some() {
@@ -2176,6 +2237,7 @@ impl AppState<'_> {
             }
             WinEvent::MouseLeave => {
                 self.dirty|=std::mem::take(&mut self.compact.play_hover);
+                self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
                 self.dirty |= self.expanded.hover_tab.take().is_some();
                 self.dirty |= self.expanded.hover_pos.take().is_some();
                 self.dirty |= std::mem::take(&mut self.expanded.pointer_down);

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use wisland_core::config::Config;
 use wisland_core::shape::PointF;
 use wisland_core::spring::Spring;
-use wisland_render::{CompactRenderState, HomeView, LauncherTileView, PetMood};
+use wisland_render::{LauncherTileView, PetFace, PetMood};
 use wisland_win32::{MediaState, expand_env_vars, launch_app};
 
 const INTERACTIVE_MOODS: [PetMood; 7] = [
@@ -19,6 +19,16 @@ const INTERACTIVE_MOODS: [PetMood; 7] = [
     PetMood::Squint,
 ];
 
+#[derive(Clone, Copy, Default)]
+pub struct PetInput {
+    pub look_px: PointF,
+    pub near: bool,
+    pub pressed: bool,
+    pub compact: bool,
+    pub quiet: bool,
+    pub audio_peak: f32,
+}
+
 pub struct PetController {
     ex: Spring,
     ey: Spring,
@@ -26,8 +36,12 @@ pub struct PetController {
     tired: Spring,
     beat: Spring,
     tap_bounce: Spring,
+    press: Spring,
     mood: PetMood,
-    last_mood: PetMood,
+    choices: [PetMood; INTERACTIVE_MOODS.len()],
+    remaining: usize,
+    next_idle: Instant,
+    idle_until: Option<Instant>,
     near: bool,
     rng_state: u64,
     blink_at: Instant,
@@ -46,10 +60,14 @@ impl PetController {
             tired: Spring::new(0.0, 60.0, 1.0, 0.003),
             beat: Spring::new(0.0, 260.0, 0.55, 0.005),
             tap_bounce: Spring::new(0.0, 320.0, 0.42, 0.005),
+            press: Spring::new(0.0, 550.0, 0.72, 0.005),
             mood: PetMood::Idle,
-            last_mood: PetMood::Idle,
+            choices: INTERACTIVE_MOODS,
+            remaining: 0,
+            next_idle: now + Duration::from_secs(3),
+            idle_until: None,
             near: false,
-            rng_state: 0x9E37_79B9_7F4A_7C15,
+            rng_state: u64::from(Local::now().timestamp_subsec_nanos()),
             blink_at: now + Duration::from_millis(2400),
             last_attention: now,
             surprise_until: None,
@@ -63,18 +81,21 @@ impl PetController {
             .rng_state
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        let choices: Vec<PetMood> = INTERACTIVE_MOODS
-            .into_iter()
-            .filter(|&m| m != self.last_mood)
-            .collect();
-        let idx = ((self.rng_state >> 32) as usize) % choices.len();
-        let picked = choices[idx];
-        self.last_mood = picked;
-        picked
+        // Draw without replacement. At the start of a round the last pick
+        // sits at index zero, so exclude it from the first draw.
+        let start = usize::from(self.remaining == 0 && self.mood != PetMood::Idle);
+        if self.remaining == 0 { self.remaining = self.choices.len(); }
+        let idx = start + ((self.rng_state >> 32) as usize) % (self.remaining - start);
+        self.remaining -= 1;
+        self.choices.swap(idx, self.remaining);
+        self.choices[self.remaining]
     }
 
     pub fn tap(&mut self, now: Instant) {
         self.last_attention = now;
+        self.surprise_until = None;
+        self.idle_until = None;
+        self.next_idle = now + Duration::from_secs(6);
         self.mood = self.next_mood();
         self.near = true;
         self.tap_hold_until = Some(now + Duration::from_millis(1600));
@@ -89,30 +110,30 @@ impl PetController {
         self.tap_bounce.v += 5.0;
     }
 
-    pub fn step(
-        &mut self,
-        now: Instant,
-        dt: f32,
-        look_px: PointF,
-        near: bool,
-        scale: f32,
-        music_playing: bool,
-        audio_peak: f32,
-    ) -> PetFrame {
+    pub fn step(&mut self, now: Instant, dt: f32, input: PetInput) -> PetFace {
+        let PetInput { look_px, near, pressed, compact, quiet, audio_peak } = input;
+        let scale = if compact { 1.0 } else { 2.3 };
         let holding_tap = self.tap_hold_until.is_some_and(|until| now < until);
         if near && !self.near {
             self.mood = self.next_mood();
-        } else if !near && self.near && !holding_tap {
-            self.mood = PetMood::Idle;
+            self.expression.snap(0.2);
         }
-        self.near = near || holding_tap;
+        self.near = near;
         if near {
             self.last_attention = now;
+            self.next_idle = now + Duration::from_secs(5);
+            self.idle_until = None;
+        } else if compact && !quiet && !holding_tap && now >= self.next_idle {
+            self.mood = self.next_mood();
+            self.idle_until = Some(now + Duration::from_millis(2600));
+            self.next_idle = now + Duration::from_secs(6);
         }
 
         let active_mood = if self.surprise_until.is_some_and(|until| now < until) {
             PetMood::Surprise
-        } else if self.near {
+        } else if near || holding_tap
+            || (compact && !quiet && self.idle_until.is_some_and(|until| now < until))
+        {
             self.mood
         } else {
             PetMood::Idle
@@ -146,13 +167,14 @@ impl PetController {
             && now.duration_since(self.last_attention).as_secs_f32() > sleep_delay;
         self.tired.to(if is_tired { 0.55 } else { 0.0 }, None, None);
 
-        if music_playing && audio_peak > 0.05 {
+        if !quiet && audio_peak > 0.05 {
             self.beat
                 .to((audio_peak * 1.4).clamp(0.0, 1.0), Some(260.0), Some(0.55));
         } else {
             self.beat.to(0.0, Some(200.0), Some(0.7));
         }
         self.tap_bounce.to(0.0, Some(320.0), Some(0.42));
+        self.press.to(if pressed && !quiet { 1. } else { 0. }, None, None);
 
         self.ex.step(dt);
         self.ey.step(dt);
@@ -160,6 +182,7 @@ impl PetController {
         self.tired.step(dt);
         self.beat.step(dt);
         self.tap_bounce.step(dt);
+        self.press.step(dt);
 
         let blink_dur = Duration::from_secs_f32(0.16 + 0.18 * self.tired.x.clamp(0.0, 1.0));
         if now >= self.blink_at + blink_dur {
@@ -183,71 +206,16 @@ impl PetController {
             - self.tap_bounce.x * 2.2 * scale;
         let pulse = (elapsed * 7.0).sin();
 
-        PetFrame {
+        PetFace {
             mood: active_mood,
             expression: self.expression.x.clamp(0.0, 1.0),
             look: (self.ex.x.clamp(-1.0, 1.0), self.ey.x.clamp(-1.0, 1.0)),
             blink,
             tired: self.tired.x.clamp(0.0, 1.0),
-            bounce,
-            pulse,
+            bounce: if quiet { 0. } else { bounce },
+            pulse: if quiet { 0. } else { pulse },
+            press: self.press.x.clamp(0., 1.),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct PetFrame {
-    pub mood: PetMood,
-    pub expression: f32,
-    pub look: (f32, f32),
-    pub blink: f32,
-    pub tired: f32,
-    pub bounce: f32,
-    pub pulse: f32,
-}
-
-impl PetFrame {
-    pub fn visibly_differs(self, home: &HomeView) -> bool {
-        self.mood != home.pet_mood
-            || (self.expression - home.pet_expression).abs() >= 0.002
-            || (self.look.0 - home.pet_look.0).abs() >= 0.005
-            || (self.look.1 - home.pet_look.1).abs() >= 0.005
-            || (self.blink - home.pet_blink).abs() >= 0.002
-            || (self.tired - home.pet_tired).abs() >= 0.005
-            || (self.bounce - home.pet_bounce).abs() >= 0.04
-            || (self.mood == PetMood::Love && (self.pulse - home.pet_pulse).abs() >= 0.01)
-    }
-
-    pub fn visibly_differs_compact(self, compact: &CompactRenderState) -> bool {
-        let surprise = if self.mood == PetMood::Surprise {
-            self.expression
-        } else {
-            0.0
-        };
-        (self.look.0 - compact.pet_look.0).abs() >= 0.005
-            || (self.look.1 - compact.pet_look.1).abs() >= 0.005
-            || (self.blink - compact.pet_blink).abs() >= 0.002
-            || (surprise - compact.pet_surprise).abs() >= 0.002
-    }
-
-    pub fn apply_home(self, home: &mut HomeView) {
-        home.pet_mood = self.mood;
-        home.pet_expression = self.expression;
-        home.pet_look = self.look;
-        home.pet_blink = self.blink;
-        home.pet_tired = self.tired;
-        home.pet_bounce = self.bounce;
-        home.pet_pulse = self.pulse;
-    }
-
-    pub fn apply_compact(self, compact: &mut CompactRenderState) {
-        compact.pet_look = self.look;
-        compact.pet_blink = self.blink;
-        compact.pet_surprise = if self.mood == PetMood::Surprise {
-            self.expression
-        } else {
-            0.0
-        };
     }
 }
 
@@ -617,18 +585,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pet_tap_cycles_without_repeating_last_mood() {
+    fn pet_tap_cycles_all_seven_moods_and_supports_press_and_compact_idle() {
         let now = Instant::now();
         let mut pet = PetController::new(now);
         let mut prev = PetMood::Idle;
-        for step in 1..=10 {
-            let t = now + Duration::from_millis(step * 100);
-            pet.tap(t);
-            let frame = pet.step(t, 0.016, PointF::new(0.0, 0.0), true, 2.3, false, 0.0);
-            assert_ne!(frame.mood, PetMood::Idle);
-            assert_ne!(frame.mood, prev);
-            prev = frame.mood;
+        for round in 0..2 {
+            let mut seen = Vec::new();
+            for step in 1..=INTERACTIVE_MOODS.len() as u64 {
+                let t = now + Duration::from_millis((round * 10 + step) * 100);
+                pet.tap(t);
+                let frame = pet.step(t, 0.016, PetInput { near: true, pressed: true, ..Default::default() });
+                assert_ne!(frame.mood, PetMood::Idle);
+                assert_ne!(frame.mood, prev);
+                assert!(frame.press > 0.0);
+                if !seen.contains(&frame.mood) {
+                    seen.push(frame.mood);
+                }
+                prev = frame.mood;
+            }
+            assert_eq!(seen.len(), INTERACTIVE_MOODS.len());
         }
+
+        let mut compact_pet = PetController::new(now);
+        let quiet_face = compact_pet.step(
+            now + Duration::from_secs(4),
+            0.016,
+            PetInput { compact: true, quiet: true, ..Default::default() },
+        );
+        assert_eq!(quiet_face.mood, PetMood::Idle);
+        let lively_face = compact_pet.step(
+            now + Duration::from_secs(4),
+            0.016,
+            PetInput { compact: true, quiet: false, ..Default::default() },
+        );
+        assert_ne!(lively_face.mood, PetMood::Idle);
     }
 
     #[test]

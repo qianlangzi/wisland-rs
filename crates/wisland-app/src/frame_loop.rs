@@ -399,21 +399,6 @@ impl AppState<'_> {
 
 
             let fresh_backdrop = self.drain_async_messages(now);
-    let phase = self.compact.anim_time_s % 4.2;
-    self.compact.pet_blink = if phase > 4.02 {
-        ((phase - 4.02) / 0.09).min(1.0)
-    } else {
-        0.0
-    };
-    self.compact.pet_look = (
-        (self.compact.anim_time_s * 0.45).sin() * 0.65,
-        (self.compact.anim_time_s * 0.3).cos() * 0.4,
-    );
-    if self.compact.pet_surprise > 0.01 {
-        self.compact.pet_surprise = (self.compact.pet_surprise - dt * 0.5).max(0.0);
-    }
-
-
             self.handle_window_events(now);
             self.process_settings_and_weather(now);
             self.tick_and_render(now, dt, fresh_backdrop);
@@ -645,6 +630,7 @@ impl AppState<'_> {
             self.expanded.pointer_down = false;
             self.expanded.home.pressed = None;
             self.compact.play_pressed = false;
+            self.compact.pet_pressed = false;
             self.pointer_press = None;
             self.hover_enter_at = None;
             self.dirty = true;
@@ -652,6 +638,7 @@ impl AppState<'_> {
             if self.geom.mode != IslandMode::Dragging && press.can_start_drag(screen, held) {
                 self.window.set_mouse_capture();
                 self.geom.begin_drag();
+                self.compact.pet_pressed = false;
                 self.hover_enter_at = None;
                 self.hover_leave_at = None;
                 self.dirty = true;
@@ -662,10 +649,9 @@ impl AppState<'_> {
         }
     }
 
-    // The button can move under a stationary pointer when a lyric changes width.
+    // The button or pet face can sit under a stationary pointer without expanding.
     let play_zone_hover = if !self.geom.expanded
         && !(self.minimized_for_maximize && !self.show_normal_compact)
-        && self.compact.mode == CompactViewMode::Media
         && !self.passthrough
         && self.geom.mode == IslandMode::Anchored
         && let Some(p) = IslandWindow::cursor_position()
@@ -676,14 +662,22 @@ impl AppState<'_> {
             (p.y - y as f32) / self.placement.dpi,
         );
         let body = body_bounds(&self.placement.to_client(&self.geom));
-        let in_zone = self.compact.in_play_zone(body, self.geom.edge, point);
-        let over = self.compact.hit_play(body, self.geom.edge, point);
-        self.dirty |= over != self.compact.play_hover;
-        self.compact.play_hover = over;
-        if in_zone || self.compact.play_pressed {
-            self.hover_enter_at = None;
+        if self.compact.mode == CompactViewMode::Media {
+            let in_zone = self.compact.in_play_zone(body, self.geom.edge, point);
+            let over = self.compact.hit_play(body, self.geom.edge, point);
+            self.dirty |= over != self.compact.play_hover;
+            self.compact.play_hover = over;
+            if in_zone || self.compact.play_pressed {
+                self.hover_enter_at = None;
+            }
+            in_zone
+        } else {
+            self.dirty |= std::mem::take(&mut self.compact.play_hover);
+            if self.compact.in_pet_zone(body, self.geom.edge, point) || self.compact.pet_pressed {
+                self.hover_enter_at = None;
+            }
+            false
         }
-        in_zone
     } else {
         self.compact.play_hover = false;
         false
@@ -893,12 +887,6 @@ impl AppState<'_> {
             self.compact.timer = timer_view.clone();
             self.expanded.home.timer = timer_view;
             self.dirty = true;
-        }
-        if self.pomodoro.is_focus_running()
-            && self.expanded.home.pet_mood == wisland_render::PetMood::Idle
-        {
-            self.expanded.home.pet_mood = wisland_render::PetMood::Squint;
-            self.expanded.home.pet_expression = 0.65;
         }
 
         let caps_now = wisland_win32::caps_lock_on();
@@ -1256,19 +1244,19 @@ impl AppState<'_> {
                 (pt.y - origin_y as f32) / self.placement.dpi,
             )
         });
-        let (pet_center, pet_rect, pet_scale) = if self.geom.expanded {
+        let (pet_center, pet_rect, padding) = if self.geom.expanded {
             let zones = layout_expanded_hit_zones(bb, &self.expanded);
             let rect = zones.home.map(|h| h.pet).unwrap_or(bb);
-            (rect.center(), rect, 2.3)
+            (rect.center(), rect, 24.)
         } else {
-            (bb.center(), bb, 1.0)
+            (self.compact.pet_center(bb, self.geom.edge), bb, 40.)
         };
         let (look_px, near) = if let Some(cur) = cursor_local {
             let expanded_rect = RectF {
-                x: pet_rect.x - 24.0,
-                y: pet_rect.y - 24.0,
-                w: pet_rect.w + 48.0,
-                h: pet_rect.h + 48.0,
+                x: pet_rect.x - padding,
+                y: pet_rect.y - padding,
+                w: pet_rect.w + padding * 2.,
+                h: pet_rect.h + padding * 2.,
             };
             (
                 PointF::new(cur.x - pet_center.x, cur.y - pet_center.y),
@@ -1277,23 +1265,23 @@ impl AppState<'_> {
         } else {
             (PointF::new(0.0, 0.0), false)
         };
-        let frame = self.pet.step(
-            now,
-            dt,
+        let mut face = self.pet.step(now, dt, home_state::PetInput {
             look_px,
             near,
-            pet_scale,
-            self.compact.media_playing,
-            peak_now,
-        );
-        let pet_changed = if self.geom.expanded {
-            frame.visibly_differs(&self.expanded.home)
-        } else {
-            frame.visibly_differs_compact(&self.compact)
-        };
+            pressed: self.compact.pet_pressed
+                || self.expanded.home.pressed == Some(wisland_render::HomeTarget::Pet),
+            compact: !self.geom.expanded,
+            quiet: quiet_motion,
+            audio_peak: peak_now,
+        });
+        if self.pomodoro.is_focus_running() && face.mood == wisland_render::PetMood::Idle {
+            face.mood = wisland_render::PetMood::Squint;
+            face.expression = 0.65;
+        }
+        let pet_changed = face.visibly_differs(self.compact.pet);
         if pet_changed {
-            frame.apply_home(&mut self.expanded.home);
-            frame.apply_compact(&mut self.compact);
+            self.expanded.home.pet = face;
+            self.compact.pet = face;
         }
         self.dirty |= pet_changed || progress_changed;
     }

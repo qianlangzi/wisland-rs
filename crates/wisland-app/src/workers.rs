@@ -1546,7 +1546,6 @@ impl AppState<'_> {
                     self.last_flash_by_kind.insert(note.kind.clone(), now);
                     self.breath_started = Some(now);
                     self.breath_until = Some(now + Duration::from_millis(3600));
-                    self.compact.pet_surprise = 1.0;
                     self.activity_until = Some(now + Duration::from_secs(4));
                     self.dirty = true;
                 }

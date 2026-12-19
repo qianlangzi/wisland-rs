@@ -24,7 +24,7 @@ pub use expanded::{
     CardTone, ClipboardCardView, ClipboardTarget, ExpandedHitZones, ExpandedRenderState,
     KnowledgeCardView, PageKey, TranslatePageView, layout_expanded_hit_zones,
 };
-pub use home_view::{HomeLayout, HomeTarget, HomeView, LauncherTileView, PetMood};
+pub use home_view::{HomeLayout, HomeTarget, HomeView, LauncherTileView, PetFace, PetMood};
 pub use pages_m4::{
     ControlAction, ControlsLayout, FundWatchView, M4PagesData, MessageHistoryRow, StockRowView,
     StocksAction, StocksLayout, stock_market_key,

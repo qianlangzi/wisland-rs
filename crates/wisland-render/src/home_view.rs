@@ -38,6 +38,32 @@ pub enum PetMood {
     Surprise,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PetFace {
+    pub mood: PetMood,
+    pub expression: f32,
+    pub look: (f32, f32),
+    pub blink: f32,
+    pub tired: f32,
+    pub bounce: f32,
+    pub pulse: f32,
+    pub press: f32,
+}
+
+impl PetFace {
+    pub fn visibly_differs(self, previous: Self) -> bool {
+        self.mood != previous.mood
+            || (self.expression - previous.expression).abs() >= 0.002
+            || (self.look.0 - previous.look.0).abs() >= 0.005
+            || (self.look.1 - previous.look.1).abs() >= 0.005
+            || (self.blink - previous.blink).abs() >= 0.002
+            || (self.tired - previous.tired).abs() >= 0.005
+            || (self.bounce - previous.bounce).abs() >= 0.04
+            || (self.press - previous.press).abs() >= 0.005
+            || (self.mood == PetMood::Love && (self.pulse - previous.pulse).abs() >= 0.01)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HomeView {
     pub media_title: String,
@@ -53,13 +79,7 @@ pub struct HomeView {
     /// Pointer preview is independent of background playback samples.
     pub seek_preview: Option<f64>,
     pub cover_hover: f32,
-    pub pet_mood: PetMood,
-    pub pet_expression: f32,
-    pub pet_look: (f32, f32),
-    pub pet_blink: f32,
-    pub pet_tired: f32,
-    pub pet_bounce: f32,
-    pub pet_pulse: f32,
+    pub pet: PetFace,
     pub pinned: bool,
     pub passthrough: bool,
     pub muted: bool,
@@ -263,7 +283,9 @@ pub(crate) fn paint_home_page(
     alpha: f32,
 ) {
     paint_player(ctx, formats, images, layout, palette, view, alpha);
-    paint_pet(ctx, formats, layout.pet.center(), palette, view, alpha);
+    let mut center = layout.pet.center();
+    center.y -= 4.;
+    paint_pet(ctx, formats, center, palette, view.pet, 2.3, alpha);
     paint_timer_bar(ctx, formats, layout, palette, view, alpha);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
@@ -673,15 +695,29 @@ fn paint_launchers(
     unsafe { ctx.PopAxisAlignedClip() };
 }
 
-fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, palette: &Palette, view: &HomeView, alpha: f32) {
+pub(crate) fn paint_pet(
+    ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF,
+    palette: &Palette, face: PetFace, s: f32, alpha: f32,
+) {
     use PetMood::*;
     use PathCmd::*;
-    let s = 2.3;
-    let (look_x, look_y) = view.pet_look;
+    let (look_x, look_y) = face.look;
     let x = center.x + look_x * 5.0 * s;
-    let y = center.y - 4.0 + look_y * 3.0 * s + view.pet_bounce;
-    let mood = view.pet_mood;
-    let a = view.pet_expression.clamp(0.0, 1.0);
+    let y = center.y + look_y * 3.0 * s + face.bounce;
+    let mood = face.mood;
+    let a = face.expression.clamp(0.0, 1.0);
+    let press = face.press;
+    let mut original = Matrix3x2::identity();
+    if press > 0.001 {
+        unsafe {
+            ctx.GetTransform(&mut original);
+            let squash = Matrix3x2 {
+                M11: 1.0, M22: 1.0 - press * 0.28, M32: (y * 0.28 + 1.3 * s) * press,
+                ..Default::default()
+            };
+            ctx.SetTransform(&(squash * original));
+        }
+    }
     let fg = d2d_color(palette.text, 0.95 * alpha);
     let pink = Rgba::new(255, 82, 133, 255);
     let factory = unsafe { ctx.GetFactory().and_then(|f| f.cast::<ID2D1Factory1>()).ok() };
@@ -713,16 +749,16 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
     };
     let p = PointF::new;
     for side in [-1.0f32, 1.0] {
-        let ex = x + side * 13.0 * s;
+        let ex = x + side * (13.0 + 3.0 * press) * s;
         let wide_mul = match mood {
             Star => 1.0 + 0.14 * a,
             Surprise => 1.0 + 0.24 * a,
             _ => 1.0,
         };
-        let w = 11.0 * s * wide_mul * (1.0 + 0.25 * view.pet_blink);
+        let w = 11.0 * s * wide_mul * (1.0 + 0.25 * face.blink);
         let full_h = 15.0 * s * (1.0 + 0.22 * (look_x * side).max(0.0))
-            * (1.0 - 0.88 * view.pet_blink) * wide_mul;
-        let tired = 0.28 * view.pet_tired;
+            * (1.0 - 0.88 * face.blink) * wide_mul;
+        let tired = 0.28 * face.tired;
         let eye_rect = RectF { x: ex - w / 2.0, y: y - full_h / 2.0 + full_h * tired,
             w, h: (full_h * (1.0 - tired)).max(1.6 * s) };
         if palette.dark && alpha > 0.05 {
@@ -756,7 +792,7 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
                 CubicTo(p(-hw * 0.5, -5.2 * s * a), p(hw * 0.5, -5.2 * s * a), p(hw, 1.8 * s)),
             ], ex, y, fg, 2.6 * s);
         } else if mood == Love && a > 0.01 {
-            let size = 15.0 * s * (0.6 + 0.4 * a) * (1.0 + 0.08 * view.pet_pulse);
+            let size = 15.0 * s * (0.6 + 0.4 * a) * (1.0 + 0.08 * face.pulse);
             path(&[
                 MoveTo(p(0.0, 0.42 * size)),
                 CubicTo(p(-0.9 * size, -0.05 * size), p(-0.45 * size, -0.75 * size), p(0.0, -0.28 * size)),
@@ -828,5 +864,8 @@ fn paint_pet(ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF, pa
             }
         },
         Idle => {}
+    }
+    if press > 0.001 {
+        unsafe { ctx.SetTransform(&original) };
     }
 }

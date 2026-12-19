@@ -16,7 +16,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{PCWSTR, w};
 
 use crate::brand::{BrandIcons, paint_kind_icon};
-use crate::home_view::draw_cover_rounded;
+use crate::home_view::{PetFace, draw_cover_rounded, paint_pet};
 
 #[path = "side_caption.rs"]
 mod side_caption;
@@ -104,9 +104,8 @@ pub struct CompactRenderState {
     pub download: Option<CompactDownloadView>,
     pub badges: Vec<String>,
     pub anim_time_s: f32,
-    pub pet_look: (f32, f32),
-    pub pet_blink: f32,
-    pub pet_surprise: f32,
+    pub pet: PetFace,
+    pub pet_pressed: bool,
 }
 
 impl Default for CompactRenderState {
@@ -143,14 +142,53 @@ impl Default for CompactRenderState {
             download: None,
             badges: Vec::new(),
             anim_time_s: 0.0,
-            pet_look: (0.0, 0.0),
-            pet_blink: 0.0,
-            pet_surprise: 0.0,
+            pet: PetFace::default(),
+            pet_pressed: false,
         }
     }
 }
 
 impl CompactRenderState {
+    pub fn pet_center(&self, body: RectF, edge: Edge) -> wisland_core::shape::PointF {
+        let mut center = body.center();
+        if edge.is_horizontal() {
+            center.x -= self.pet_badge_width() * 0.5;
+        } else {
+            center.y = body.y + 44.0;
+        }
+        center
+    }
+
+    fn pet_badge_width(&self) -> f32 {
+        let n = self.badges.len().min(6) as f32;
+        if n == 0. { 0. } else { n * BADGE_ICON + (n - 1.0) * IDLE_ICON_GAP + 14.0 }
+    }
+
+    /// Interactive face zone inside the compact Pet capsule.
+    /// Hovering or clicking the face interacts with the pet (gaze/mood/squish/tap),
+    /// while the left/right (or top/bottom) margins remain available to expand the island.
+    pub fn in_pet_zone(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
+        let depth = if edge.is_horizontal() { body.h } else { body.w };
+        if self.mode != CompactViewMode::Pet || self.switch_from.is_some() || depth <= 18.0 {
+            return false;
+        }
+        let center = self.pet_center(body, edge);
+        if edge.is_horizontal() {
+            let right_limit = body.x + body.w - self.pet_badge_width() - 8.0;
+            let left = (center.x - 32.0).max(body.x + 24.0);
+            let right = (center.x + 32.0).min(right_limit - 16.0);
+            right > left
+                && (left..=right).contains(&point.x)
+                && (body.y - 6.0..=body.y + body.h + 6.0).contains(&point.y)
+        } else {
+            let top = (center.y - 22.0).max(body.y + 18.0);
+            let bottom = (center.y + 22.0).min(body.y + body.h - 22.0);
+            bottom > top
+                && (body.x - 6.0..=body.x + body.w + 6.0).contains(&point.x)
+                && (top..=bottom).contains(&point.y)
+        }
+    }
+
     /// Non-expanding hit zone around the capsule play/pause control.
     /// Active for the entire media capsule (playing, paused, or output-only)
     /// so hovering or clicking the control area never triggers island expansion.
@@ -692,7 +730,7 @@ fn paint_compact_body(
         return;
     }
     if matches!(edge, Edge::Left | Edge::Right) {
-        paint_compact_vertical(ctx, formats, brands, cover, body, palette, state, alpha);
+        paint_compact_vertical(ctx, formats, brands, cover, body, palette, state, edge, alpha);
         return;
     }
 
@@ -796,25 +834,11 @@ fn paint_compact_body(
             }
         }
         CompactViewMode::Pet => {
-            let nb = state.badges.len().min(6) as f32;
-            let badge_w = if nb > 0.0 {
-                nb * BADGE_ICON + (nb - 1.0) * IDLE_ICON_GAP + 14.0
-            } else {
-                0.0
-            };
-            let cx = body.x + (body.w - badge_w) * 0.5;
-            let cy = body.y + body.h * 0.5;
-            paint_pet_eyes(
-                ctx,
-                cx,
-                cy,
-                0.76,
-                state.pet_look,
-                state.pet_blink,
-                state.pet_surprise,
-                palette,
-                alpha,
-            );
+            let badge_w = state.pet_badge_width();
+            let mut center = state.pet_center(body, edge);
+            let scale = (body.h / 36.).min(1.0);
+            center.y -= 1.5 * scale;
+            paint_pet(ctx, formats, center, palette, state.pet, scale, alpha);
             if badge_w > 0.0 {
                 paint_badges(
                     ctx,
@@ -1392,6 +1416,7 @@ fn paint_compact_vertical(
     body: RectF,
     palette: &Palette,
     state: &CompactRenderState,
+    edge: Edge,
     alpha: f32,
 ) {
     let text1 = d2d_color(palette.text, alpha);
@@ -1458,17 +1483,8 @@ fn paint_compact_vertical(
             }
         }
         CompactViewMode::Pet => {
-            paint_pet_eyes(
-                ctx,
-                cx,
-                body.y + 44.0,
-                0.62,
-                state.pet_look,
-                state.pet_blink,
-                state.pet_surprise,
-                palette,
-                alpha,
-            );
+            let scale = (body.w / 64.).min(0.9);
+            paint_pet(ctx, formats, state.pet_center(body, edge), palette, state.pet, scale, alpha);
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Monitor => {
@@ -1749,56 +1765,6 @@ fn paint_badges(
             alpha,
         );
         x += BADGE_ICON + IDLE_ICON_GAP;
-    }
-}
-
-/// Shared minimalist glowing-eyes PetFace matching `wisland/ui/compact.py::PetFace`
-/// (used in both CompactView Pet mode at scale ~0.76 and HomePage PetWidget at scale 2.3).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_pet_eyes(
-    ctx: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    s: f32,
-    look: (f32, f32),
-    blink: f32,
-    surprise: f32,
-    palette: &Palette,
-    alpha: f32,
-) {
-    let lx = look.0.clamp(-1.0, 1.0);
-    let ly = look.1.clamp(-1.0, 1.0);
-    let b = blink.clamp(0.0, 0.92);
-    let wide = surprise.clamp(-0.3, 1.0);
-    let base_w = 11.0 * s;
-    let base_h = 15.0 * s;
-    let gap = 15.0 * s;
-
-    let eye_col = d2d_color(palette.text, 0.95 * alpha);
-
-    unsafe {
-        if let Some(brush) = crate::d2d::solid_brush(ctx, &eye_col) {
-            for side in [-1.0_f32, 1.0_f32] {
-                let curious = 1.0 + 0.22 * (lx * side).max(0.0);
-                let w = base_w * (1.0 + 0.12 * wide) * (1.0 + 0.25 * b);
-                let h = (base_h * curious * (1.0 + 0.18 * wide) * (1.0 - 0.88 * b)).max(2.0 * s);
-                let ex = cx + side * (gap * 0.5 + base_w * 0.5) + lx * 5.0 * s;
-                let ey = cy + ly * 3.0 * s;
-                let rad = (w * 0.48).min(h * 0.48);
-
-                let rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: ex - w * 0.5,
-                        top: ey - h * 0.5,
-                        right: ex + w * 0.5,
-                        bottom: ey + h * 0.5,
-                    },
-                    radiusX: rad,
-                    radiusY: rad,
-                };
-                ctx.FillRoundedRectangle(&rr, &brush);
-            }
-        }
     }
 }
 
