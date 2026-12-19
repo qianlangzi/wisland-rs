@@ -115,7 +115,7 @@ fn select_song(result: &Value, key: &TrackKey) -> Option<(f64, Option<Url>)> {
                 && normalized(album["name"].as_str().unwrap_or_default()) != normalized(&key.album);
             let picture = album["picUrl"].as_str().and_then(picture_url);
             // Without a reference duration keep catalog order, not the shortest recording.
-            let rank = (other_album, if key.duration == 0 { 0 } else { diff });
+            let rank = (other_album, diff);
             Some((rank, (duration, picture)))
         })
         .min_by_key(|(rank, _)| *rank)

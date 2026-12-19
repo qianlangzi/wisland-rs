@@ -514,13 +514,14 @@ fn match_rank(
         }
     }
     let version = normalized(title) != normalized(name);
-    let diff = (seconds - duration).abs();
+    // With no reference duration every exact match must retain catalog order.
+    let diff = if duration > 0. { (seconds - duration).abs() } else { 0. };
     if duration > 0. && (seconds <= 0. || diff > 8.) {
         return None;
     }
     if version {
         let base = |s: &str| normalized(s.split(['(', '（', '[', '【']).next().unwrap_or_default());
-        if duration == 0. || diff > 2. || base(title).is_empty() || base(title) != base(name) {
+        if duration <= 0. || diff > 2. || base(title).is_empty() || base(title) != base(name) {
             return None;
         }
     }
@@ -593,6 +594,16 @@ mod tests {
         assert_eq!(track.line_at(10.0), Some((2, "三")));
         assert_eq!(track.line_at(f64::NAN), None);
         assert_eq!(LyricsTrack::default().line_at(0.0), None);
+    }
+
+    #[test]
+    fn unknown_duration_preserves_catalog_order_over_short_versions() {
+        for duration in [0., -1.] {
+            let mut candidates = [240., 30., 90.];
+            candidates.sort_by_key(|s| match_rank("曲", "歌手", duration, "曲", "歌手", *s).unwrap());
+            assert_eq!(candidates, [240., 30., 90.]);
+            assert!(match_rank("曲", "歌手", duration, "曲 (Live)", "歌手", 30.).is_none());
+        }
     }
 
     #[test]
