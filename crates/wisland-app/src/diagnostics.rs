@@ -168,6 +168,18 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("auth")
 }
 
+fn sanitize_text(text: &str) -> String {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"<>]+"#).unwrap()
+    );
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r#"(?i)(?:token|api[_-]?key|secret|passw(?:or)?d|cookie|authorization|auth|signature|key)["']?\s*[:=]|\bbearer\s+"#).unwrap()
+    );
+    let clean = URL.replace_all(text, "[URL]");
+    // Omit the whole affected line: quoted values and headers can contain spaces.
+    if SECRET.is_match(&clean) { "[REDACTED]".into() } else { clean.into_owned() }
+}
+
 pub fn sanitize_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -178,12 +190,8 @@ pub fn sanitize_json(value: &Value) -> Value {
                         Value::String(s) if !s.trim().is_empty() => {
                             out.insert(k.clone(), Value::String("[REDACTED]".into()));
                         }
-                        Value::Object(_) | Value::Array(_) => {
-                            out.insert(k.clone(), sanitize_json(v));
-                        }
-                        _ => {
-                            out.insert(k.clone(), v.clone());
-                        }
+                        Value::Null | Value::String(_) => { out.insert(k.clone(), v.clone()); }
+                        _ => { out.insert(k.clone(), Value::String("[REDACTED]".into())); }
                     }
                 } else {
                     out.insert(k.clone(), sanitize_json(v));
@@ -192,6 +200,7 @@ pub fn sanitize_json(value: &Value) -> Value {
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(sanitize_json).collect()),
+        Value::String(s) => Value::String(sanitize_text(s)),
         other => other.clone(),
     }
 }
@@ -209,7 +218,7 @@ pub fn export_diagnostics(config: &Config, base_dir: &Path) -> Result<PathBuf, S
         .map(|content| {
             let lines: Vec<&str> = content.lines().collect();
             let start = lines.len().saturating_sub(120);
-            lines[start..].join("\n")
+            lines[start..].iter().map(|line| sanitize_text(line)).collect::<Vec<_>>().join("\n")
         })
         .unwrap_or_else(|_| "(暂无运行日志)".into());
 
@@ -256,6 +265,19 @@ pub fn export_diagnostics(config: &Config, base_dir: &Path) -> Result<PathBuf, S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exported_report_hides_url_credentials_and_log_secrets() {
+        let dir = std::env::temp_dir().join(format!("wisland-report-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(logs_dir(&dir)).unwrap();
+        fs::write(logs_dir(&dir).join("wisland.log"),
+            "normal line\nGET https://example.org/?token=LEAK1\nAuthorization: Bearer LEAK2\napi_key = LEAK3").unwrap();
+        let mut cfg = Config::default();
+        cfg.set("media.lyrics_custom_url", json!("https://me:LEAK4@example.org/?key=LEAK5"));
+        let report = fs::read_to_string(export_diagnostics(&cfg, &dir).unwrap()).unwrap();
+        assert!(report.contains("normal line") && !report.contains("LEAK"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn sanitizes_nested_secrets_without_touching_normal_fields() {
