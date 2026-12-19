@@ -232,6 +232,10 @@ impl LiquidGlassRenderer {
         self.home_images.set_cover(&self.d2d_ctx, bytes)
     }
 
+    pub fn has_media_cover(&self) -> bool {
+        self.home_images.cover.is_some()
+    }
+
     pub fn media_accent(&self) -> Option<Rgba> {
         self.home_images
             .cover

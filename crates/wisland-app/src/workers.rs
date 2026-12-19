@@ -1261,8 +1261,15 @@ impl AppState<'_> {
             }
             AsyncMsg::TrackDetails(generation, details) => {
                 if generation == self.lyric_generation {
+                    if details.cover.is_some() && !self.renderer.has_media_cover() {
+                        self.renderer.set_media_cover(details.cover.clone());
+                        self.compact.accent = self.renderer.media_accent();
+                    }
+                    self.media_timeline.supplement_duration(details.duration_s);
+                    self.expanded.home.duration = self.media_timeline.duration();
                     self.track_details = details;
                     self.details_job = None;
+                    self.dirty = true;
                 }
             }
             AsyncMsg::Lyrics(generation, track) => {
@@ -1324,9 +1331,12 @@ impl AppState<'_> {
                         let generation = self.lyric_generation;
                         let lookup = key.clone();
                         let need_cover = m.cover.is_none();
+                        let hwnd = self.window.hwnd();
                         self.details_job = Some(self.rt.spawn(async move {
-                            if let Some(details) = service.player_details(&lookup, need_cover).await {
-                                let _ = tx.send(AsyncMsg::TrackDetails(generation, details));
+                            if let Some(details) = service.player_details(&lookup, need_cover).await
+                                && tx.send(AsyncMsg::TrackDetails(generation, details)).is_ok()
+                            {
+                                wisland_win32::IslandWindow::wake_for_redraw(hwnd);
                             }
                         }));
                     }

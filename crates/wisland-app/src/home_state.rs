@@ -461,6 +461,12 @@ impl MediaTimeline {
         self.estimated
     }
 
+    pub fn supplement_duration(&mut self, seconds: f64) {
+        if self.duration_s <= 0. && seconds.is_finite() && seconds > 0. {
+            self.duration_s = seconds;
+        }
+    }
+
     pub fn duration(&self) -> f64 {
         self.duration_s
     }
@@ -648,6 +654,22 @@ mod tests {
         let late = at + Duration::from_secs(6);
         assert!(PlaybackRequest::reconcile(&mut request, true, late, true, true));
         assert!(request.is_none());
+    }
+
+    #[test]
+    fn late_duration_preserves_position_and_cannot_override_native_data() {
+        let t = Instant::now();
+        let mut clock = MediaTimeline::new(t);
+        let mut m = MediaState { position_known: true, position_s: 13., ..Default::default() };
+        clock.update(&m, t, true);
+        clock.supplement_duration(150.);
+        assert_eq!(clock.duration(), 150.);
+        assert_eq!(clock.current_position(t), Some(13.));
+        assert!(!clock.can_seek());
+        m.duration_s = 151.;
+        clock.update(&m, t, false);
+        clock.supplement_duration(150.);
+        assert_eq!(clock.duration(), 151.);
     }
 
     #[test]
