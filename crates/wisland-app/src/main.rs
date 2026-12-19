@@ -259,8 +259,9 @@ fn main() {
     let mut has_initial_backdrop = false;
     let mut theme = ThemeState::new(isl_cfg.theme);
 
+    let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
     let mut compact = CompactRenderState {
-        mode: compact_view(&isl_cfg.compact_view),
+        mode: compact_view(&isl_cfg.compact_view, auto_cycle_s),
         time_text: Local::now().format("%H:%M").to_string(),
         ..Default::default()
     };
@@ -525,7 +526,6 @@ fn main() {
     let compact_on_maximize = config
         .get_bool("island.compact_on_maximize")
         .unwrap_or(true);
-    let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
     let media_auto_show = config.get_bool("media.auto_show").unwrap_or(true);
     let hover_expand = config.get_bool("island.hover_expand").unwrap_or(true);
     let hide_fullscreen = config.get_bool("island.hide_fullscreen").unwrap_or(true);
@@ -550,7 +550,6 @@ fn main() {
     let frames_since_trim: u64 = 0;
     let last_service_poll = Instant::now();
     let last_blocker_scan = None;
-    let last_cycle = Instant::now();
     let last_sig: u64 = 0;
     let last_clip_sequence = clipboard_sequence();
     let mut last_vol_key: Option<(u32, bool)> = None;
@@ -738,7 +737,7 @@ fn main() {
         frames_since_trim,
         last_service_poll,
         last_blocker_scan,
-        last_cycle,
+        rotation_elapsed: Duration::ZERO,
         last_sig,
         last_clip_sequence,
         last_vol_key,

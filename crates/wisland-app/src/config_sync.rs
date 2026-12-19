@@ -831,14 +831,14 @@ impl AppState<'_> {
                     );
                 }
             }
+            self.auto_cycle_s = self.config.get_u64("island.auto_cycle_s").unwrap_or(30);
             if changed("island.compact_view") || changed("island.auto_cycle_s") {
-                self.base_view = compact_view(&next.compact_view);
+                self.base_view = compact_view(&next.compact_view, self.auto_cycle_s);
                 self.wheel_view = None;
-                self.last_cycle = now;
+                self.rotation_elapsed = Duration::ZERO;
             }
             self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);
             self.collapse_delay_ms = self.config.get_u64("island.collapse_delay_ms").unwrap_or(320);
-            self.auto_cycle_s = self.config.get_u64("island.auto_cycle_s").unwrap_or(30);
             self.hover_expand = self.config.get_bool("island.hover_expand").unwrap_or(true);
             self.hide_fullscreen = self.config.get_bool("island.hide_fullscreen").unwrap_or(true);
             if !self.hide_fullscreen {

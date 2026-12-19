@@ -54,24 +54,44 @@ fn playing_wave_moves_even_without_a_meter_and_respects_quiet_motion() {
     assert_eq!(geom.build_paths(), flat);
 }
 
-fn next_auto_view(current: CompactViewMode, default: CompactViewMode, has_track: bool) -> CompactViewMode {
+fn rotate_compact(
+    current: &mut CompactViewMode,
+    shown: &mut Duration,
+    pet_seconds: u64,
+    visible_time: Duration,
+) -> bool {
     use CompactViewMode::*;
-    match (current, default) {
-        (Clock, _) => Pet,
-        (Pet, Monitor) => Monitor,
-        (Pet, Media) if has_track => Media,
-        _ => Clock,
+    if pet_seconds == 0 || visible_time.is_zero() {
+        return false;
     }
+    let full = Duration::from_secs(pet_seconds.min(600));
+    let (duration, next) = match current {
+        Pet => (full, Clock),
+        Clock => (full * 2 / 3, Monitor),
+        Monitor => (full / 3, Pet),
+        _ => return false,
+    };
+    *shown += visible_time;
+    if *shown < duration { return false; }
+    *shown = Duration::ZERO;
+    *current = next;
+    true
 }
 
 #[test]
-fn rotation_escapes_monitor_and_skips_empty_media() {
+fn rotation_weights_visible_time_and_respects_disabled_mode() {
     use CompactViewMode::*;
-    assert_eq!(next_auto_view(Monitor, Monitor, false), Clock);
-    assert_eq!(next_auto_view(Media, Media, false), Clock);
-    assert_eq!(next_auto_view(Clock, Pet, false), Pet);
-    assert_eq!(next_auto_view(Pet, Media, false), Clock);
-    assert_eq!(next_auto_view(Pet, Monitor, true), Monitor);
+    let mut view = Pet;
+    let mut shown = Duration::ZERO;
+    for (seconds, next) in [(30, Clock), (20, Monitor), (10, Pet)] {
+        assert!(!rotate_compact(&mut view, &mut shown, 30, Duration::from_secs(seconds - 1)));
+        assert!(!rotate_compact(&mut view, &mut shown, 30, Duration::ZERO));
+        assert!(rotate_compact(&mut view, &mut shown, 30, Duration::from_secs(1)));
+        assert_eq!(view, next);
+    }
+    let mut fixed = Monitor;
+    assert!(!rotate_compact(&mut fixed, &mut shown, 0, Duration::from_secs(600)));
+    assert_eq!(fixed, Monitor);
 }
 
 pub(crate) enum ActiveSlider {
@@ -185,7 +205,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) frames_since_trim: u64,
     pub(crate) last_service_poll: Instant,
     pub(crate) last_blocker_scan: Option<Instant>,
-    pub(crate) last_cycle: Instant,
+    pub(crate) rotation_elapsed: Duration,
     pub(crate) last_sig: u64,
     pub(crate) last_clip_sequence: u32,
     pub(crate) last_vol_key: Option<(u32, bool)>,
@@ -375,7 +395,6 @@ impl AppState<'_> {
     let dt = (now - self.last_tick)
         .as_secs_f32()
         .clamp(0.001, if self.previous_animation { 0.05 } else { wake_dt });
-    self.last_tick = now;
     self.compact.anim_time_s = self.t_start.elapsed().as_secs_f32();
 
 
@@ -398,6 +417,7 @@ impl AppState<'_> {
             self.handle_window_events(now);
             self.process_settings_and_weather(now);
             self.tick_and_render(now, dt, fresh_backdrop);
+            self.last_tick = now;
         }
         self.shutdown();
     }
@@ -1019,17 +1039,6 @@ impl AppState<'_> {
 
     if self.wheel_view.is_some_and(|(_, until)| now >= until) {
         self.wheel_view = None;
-        self.last_cycle = now;
-        self.dirty = true;
-    }
-    if self.wheel_view.is_none() && self.auto_cycle_s > 0
-        && !self.geom.expanded
-        && !self.passthrough
-        && now.duration_since(self.last_cycle) >= Duration::from_secs(self.auto_cycle_s)
-    {
-        self.last_cycle = now;
-        self.base_view = next_auto_view(self.base_view, crate::input::compact_view(&self.isl_cfg.compact_view),
-            !self.compact.media_title.is_empty());
         self.dirty = true;
     }
 
@@ -1078,6 +1087,22 @@ impl AppState<'_> {
         {
             CompactViewMode::Media
         } else {
+            // Charge only time actually spent showing a page, never time behind
+            // media, notifications, a full-screen app, or the expanded panel.
+            if !self.geom.expanded && !self.fs_hidden
+                && (!self.minimized_for_maximize || self.show_normal_compact)
+                && self.geom.mode == IslandMode::Anchored && self.pointer_press.is_none()
+                && self.compact.mode == self.base_view
+                && rotate_compact(&mut self.base_view, &mut self.rotation_elapsed, self.auto_cycle_s,
+                    now.duration_since(self.last_tick).min(Duration::from_secs(1)))
+            {
+                if self.geom.motion_mode != MotionMode::Quiet {
+                    self.compact.switch_from = Some(self.compact.mode);
+                    self.compact.switch_direction = -1.;
+                    self.compact_switch_at = Some(now);
+                }
+                self.dirty = true;
+            }
             self.base_view
         }
     };

@@ -140,7 +140,7 @@ const LOOK: &[Field] = &[
     ("island.compact_on_maximize", "最大化时收起", Bool),
     (
         "island.compact_view",
-        "收起态默认内容",
+        "关闭轮换时的默认内容",
         Choice(&[
             ("clock", "时间天气"),
             ("pet", "小形象"),
@@ -148,7 +148,7 @@ const LOOK: &[Field] = &[
             ("monitor", "系统监控"),
         ]),
     ),
-    ("island.auto_cycle_s", "自动轮换间隔（秒）", Integer(0, 600)),
+    ("island.auto_cycle_s", "轮换时小形象停留秒数", Integer(0, 600)),
     ("island.tab_order", "板块顺序（每行一个 ID）", List),
     (
         "island.hidden_tabs",
@@ -702,7 +702,7 @@ fn description(key: &str) -> &'static str {
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",
-        "island.auto_cycle_s" => "时间天气与小形象的自动轮换间隔，0 表示停用。",
+        "island.auto_cycle_s" => "小形象、时间天气、系统监控按 3∶2∶1 轮换。填 30 依次显示 30、20、10 秒，填 0 停用。",
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
         "media.online_details" => "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。",

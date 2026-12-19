@@ -418,7 +418,10 @@ pub(crate) fn wheel_tab(tabs: &[PageKey], current: PageKey, steps: isize) -> Opt
     Some(tabs[wheel_index(tabs.len(), index, steps)?])
 }
 
-pub(crate) fn compact_view(value: &str) -> CompactViewMode {
+pub(crate) fn compact_view(value: &str, auto_cycle_s: u64) -> CompactViewMode {
+    if auto_cycle_s > 0 {
+        return CompactViewMode::Pet;
+    }
     match value {
         "pet" => CompactViewMode::Pet,
         "media" | "music" => CompactViewMode::Media,
@@ -522,7 +525,7 @@ impl AppState<'_> {
                 let temporary = cycle_compact_view(selected, delta < 0.0);
                 let seconds = if self.auto_cycle_s == 0 { 15 } else { self.auto_cycle_s.min(15) };
                 self.wheel_view = Some((temporary, now + Duration::from_secs(seconds)));
-                self.last_cycle = now;
+                self.rotation_elapsed = Duration::ZERO;
                 if self.geom.motion_mode != MotionMode::Quiet {
                     self.compact.switch_from = Some(previous);
                     self.compact.switch_direction = delta.signum();
