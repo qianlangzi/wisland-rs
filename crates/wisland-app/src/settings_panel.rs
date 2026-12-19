@@ -15,6 +15,7 @@ use crate::settings_input::{self, Draft};
 
 pub enum PanelAction {
     Close,
+    SaveAndClose,
     Save,
     CheckConnection,
     CheckUpdate,
@@ -150,10 +151,7 @@ impl SettingsPanel {
                     }
                     self.dirty = true;
                 }
-                WinEvent::Quit => {
-                    let _ = self.finish_edit(config);
-                    return Some(PanelAction::Close);
-                }
+                WinEvent::Quit => return self.request_close(config),
                 WinEvent::Escape => {
                     if self.view.editing.take().is_some() {
                         self.select_all = false;
@@ -355,8 +353,7 @@ impl SettingsPanel {
                     }
                     let zones = layout_settings_hit_zones(bounds, &self.view);
                     if zones.hit_close(logical) && zones.hit_close(start) {
-                        let _ = self.finish_edit(config);
-                        return Some(PanelAction::Close);
+                        return self.request_close(config);
                     }
                     // Clicking inside the currently active inline text field keeps it focused
                     // and clears select-all instead of prematurely committing & re-opening it.
@@ -495,6 +492,16 @@ impl SettingsPanel {
         }
     }
 
+    fn request_close(&mut self, config: &Config) -> Option<PanelAction> {
+        if !self.finish_edit(config) {
+            None
+        } else if self.draft.modified() {
+            Some(PanelAction::SaveAndClose)
+        } else {
+            Some(PanelAction::Close)
+        }
+    }
+
     fn finish_edit(&mut self, config: &Config) -> bool {
         self.select_all = false;
         self.view.select_all = false;
@@ -563,6 +570,20 @@ mod tests {
             WinEvent::MouseDown { button: MouseButton::Left, logical: pt, screen: pt },
             WinEvent::MouseUp { button: MouseButton::Left, logical: pt, screen: pt },
         ]
+    }
+
+    #[test]
+    fn close_commits_city_and_rejects_invalid_input() {
+        let cfg = Config::default();
+        let mut panel = panel(&cfg, 5);
+        let theme = ThemeState::new(ThemeMode::Dark);
+        let close = layout_settings_hit_zones(panel.bounds(), &panel.view).close_btn.unwrap().center();
+        panel.view.editing = Some(("weather.interval_min".into(), "0".into()));
+        assert!(panel.handle_events(vec![WinEvent::Quit], &cfg, Path::new(""), theme.palette()).is_none());
+        assert!(panel.view.editing.is_some());
+        panel.view.editing = Some(("weather.city".into(), "杭州".into()));
+        assert!(matches!(panel.handle_events(click(close), &cfg, Path::new(""), theme.palette()), Some(PanelAction::SaveAndClose)));
+        assert_eq!(panel.draft.candidate(&cfg).get_str("weather.city"), Some("杭州"));
     }
 
     #[test]

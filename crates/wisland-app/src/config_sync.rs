@@ -637,7 +637,7 @@ impl AppState<'_> {
                 self.health_generation += 1;
                 self.settings_panel = None;
             }
-            PanelAction::Save => {
+            PanelAction::Save | PanelAction::SaveAndClose => {
                 match settings_input::apply(
                     &panel.draft,
                     &self.config,
@@ -650,7 +650,13 @@ impl AppState<'_> {
                         if next != self.config {
                             self.apply_previous = Some(std::mem::replace(&mut self.config, next));
                         }
-                        panel.saved(&self.config);
+                        if matches!(action, PanelAction::SaveAndClose) {
+                            self.last_settings_category = panel.category();
+                            self.health_generation += 1;
+                            self.settings_panel = None;
+                        } else {
+                            panel.saved(&self.config);
+                        }
                     }
                     Err(error) => panel.status(error),
                 }
