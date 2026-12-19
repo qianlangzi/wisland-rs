@@ -349,7 +349,7 @@ impl MediaController {
             }
             // Silence alone cannot distinguish a closed player from a pause.
             // Keep the same track key only while the player still confirms it.
-            if let Some(paused) = output.paused(|id| {
+            if let Some(mut paused) = output.paused(|id| {
                 let process = id.strip_prefix("audio:")?;
                 if selected.as_ref().is_some_and(|(_, s)| process_matches_smtc(process, &s.app_id)) {
                     return None;
@@ -358,6 +358,12 @@ impl MediaController {
             }) {
                 self.cloud.replace(None);
                 self.published.replace(None);
+                // Freeze estimated clocks, but still read a native slider: the
+                // user can seek while paused, including in the player's own UI.
+                if need_timeline && kugou::matches(&paused.app_id) {
+                    self.complete_output(&mut paused, true);
+                    output.remember(&paused);
+                }
                 return Some(paused);
             }
         }
@@ -732,6 +738,10 @@ mod tests {
         assert!(!output.can_play_pause);
         media.published.replace(None);
         media.output.borrow_mut().remember(&output);
+        let mut paused = media.output.borrow_mut().paused(|id| media.captions.borrow_mut().track(id)).unwrap();
+        paused.position_s = -1.;
+        media.complete_output(&mut paused, true);
+        assert!(!paused.playing && paused.position_s >= 0. && paused.position_s <= paused.duration_s);
         assert!(!media.seek(&[], &output.app_id, "unrelated track", 0.5));
         assert!(!media.seek(&[], &output.app_id, &output.title, f64::NAN));
     }
