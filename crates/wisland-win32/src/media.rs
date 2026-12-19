@@ -171,12 +171,32 @@ pub fn select_session_index(
 }
 
 #[derive(Default)]
+struct SessionManager {
+    cached: Option<Manager>,
+    retry_at: Option<Instant>,
+}
+
+impl SessionManager {
+    fn acquire(&mut self, now: Instant, request: impl FnOnce() -> Option<Manager>) -> Option<Manager> {
+        if let Some(manager) = self.cached.take() {
+            return Some(manager);
+        }
+        if self.retry_at.is_some_and(|deadline| now < deadline) {
+            return None;
+        }
+        let manager = request();
+        self.retry_at = manager.is_none().then(|| Instant::now() + Duration::from_secs(10));
+        manager
+    }
+}
+
+#[derive(Default)]
 pub struct MediaController {
     cover: Mutex<CoverCache>,
     published: RefCell<Option<Session>>,
     watch: RefCell<Option<PlaybackWatch>>,
     cloud: RefCell<Option<cloud::CloudPlayback>>,
-    manager: RefCell<Option<Manager>>,
+    manager: RefCell<SessionManager>,
     output: RefCell<OutputActivity>,
     captions: RefCell<caption::Captions>,
     last_reconnect: std::cell::Cell<Option<Instant>>,
@@ -264,18 +284,21 @@ impl MediaController {
             .is_none()
         {
             let cache = &self.cover;
-            crate::on_winrt(|| {
+            let mut manager = self.manager.take();
+            let result = crate::on_winrt(|| {
                 Self::sample(
                     priority,
                     cache,
                     &mut kugou::Timeline::default(),
                     &mut caption::Captions::default(),
                     None,
-                    &mut None,
+                    &mut manager,
                     need_timeline,
                 )
             })
-            .flatten()
+            .flatten();
+            self.manager.replace(manager);
+            result
         } else {
             Self::sample(
                 priority,
@@ -315,7 +338,7 @@ impl MediaController {
                 if active.is_music_player()
                     && self.last_reconnect.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
                 {
-                    self.manager.replace(None);
+                    self.manager.borrow_mut().cached = None;
                     self.last_reconnect.set(Some(Instant::now()));
                 }
                 self.cloud.replace(None);
@@ -390,10 +413,10 @@ impl MediaController {
         native: &mut kugou::Timeline,
         captions: &mut caption::Captions,
         previous: Option<&Session>,
-        manager: &mut Option<Manager>,
+        manager: &mut SessionManager,
         need_timeline: bool,
     ) -> Option<(Session, MediaState)> {
-        let (session, properties) = selected_session(priority, previous, manager)?;
+        let (session, properties) = selected_session(priority, previous, manager, captions)?;
         let mut state = MediaState {
             app_id: app_id(&session),
             ..MediaState::default()
@@ -587,7 +610,7 @@ fn control(
     action: fn(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
 ) -> bool {
     crate::on_winrt(|| {
-        let (session, _) = selected_session(priority, None, &mut None)?;
+        let (session, _) = selected_session(priority, None, &mut SessionManager::default(), &mut caption::Captions::default())?;
         action(&session).ok()?.get().ok()
     })
     .flatten()
@@ -614,11 +637,12 @@ fn properties(session: &Session) -> Option<Properties> {
 fn selected_session(
     priority: &[String],
     previous: Option<&Session>,
-    cached: &mut Option<Manager>,
+    cached: &mut SessionManager,
+    captions: &mut caption::Captions,
 ) -> Option<(Session, Option<Properties>)> {
     // Reuse only the worker's controller. Enumerate its live sessions every
     // time, and reacquire it after any failed enumeration (e.g. audio reset).
-    let manager = cached.take().or_else(|| {
+    let manager = cached.acquire(Instant::now(), || {
         Manager::RequestAsync().and_then(|op| op.get()).inspect_err(|err| {
             static WARNING: std::sync::Once = std::sync::Once::new();
             WARNING.call_once(|| {
@@ -630,15 +654,17 @@ fn selected_session(
     let mut candidates=Vec::new();
     if let Ok(sessions)=manager.GetSessions()
         && let Ok(count)=sessions.Size() {
-        *cached=Some(manager);
+        cached.cached = Some(manager);
         for i in 0..count{
             let Ok(session)=sessions.GetAt(i) else{continue};
             let Ok(status)=session.GetPlaybackInfo().and_then(|p|p.PlaybackStatus()) else{continue};
             if status==PlaybackStatus::Closed || status==PlaybackStatus::Stopped {continue}
             let playing=status==PlaybackStatus::Playing;
             let props=if playing{None}else{properties(&session)};
-            let titled=props.as_ref().and_then(|p|p.Title().ok()).is_some_and(|s|!s.is_empty());
             let app=app_id(&session);
+            let titled = !playing && (props.as_ref().and_then(|p| p.Title().ok())
+                .is_some_and(|s| !s.to_string_lossy().trim().is_empty())
+                || captions.track(&app).is_some());
             // Keep the just-paused session available for resume. Prefer the
             // system's current tab for otherwise tied browser sessions.
             let order=(!playing && previous!=Some(&session),current.as_ref()!=Some(&session));
@@ -695,6 +721,21 @@ mod tests {
         }
         let web=MediaState{app_id:"chrome".into(),title:"测试 - 哔哩哔哩".into(),..Default::default()};
         assert!(!web.supports_lyrics());
+    }
+
+    #[test]
+    fn failed_manager_requests_back_off_without_blocking_audio_polls() {
+        let mut source = SessionManager::default();
+        let now = Instant::now();
+        assert!(source.acquire(now, || None).is_none());
+        let retry = source.retry_at.unwrap();
+        assert!(retry >= now + Duration::from_secs(10));
+        for n in 1..40 {
+            assert!(source.acquire(now + Duration::from_millis(n*250), || panic!("too soon")).is_none());
+        }
+        let mut called = false;
+        source.acquire(retry, || { called = true; None });
+        assert!(called);
     }
 
     #[test]
