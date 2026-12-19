@@ -108,8 +108,25 @@ fn process_matches_smtc(process: &str, smtc_app_id: &str) -> bool {
 struct OutputActivity {
     last:Option<(String,Instant)>,
     candidate:Option<(String,Instant)>,
+    track: Option<MediaState>,
 }
 impl OutputActivity {
+    fn remember(&mut self, active: &MediaState) {
+        self.track = active.supports_lyrics().then(|| active.clone());
+    }
+
+    fn paused(&mut self, read: impl FnOnce(&str) -> Option<(String, String)>) -> Option<MediaState> {
+        let mut track = self.track.take()?;
+        let (title, artist) = read(&track.app_id)?;
+        if track.title != title || track.artist != artist {
+            return None;
+        }
+        track.playing = false;
+        track.sampled_at = Some(Instant::now());
+        self.track = Some(track.clone());
+        Some(track)
+    }
+
     fn update(&mut self,name:Option<String>,now:Instant)->Option<MediaState>{
         if let Some(name)=name {
             if self.last.as_ref().is_some_and(|(old,_)|old==&name) ||
@@ -291,7 +308,8 @@ impl MediaController {
                     .as_ref()
                     .is_none_or(|(_, state)| !process_matches_smtc(proc_name, &state.app_id))
             });
-            if let Some(mut active) = self.output.borrow_mut().update(audible, Instant::now()) {
+            let mut output = self.output.borrow_mut();
+            if let Some(mut active) = output.update(audible, Instant::now()) {
                 // A manager can keep returning an empty session list after an audio
                 // service restart. Retry only while a real player is audible.
                 if active.is_music_player()
@@ -303,7 +321,21 @@ impl MediaController {
                 self.cloud.replace(None);
                 self.published.replace(None);
                 self.complete_output(&mut active, need_timeline);
+                output.remember(&active);
                 return Some(active);
+            }
+            // Silence alone cannot distinguish a closed player from a pause.
+            // Keep the same track key only while the player still confirms it.
+            if let Some(paused) = output.paused(|id| {
+                let process = id.strip_prefix("audio:")?;
+                if selected.as_ref().is_some_and(|(_, s)| process_matches_smtc(process, &s.app_id)) {
+                    return None;
+                }
+                self.captions.borrow_mut().track(id)
+            }) {
+                self.cloud.replace(None);
+                self.published.replace(None);
+                return Some(paused);
             }
         }
         let (session, state) = selected.unzip();
@@ -673,6 +705,29 @@ mod tests {
         assert!(!process_matches_smtc("douyin", "KuGou.exe"));
         assert!(!process_matches_smtc("KuGou", ""));
         assert!(!process_matches_smtc("", "KuGou.exe"));
+    }
+
+    #[test]
+    fn silence_retains_only_the_same_confirmed_music_caption() {
+        let t = Instant::now();
+        let mut output = OutputActivity::default();
+        let name = || Some("cloudmusic".into());
+        let caption = || Some(("Song".to_owned(), "Artist".to_owned()));
+        output.update(name(), t);
+        let mut state = output.update(name(), t + Duration::from_millis(250)).unwrap();
+        (state.title, state.artist) = caption().unwrap();
+        state.duration_s = 238.;
+        output.remember(&state);
+        assert!(output.update(None, t + Duration::from_secs(2)).is_none());
+        for _ in 0..3 {
+            let frozen = output.paused(|_| caption()).unwrap();
+            assert!(!frozen.playing && frozen.duration_s == 238. && frozen.title == state.title);
+        }
+        assert!(output.paused(|_| Some(("Next".into(), "Artist".into()))).is_none());
+        assert!(output.paused(|_| caption()).is_none());
+        output.remember(&state);
+        assert!(output.paused(|_| None).is_none());
+        assert!(output.track.is_none());
     }
 
     #[test]
