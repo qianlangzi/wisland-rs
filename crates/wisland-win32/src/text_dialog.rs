@@ -368,15 +368,9 @@ fn text_dialog(
     let hinst = unsafe { GetModuleHandleW(None) }.ok()?;
     let state_ptr = (&mut *state as *mut DialogState) as *const std::ffi::c_void;
 
-    // Avoid inheriting WS_EX_TOPMOST when spawned from the always-on-top island.
-    let owner_is_topmost = !owner_hwnd.is_invalid()
-        && ((unsafe { GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) } as u32) & WS_EX_TOPMOST.0) != 0;
-    let dialog_owner = if owner_is_topmost {
-        HWND::default()
-    } else {
-        owner_hwnd
-    };
-    let ex_style = if dialog_owner.is_invalid() {
+    // A modal popup must stay above its disabled owner, including a topmost island.
+    // Let Windows maintain that order for the lifetime of the dialog.
+    let ex_style = if owner_hwnd.is_invalid() {
         WS_EX_APPWINDOW
     } else {
         WS_EX_TOOLWINDOW
@@ -392,7 +386,7 @@ fn text_dialog(
             y,
             win_w,
             win_h,
-            dialog_owner,
+            owner_hwnd,
             None,
             hinst,
             Some(state_ptr),
@@ -471,6 +465,41 @@ fn accept_dialog(hwnd: HWND, state: &mut DialogState) {
         state.accepted = true;
         state.done = true;
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "opens a native text dialog on the interactive desktop"]
+fn city_prompt_accepts_input_above_a_topmost_island() {
+    use std::time::{Duration, Instant};
+    let island = crate::IslandWindow::new(640., 380., "Test island").unwrap();
+    island.set_keep_on_top(true);
+    island.show();
+    let owner = island.hwnd();
+    let probe = std::thread::spawn(move || unsafe {
+        let hwnd = HWND(owner as *mut _);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if let Ok(dialog) = GetWindow(hwnd, GW_ENABLEDPOPUP)
+                && dialog != hwnd && IsWindowVisible(dialog).as_bool()
+                && let Ok(edit) = GetDlgItem(dialog, EDIT_ID)
+            {
+                let above = crate::system::is_above(dialog, hwnd) && !IsWindowEnabled(hwnd).as_bool();
+                for ch in "杭州".encode_utf16() {
+                    PostMessageW(edit, WM_CHAR, WPARAM(ch as usize), LPARAM(1)).unwrap();
+                }
+                PostMessageW(edit, WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(1)).unwrap();
+                return above;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = PostMessageW(hwnd, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(1));
+        false
+    });
+    let result = prompt_text(owner, "添加城市", "", false);
+    assert!(probe.join().unwrap());
+    assert_eq!(result.as_deref(), Some("杭州"));
+    assert!(unsafe { IsWindowEnabled(HWND(owner as *mut _)).as_bool() });
 }
 
 fn fill_round_rect(hdc: HDC, r: RECT, rad: i32, fill: COLORREF, stroke: Option<COLORREF>) {

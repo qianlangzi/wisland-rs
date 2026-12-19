@@ -313,15 +313,8 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
         let _ = unsafe { EnableWindow(owner_hwnd, false) };
     }
 
-    // Avoid inheriting WS_EX_TOPMOST when spawned from the always-on-top island.
-    let owner_is_topmost = !owner_hwnd.is_invalid()
-        && ((unsafe { GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) } as u32) & WS_EX_TOPMOST.0) != 0;
-    let dialog_owner = if owner_is_topmost {
-        HWND::default()
-    } else {
-        owner_hwnd
-    };
-    let ex_style = if dialog_owner.is_invalid() {
+    // Keep the modal picker above the island even when the island is topmost.
+    let ex_style = if owner_hwnd.is_invalid() {
         WS_EX_APPWINDOW
     } else {
         WS_EX_TOOLWINDOW
@@ -338,7 +331,7 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
             y,
             w,
             h,
-            dialog_owner,
+            owner_hwnd,
             None,
             hinst,
             Some(state_ptr.cast()),
