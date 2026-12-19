@@ -2,7 +2,7 @@
 use windows::Win32::{
     Foundation::{COLORREF, HWND, RECT},
     Graphics::{Dwm::*, Gdi::*},
-    UI::{Controls::MARGINS, WindowsAndMessaging::GetClientRect},
+    UI::{Controls::MARGINS, HiDpi::GetDpiForWindow, WindowsAndMessaging::GetClientRect},
 };
 
 pub(crate) fn backdrop(hwnd: HWND, dark: bool, kind: DWM_SYSTEMBACKDROP_TYPE, top: i32) -> bool {
@@ -33,6 +33,15 @@ pub(crate) fn backdrop(hwnd: HWND, dark: bool, kind: DWM_SYSTEMBACKDROP_TYPE, to
     ok
 }
 
+fn physical_radius(radius: i32, dpi: u32) -> i32 {
+    (radius * (if dpi == 0 { 96 } else { dpi as i32 }) + 48) / 96
+}
+
+#[test]
+fn popup_corners_follow_monitor_dpi() {
+    assert_eq!([0, 96, 120, 144, 192].map(|dpi| physical_radius(12, dpi)), [12, 12, 15, 18, 24]);
+}
+
 fn apply_win10_round_region(hwnd: HWND, radius: i32) {
     let mut rc = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
@@ -44,6 +53,7 @@ fn apply_win10_round_region(hwnd: HWND, radius: i32) {
         return;
     }
     unsafe {
+        let radius = physical_radius(radius, GetDpiForWindow(hwnd));
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
         if !rgn.is_invalid() && SetWindowRgn(hwnd, rgn, true) == 0 {
             let _ = DeleteObject(rgn);

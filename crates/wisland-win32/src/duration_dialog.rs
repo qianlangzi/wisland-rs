@@ -237,6 +237,35 @@ fn register_class() {
 
 /// Shows a phone-alarm-style 3-column (H:M:S) roller duration picker with Focus/Break mode.
 /// Returns `(total_seconds, is_break)`.
+#[cfg(test)]
+#[test]
+#[ignore = "opens the native timer dialog on the interactive desktop"]
+fn timer_dismissal_reenables_without_activating_island() {
+    let island = crate::IslandWindow::new(400., 160., "timer test").unwrap();
+    let owner = island.hwnd();
+    let probe = std::thread::spawn(move || unsafe {
+        let owner = HWND(owner as *mut _);
+        for _ in 0..150 {
+            if let Ok(dialog) = GetWindow(owner, GW_ENABLEDPOPUP)
+                && dialog != owner && IsWindowVisible(dialog).as_bool()
+            {
+                let disabled = !IsWindowEnabled(owner).as_bool();
+                let _ = PostMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0));
+                return disabled;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = PostThreadMessageW(GetWindowThreadProcessId(owner, None), WM_QUIT, WPARAM(0), LPARAM(0));
+        false
+    });
+    assert!(prompt_duration(owner, 90).is_none());
+    assert!(probe.join().unwrap());
+    unsafe {
+        assert!(IsWindowEnabled(HWND(owner as *mut _)).as_bool());
+        assert_ne!(GetForegroundWindow().0 as isize, owner);
+    }
+}
+
 pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
     register_class();
     let owner_hwnd = HWND(owner as *mut _);
@@ -326,7 +355,7 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
             ex_style,
             CLASS_NAME,
             w!("自定义倒计时"),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             x,
             y,
             w,
@@ -356,12 +385,15 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Keep a valid activation target throughout teardown. The island
+        // deliberately opts out of activation, unlike a normal settings panel.
+        if owner_was_enabled {
+            let _ = EnableWindow(owner_hwnd, true);
+        }
         let _ = DestroyWindow(hwnd);
-    }
-
-    if owner_was_enabled {
-        let _ = unsafe { EnableWindow(owner_hwnd, true) };
-        let _ = unsafe { SetForegroundWindow(owner_hwnd) };
+        if owner_was_enabled && GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 {
+            let _ = SetForegroundWindow(owner_hwnd);
+        }
     }
 
     let boxed = unsafe { Box::from_raw(state_ptr) };
