@@ -105,6 +105,22 @@ mod pointer_tests {
     use wisland_core::state::{MINI_DEPTH, MINI_LENGTH};
 
     #[test]
+    fn captured_seek_ignores_vertical_exit_clamps_and_rejects_track_changes() {
+        let track = RectF { x: 20., y: 80., w: 200., h: 24. };
+        let mut view = ExpandedRenderState::default();
+        view.active_tab = PageKey::Home;
+        view.nav_progress = 1.;
+        view.home.can_seek = true;
+        let pos = |x, y, version| seek_ratio(&view, RectF::default(), track, PointF::new(x,y), 2, version);
+        assert_eq!(pos(120., -100., 2), Some(0.5));
+        assert_eq!(pos(-10., 300., 2), Some(0.));
+        assert_eq!(pos(300., 20., 2), Some(1.));
+        assert_eq!(pos(120., 90., 3), None);
+        view.home.can_seek = false;
+        assert_eq!(seek_ratio(&view, RectF::default(), track, track.center(), 2, 2), None);
+    }
+
+    #[test]
     fn wheel_tracks_fractional_input_and_stops_at_stock_boundaries() {
         let mut fraction = 0.;
         assert_eq!(wheel_steps(&mut fraction, -0.5), 0);
@@ -334,6 +350,20 @@ pub(crate) fn play_target(
             .then_some(PlayTarget::Expanded);
     }
     compact.hit_play(body,local.edge,point).then_some(PlayTarget::Compact)
+}
+
+fn seek_ratio(
+    view: &ExpandedRenderState, body: RectF, track: RectF, pointer: PointF,
+    pressed_generation: u64, current_generation: u64,
+) -> Option<f64> {
+    if pressed_generation != current_generation || !view.home.can_seek
+        || view.active_tab != PageKey::Home || track.w <= 0.
+    {
+        return None;
+    }
+    // Map x through the page transition even when the cursor has left the page.
+    let x = view.layout_point(body, PointF::new(pointer.x, track.center().y)).x;
+    Some(f64::from(((x - track.x) / track.w).clamp(0., 1.)))
 }
 
 pub(crate) fn cycle_compact_view(current: CompactViewMode, forward: bool) -> CompactViewMode {
@@ -837,6 +867,15 @@ impl AppState<'_> {
                             }
                         } else if zones.hit_settings(logical) {
                             nav_hit = true;
+                        } else if let Some(track) = zones.media_timeline
+                            && let Some(ratio) = zones.hit_media_timeline(logical)
+                        {
+                            self.active_slider = Some(crate::frame_loop::ActiveSlider::MediaSeek {
+                                track, generation: self.lyric_generation,
+                            });
+                            self.expanded.home.seek_preview = Some(ratio);
+                            self.window.set_mouse_capture();
+                            in_content = true;
                         } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab
                             && let Some((slider_id, ratio)) = zones.hit_plugin_slider(logical)
                             && let Some((_, track)) = zones
@@ -940,10 +979,20 @@ impl AppState<'_> {
                 if self.active_slider.is_some() {
                     if !left_down {
                         self.active_slider = None;
+                        self.dirty |= self.expanded.home.seek_preview.take().is_some();
+                        self.expanded.home.pressed = None;
+                        self.expanded.pointer_down = false;
                         self.pointer_press = None;
                         self.window.release_mouse_capture();
                     } else if let Some(slider) = self.active_slider.as_ref() {
                         match slider {
+                            crate::frame_loop::ActiveSlider::MediaSeek { track, generation } => {
+                                let body = body_bounds(&self.placement.to_client(&self.geom));
+                                self.expanded.home.seek_preview = seek_ratio(
+                                    &self.expanded, body, *track, logical, *generation, self.lyric_generation,
+                                );
+                                self.dirty = true;
+                            }
                             crate::frame_loop::ActiveSlider::Volume(track) if track.w > 1.0 => {
                                 let ratio = wisland_render::ControlsLayout::slider_ratio(*track, logical.x);
                                 self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
@@ -1125,9 +1174,27 @@ impl AppState<'_> {
                 if std::mem::take(&mut self.expanded.pointer_down) {
                     self.dirty = true;
                 }
-                if self.active_slider.take().is_some() {
+                if let Some(slider) = self.active_slider.take() {
                     self.pointer_press = None;
                     self.window.release_mouse_capture();
+                    if let crate::frame_loop::ActiveSlider::MediaSeek { track, generation } = slider {
+                        self.expanded.home.seek_preview = None;
+                        self.expanded.home.pressed = None;
+                        self.expanded.home.hover = None;
+                        self.dirty = true;
+                        let body = body_bounds(&self.placement.to_client(&self.geom));
+                        if self.geom.expanded && !self.fs_hidden
+                            && let Some(ratio) = seek_ratio(&self.expanded, body, track, logical, generation, self.lyric_generation)
+                        {
+                            self.media_timeline.optimistic_seek(ratio, now);
+                            self.expanded.home.position = self.media_timeline.current_position(now);
+                            let _ = self.media_tx.send(MediaCommand::Seek {
+                                app: self.media_app_id.clone(),
+                                title: self.compact.media_title.clone(),
+                                ratio,
+                            });
+                        }
+                    }
                     continue;
                 }
                 if let Some(drag) = self.tab_drag.take() {
@@ -1394,19 +1461,8 @@ impl AppState<'_> {
                                 HomeTarget::Previous if !self.expanded.home.can_prev => continue,
                                 HomeTarget::Play if !self.expanded.home.can_play_pause => continue,
                                 HomeTarget::Next if !self.expanded.home.can_next => continue,
-                                HomeTarget::Seek => {
-                                    if let Some(ratio) = zones.hit_media_timeline(logical) {
-                                        self.media_timeline.optimistic_seek(ratio, now);
-                                        self.expanded.home.position =
-                                            self.media_timeline.current_position(now);
-                                        let _ = self.media_tx.send(MediaCommand::Seek {
-                                            app: self.media_app_id.clone(),
-                                            title: self.compact.media_title.clone(),
-                                            ratio,
-                                        });
-                                        self.dirty = true;
-                                    }
-                                }
+                                // Only a captured press on the timeline can commit a seek.
+                                HomeTarget::Seek => continue,
                                 HomeTarget::Previous => {
                                     let _ = self.media_tx.send(MediaCommand::Previous {
                                         app: self.media_app_id.clone(),
@@ -2071,6 +2127,7 @@ impl AppState<'_> {
                 }
             }
             WinEvent::CancelPointer => {
+                self.dirty |= self.expanded.home.seek_preview.take().is_some();
                 self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
                 if self.active_slider.take().is_some() {
                     self.window.release_mouse_capture();

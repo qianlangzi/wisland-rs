@@ -75,6 +75,7 @@ fn rotation_escapes_monitor_and_skips_empty_media() {
 }
 
 pub(crate) enum ActiveSlider {
+    MediaSeek { track: RectF, generation: u64 },
     Volume(RectF),
     Brightness(RectF),
     Plugin {
@@ -591,11 +592,26 @@ impl AppState<'_> {
 
     // A queued mouse-up may trail the physical button. Allow it to arrive,
     // but never turn motion after release into a new drag or move a live drag.
+    if let Some(ActiveSlider::MediaSeek { generation, .. }) = &self.active_slider
+        && (*generation != self.lyric_generation || !self.expanded.home.can_seek
+            || self.expanded.active_tab != PageKey::Home || !self.geom.expanded || self.fs_hidden)
+    {
+        self.active_slider = None;
+        self.pointer_press = None;
+        self.expanded.pointer_down = false;
+        self.expanded.home.seek_preview = None;
+        self.expanded.home.pressed = None;
+        self.window.release_mouse_capture();
+        self.dirty = true;
+    }
     if let Some(press) = &self.pointer_press {
         let fg = IslandWindow::foreground_window();
         let held = press.is_held(IslandWindow::left_button_down(), fg);
         if fg != press.foreground || (!held && now.duration_since(press.at) > Duration::from_millis(1500)) {
-            if self.compact.play_pressed || self.geom.mode == IslandMode::Dragging || self.expanded.drag_tab.is_some() {
+            if self.active_slider.take().is_some() || self.compact.play_pressed
+                || self.geom.mode == IslandMode::Dragging || self.expanded.drag_tab.is_some()
+            {
+                self.expanded.home.seek_preview = None;
                 self.window.release_mouse_capture();
             }
             if self.geom.mode == IslandMode::Dragging {
