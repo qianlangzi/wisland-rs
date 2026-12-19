@@ -50,6 +50,8 @@ pub struct HomeView {
     pub position_estimated: bool,
     pub duration: f64,
     pub can_seek: bool,
+    /// Pointer preview is independent of background playback samples.
+    pub seek_preview: Option<f64>,
     pub cover_hover: f32,
     pub pet_mood: PetMood,
     pub pet_expression: f32,
@@ -66,6 +68,37 @@ pub struct HomeView {
     pub launcher_scroll: f32,
     pub hover: Option<HomeTarget>,
     pub pressed: Option<HomeTarget>,
+}
+
+impl HomeView {
+    fn displayed_position(&self) -> Option<f64> {
+        if self.can_seek && let Some(ratio) = self.seek_preview {
+            return Some(ratio.clamp(0., 1.) * self.duration);
+        }
+        self.position
+    }
+
+    fn seek_highlight(&self) -> bool {
+        self.can_seek && (self.hover == Some(HomeTarget::Seek) || self.seek_preview.is_some())
+    }
+}
+
+#[test]
+fn seek_visuals_preview_only_on_supported_players() {
+    let mut view = HomeView {
+        position: Some(10.), duration: 200., hover: Some(HomeTarget::Seek),
+        seek_preview: Some(0.75), ..Default::default()
+    };
+    assert_eq!(view.displayed_position(), Some(10.));
+    assert!(!view.seek_highlight());
+    view.can_seek = true;
+    view.hover = None;
+    assert!(view.seek_highlight());
+    view.position = Some(11.);
+    assert_eq!(view.displayed_position(), Some(150.));
+    view.seek_preview = None;
+    assert_eq!(view.displayed_position(), Some(11.));
+    assert!(!view.seek_highlight());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,18 +494,26 @@ fn paint_player(
     let fg = d2d_color(palette.text, alpha);
     draw_txt(ctx, &formats.home_track, &label, title, fg, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    let h = 4.0 + 3.0 * h;
+    let highlight = view.seek_highlight();
+    let position = view.displayed_position();
+    let h = if highlight { 6.0 } else if view.can_seek { 4.0 } else { 3.0 };
     let bar = RectF { y: layout.seek.y + 8.0 - h / 2.0, h, ..layout.seek };
     fill_rr(ctx, bar, h / 2.0, d2d_color(palette.track, alpha));
-    if let Some(pos) = view.position
+    if let Some(pos) = position
         && view.duration > 0.0
     {
-        let width = (bar.w * (pos / view.duration).clamp(0.0, 1.0) as f32).max(h);
-        fill_rr(ctx, RectF { w: width, ..bar }, h / 2.0, d2d_color(palette.text, 0.85 * alpha));
+        let width = bar.w * (pos / view.duration).clamp(0.0, 1.0) as f32;
+        let opacity = if view.can_seek { 0.85 } else { 0.48 };
+        if width > 0. {
+            fill_rr(ctx, RectF { w: width.max(h), ..bar }, h / 2.0, d2d_color(palette.text, opacity * alpha));
+        }
+        if highlight {
+            fill_circle(ctx, bar.x + width, bar.center().y, 5., fg);
+        }
     }
     let time_fg = d2d_color(palette.text, palette.t3 * alpha);
     let times = RectF { y: layout.seek.y + 13.0, h: 14.0, ..layout.seek };
-    let position = view.position.map(|pos| {
+    let position = position.map(|pos| {
         if view.position_estimated { format!("≈{}", format_time(pos)) } else { format_time(pos) }
     }).unwrap_or_else(|| "--:--".into());
     draw_txt(ctx, &formats.home_number, &position, times, time_fg, DWRITE_TEXT_ALIGNMENT_LEADING);
