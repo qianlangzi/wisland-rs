@@ -893,6 +893,7 @@ impl AppState<'_> {
                 }
             }
             if changed("media.lyrics")
+                || changed("media.online_details")
                 || changed("media.bilibili_bridge")
                 || changed("media.lyrics_sources")
                 || changed("media.lyrics_custom_url")

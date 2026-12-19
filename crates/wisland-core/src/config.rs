@@ -40,6 +40,12 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         let value = Self::read_object(path)?;
         let mut config = Self::default_config();
+        // Older installations disabled both network lookups with one switch.
+        if value.pointer("/media/lyrics") == Some(&Value::Bool(false))
+            && value.pointer("/media/online_details").is_none()
+        {
+            config.set("media.online_details", Value::Bool(false));
+        }
         merge(&mut config.0, value);
         Ok(config)
     }

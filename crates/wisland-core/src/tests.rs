@@ -80,6 +80,18 @@ fn config_merges_settings_and_round_trips_unknown_json() {
 }
 
 #[test]
+fn online_details_respects_legacy_opt_out_and_independent_choice() {
+    let dir = TestDir::new();
+    let path = dir.0.join("config.json");
+    fs::write(&path, r#"{"media":{"lyrics":false}}"#).unwrap();
+    let mut cfg = Config::read(&path).unwrap();
+    assert_eq!(cfg.get_bool("media.online_details"), Some(false));
+    cfg.set("media.online_details", json!(true));
+    cfg.save(&path).unwrap();
+    assert_eq!(Config::read(&path).unwrap().get_bool("media.online_details"), Some(true));
+}
+
+#[test]
 fn config_recovers_from_missing_corrupt_and_non_object_json() {
     let dir = TestDir::new();
     let path = dir.0.join("config.json");

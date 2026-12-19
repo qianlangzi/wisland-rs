@@ -39,6 +39,7 @@
   "media": {
     "auto_show": true,
     "lyrics": true,
+    "online_details": true,
     "bilibili_bridge": true,
     "bilibili_subtitle_mode": "zh",
     "netease_log": true,

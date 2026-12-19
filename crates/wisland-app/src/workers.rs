@@ -1316,7 +1316,7 @@ impl AppState<'_> {
                     }
                     if m.is_music_player() && m.supports_lyrics()
                         && (m.cover.is_none() || m.duration_s <= 0.)
-                        && self.config.get_bool("media.lyrics").unwrap_or(true)
+                        && self.config.get_bool("media.online_details").unwrap_or(true)
                     {
                         let service = self.lyrics_service
                             .get_or_insert_with(|| configured_lyrics(&self.config)).clone();

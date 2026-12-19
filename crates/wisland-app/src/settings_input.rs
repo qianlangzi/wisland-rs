@@ -166,6 +166,7 @@ const LOOK: &[Field] = &[
 const MEDIA: &[Field] = &[
     ("media.auto_show", "开始播放时自动显示", Bool),
     ("media.lyrics", "显示滚动歌词", Bool),
+    ("media.online_details", "在线补全封面和时长", Bool),
     ("media.bilibili_bridge", "B 站字幕 / 歌词桥接", Bool),
     (
         "media.bilibili_subtitle_mode",
@@ -703,6 +704,7 @@ fn description(key: &str) -> &'static str {
         "island.auto_cycle_s" => "时间天气与小形象的自动轮换间隔，0 表示停用。",
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
+        "media.online_details" => "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。",
         "media.bilibili_bridge" => "同步浏览器 B 站 CC/AI 字幕到灵动岛；无字幕的音乐视频自动清洗歌名匹配歌词。",
         "media.bilibili_subtitle_mode" => "多轨字幕时的显示方式；单语最简洁美观，双语超宽时会自动平滑滚动。",
         "!bilibili_bridge_setup" => "打开本地引导页一键安装油猴脚本并查看实时连接状态。",
