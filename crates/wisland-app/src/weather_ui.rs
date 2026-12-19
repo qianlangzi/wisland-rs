@@ -561,12 +561,12 @@ impl ClientWeather {
 
     async fn report(&self, config: &Config, (lat, lon): (f64, f64)) -> Option<WeatherReport> {
         let now = chrono::Utc::now().timestamp();
+        let imperial = config.get_str("weather.units") == Some("imperial");
         if let Some(key) = config
             .get_str("weather.api_key")
             .map(str::trim)
             .filter(|key| !key.is_empty())
         {
-            let imperial = config.get_str("weather.units") == Some("imperial");
             let request = |url: &str| {
                 self.0
                     .get(url)
@@ -600,8 +600,22 @@ impl ClientWeather {
             .json()
             .await
             .ok()?;
-        response.report(now)
+        let report = response.report(now)?;
+        Some(if imperial { fahrenheit(report) } else { report })
     }
+}
+
+// Open-Meteo returns Celsius. OpenWeather already applies the requested units.
+fn fahrenheit(mut report: WeatherReport) -> WeatherReport {
+    let convert = |c: f64| c * 1.8 + 32.;
+    report.temperature = convert(report.temperature);
+    report.feels_like = report.feels_like.map(convert);
+    for hour in &mut report.hourly { hour.temp = convert(hour.temp); }
+    for day in &mut report.daily {
+        day.min = convert(day.min);
+        day.max = convert(day.max);
+    }
+    report
 }
 
 async fn request_json(request: reqwest::RequestBuilder) -> Option<Value> {
@@ -674,6 +688,23 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires live Open-Meteo"]
+    fn default_weather_source_obeys_units() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = ClientWeather::new().unwrap();
+            let mut config = Config::default();
+            let point = (31.2304, 121.4737);
+            let c = client.report(&config, point).await.unwrap();
+            config.set("weather.units", json!("imperial"));
+            let f = client.report(&config, point).await.unwrap();
+            for (c, f) in [(c.temperature, f.temperature), (c.hourly[0].temp, f.hourly[0].temp),
+                           (c.daily[0].max, f.daily[0].max), (c.feels_like.unwrap(), f.feels_like.unwrap())] {
+                assert!((c * 1.8 + 32. - f).abs() < 0.3);
+            }
+        });
+    }
+
+    #[test]
     fn weather_page_formats_the_reference_fields_and_distinguishes_night_from_day() {
         let midnight = chrono::DateTime::parse_from_rfc3339("2026-12-11T00:00:00+08:00")
             .unwrap()
@@ -693,7 +724,13 @@ mod tests {
             "daily":{"time":[midnight,midnight+86400],"temperature_2m_min":[-4,-3],"temperature_2m_max":[1,2],
                 "weather_code":[45,3],"sunrise":[midnight+447*60],"sunset":[midnight+1022*60]},
         })).unwrap();
-        let view = report_view("石家庄", forecast.report(now).unwrap());
+        let report = forecast.report(now).unwrap();
+        let us = report_view("石家庄", fahrenheit(report.clone()));
+        assert_eq!(us.temp_text, "30°");
+        assert_eq!(us.facts[0].1, "23°");
+        assert_eq!(us.hourly[0].temp, "28°");
+        assert_eq!(us.location_summary, "石家庄   最低 25° 最高 34°");
+        let view = report_view("石家庄", report);
         assert_eq!(view.condition, "阴");
         assert_eq!(view.location_summary, "石家庄   最低 -4° 最高 1°");
         assert_eq!(
