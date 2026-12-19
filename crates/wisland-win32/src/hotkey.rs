@@ -7,39 +7,29 @@ const MOD_NOREPEAT: u32 = 0x4000;
 
 pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
     let mut modifiers = MOD_NOREPEAT;
-    let mut key = 0;
+    let mut key = None;
     for part in spec.split('+').map(|part| part.trim().to_lowercase()) {
         match part.as_str() {
             "alt" => modifiers |= 0x1,
             "ctrl" | "control" => modifiers |= 0x2,
             "shift" => modifiers |= 0x4,
             "win" => modifiers |= 0x8,
-            "space" => key = 0x20,
             token => {
-                let mut chars = token.chars();
-                if let Some(character) = chars.next()
-                    && chars.next().is_none()
-                    && character.is_alphanumeric()
-                {
-                    let mut upper = character.to_uppercase();
-                    if let Some(character) = upper.next()
-                        && upper.next().is_none()
-                    {
-                        key = character as u32;
+                if key.is_some() { return None; }
+                key = Some(match token {
+                    "space" => 0x20,
+                    s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() =>
+                        s.as_bytes()[0].to_ascii_uppercase() as u32,
+                    s => {
+                        let number = s.strip_prefix('f')?.parse::<u32>().ok()?;
+                        if !(1..=24).contains(&number) { return None; }
+                        0x6f + number
                     }
-                } else if let Some(number) = token.strip_prefix('f')
-                    && number.bytes().all(|byte| byte.is_ascii_digit())
-                    && let Some(vk) = number
-                        .parse::<u32>()
-                        .ok()
-                        .and_then(|value| value.checked_add(0x6f))
-                {
-                    key = vk;
-                }
+                });
             }
         }
     }
-    (key != 0).then_some((modifiers, key))
+    Some((modifiers, key?))
 }
 
 #[derive(Default)]
@@ -100,7 +90,7 @@ mod tests {
         assert_eq!(parse_hotkey("Ctrl+Alt+I"), Some((0x4003, 0x49)));
         assert_eq!(parse_hotkey("Shift+F12"), Some((0x4004, 0x7b)));
         assert_eq!(parse_hotkey("Win+Space"), Some((0x4008, 0x20)));
-        assert_eq!(parse_hotkey(" Control ++ f24 "), Some((0x4002, 0x87)));
+        assert_eq!(parse_hotkey(" Control + f24 "), Some((0x4002, 0x87)));
     }
 
     #[test]
@@ -111,8 +101,9 @@ mod tests {
     }
 
     #[test]
-    fn preserves_reference_token_handling() {
-        assert_eq!(parse_hotkey("unknown+A+9"), Some((0x4000, 0x39)));
-        assert_eq!(parse_hotkey("F25"), Some((0x4000, 0x88)));
+    fn rejects_misspellings_extra_keys_and_invalid_function_keys() {
+        for spec in ["Ctrl+Altt+Q", "Ctrl+Shift+A+B", "F25", "Ctrl+F0", "Ctrl++Q", "Alt+中"] {
+            assert_eq!(parse_hotkey(spec), None, "{spec}");
+        }
     }
 }
