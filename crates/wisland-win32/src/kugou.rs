@@ -193,6 +193,48 @@ fn write_slider(slider: &IUIAutomationRangeValuePattern, ratio: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::UI::Accessibility::IUIAutomationRangeValuePattern_Impl;
+    use windows::core::{Result, implement};
+
+    // No player HWND is required. Exercise the same COM calls as a slider
+    // cached before the player was hidden, without seeking the user's song.
+    #[implement(IUIAutomationRangeValuePattern)]
+    struct TestSlider {
+        value: std::cell::Cell<f64>,
+    }
+
+    impl IUIAutomationRangeValuePattern_Impl for TestSlider_Impl {
+        fn SetValue(&self, value: f64) -> Result<()> {
+            self.value.set(value);
+            Ok(())
+        }
+        fn CurrentValue(&self) -> Result<f64> { Ok(self.value.get()) }
+        fn CurrentIsReadOnly(&self) -> Result<BOOL> { Ok(false.into()) }
+        fn CurrentMaximum(&self) -> Result<f64> { Ok(24000.) }
+        fn CurrentMinimum(&self) -> Result<f64> { Ok(0.) }
+        fn CurrentLargeChange(&self) -> Result<f64> { Ok(100.) }
+        fn CurrentSmallChange(&self) -> Result<f64> { Ok(1.) }
+        fn CachedValue(&self) -> Result<f64> { self.CurrentValue() }
+        fn CachedIsReadOnly(&self) -> Result<BOOL> { self.CurrentIsReadOnly() }
+        fn CachedMaximum(&self) -> Result<f64> { self.CurrentMaximum() }
+        fn CachedMinimum(&self) -> Result<f64> { self.CurrentMinimum() }
+        fn CachedLargeChange(&self) -> Result<f64> { self.CurrentLargeChange() }
+        fn CachedSmallChange(&self) -> Result<f64> { self.CurrentSmallChange() }
+    }
+
+    #[test]
+    fn hidden_player_uses_the_sampled_com_slider_for_seeks() {
+        let slider: IUIAutomationRangeValuePattern = TestSlider { value: 1200.0.into() }.into();
+        let mut timeline = Timeline { cached: Some(slider.clone()), ..Default::default() };
+        assert_eq!(timeline.sample(true), Some((12., 240., true)));
+        for (ratio, seconds) in [(0.75, 180.), (-0.05, 0.), (1.5, 240.)] {
+            assert!(timeline.seek(ratio));
+            assert_eq!(read_slider(&slider), Some((seconds, 240., true)));
+        }
+        assert!(!timeline.seek(f64::NAN));
+        assert_eq!(read_slider(&slider), Some((240., 240., true)));
+    }
 
     #[test]
     fn failed_hidden_search_sleeps_until_resume_or_window_restore() {
