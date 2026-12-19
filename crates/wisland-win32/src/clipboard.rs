@@ -48,6 +48,8 @@ pub struct ClipboardItem {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ClipboardStore {
     items: Vec<ClipboardItem>,
+    #[serde(skip)]
+    removed_images: Vec<String>,
 }
 
 impl ClipboardStore {
@@ -59,7 +61,7 @@ impl ClipboardStore {
         }
     }
 
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    pub fn save(&mut self, path: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec(self)?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
@@ -72,7 +74,41 @@ impl ClipboardStore {
         if result.is_err() {
             let _ = fs::remove_file(&temp);
         }
-        result
+        result?;
+        self.cleanup_images(path);
+        Ok(())
+    }
+
+    // Commit the new index before unlinking any of its previous images.
+    fn cleanup_images(&mut self, path: &Path) {
+        if self.removed_images.is_empty() { return; }
+        let Some(root) = path.parent().and_then(|p| fs::canonicalize(p.join("clips")).ok()) else {
+            return;
+        };
+        self.removed_images.retain(|old| {
+            let Some(name) = Path::new(old).file_name() else { return false };
+            let file = root.join(name);
+            let owned = file.file_stem().and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("wisland-"))
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && matches!(file.extension().and_then(|s| s.to_str()), Some("png" | "bmp"));
+            if !owned || self.items.iter().any(|item| {
+                Path::new(&item.image_path).file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+            }) {
+                return false;
+            }
+            fs::remove_file(file).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+        });
+    }
+
+    fn retain_items(&mut self, mut keep: impl FnMut(&ClipboardItem) -> bool) {
+        self.items.retain(|item| {
+            let retained = keep(item);
+            if !retained && item.kind == "image" {
+                self.removed_images.push(item.image_path.clone());
+            }
+            retained
+        });
     }
 
     /// Returns whether the text was added or refreshed in history.
@@ -143,7 +179,7 @@ impl ClipboardStore {
             self.items.insert(0, ClipboardItem { time, ..item });
         }
         let mut unpinned = 0;
-        self.items.retain(|item| {
+        self.retain_items(|item| {
             if item.pinned {
                 return true;
             }
@@ -160,13 +196,13 @@ impl ClipboardStore {
     }
 
     pub fn remove(&mut self, id: &str) {
-        self.items.retain(|item| item.id != id);
+        self.retain_items(|item| item.id != id);
     }
 
     /// Removes all unpinned items, keeping pinned ones (matches `clipboard.py::clear`).
     pub fn clear_unpinned(&mut self) -> bool {
         let before = self.items.len();
-        self.items.retain(|item| item.pinned);
+        self.retain_items(|item| item.pinned);
         self.items.len() != before
     }
 
@@ -488,7 +524,7 @@ mod tests {
             {"kind":"image", "text":"", "image_path":"clips/image.png", "time":1233.0, "pinned":false}
         ]});
         fs::write(&path, serde_json::to_vec(&input)?)?;
-        let store = ClipboardStore::load(&path)?;
+        let mut store = ClipboardStore::load(&path)?;
         assert_eq!(store.items().len(), 2);
         assert_ne!(store.items()[0].id, store.items()[1].id);
         store.save(&path)?;
@@ -496,6 +532,27 @@ mod tests {
         fs::remove_file(&path)?;
         assert_eq!(serde_json::from_slice::<Value>(&persisted?)?, input);
         Ok(())
+    }
+
+    #[test]
+    fn image_cleanup_waits_for_commit_and_preserves_pins_and_unrelated_files() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("wisland-clips-{}-{}", std::process::id(), next_id()));
+        fs::create_dir(&root)?;
+        let index = root.join("index.json");
+        let mut store = ClipboardStore::default();
+        store.push_image(&index, "png", &[1], 2)?;
+        store.toggle_pin(&store.items()[0].id.clone());
+        let user = root.join("clips/user.png");
+        fs::write(&user, [0])?;
+        for n in 2..=4 { store.push_image(&index, "png", &[n], 2)?; }
+        store.remove(&store.items()[0].id.clone());
+        store.clear_unpinned();
+        assert!(store.save(&root).is_err());
+        assert_eq!(fs::read_dir(root.join("clips"))?.count(), 5);
+        store.save(&index)?;
+        assert_eq!(fs::read_dir(root.join("clips"))?.count(), 2);
+        assert!(user.exists() && Path::new(&store.items()[0].image_path).exists());
+        fs::remove_dir_all(root)
     }
 
     #[test]
