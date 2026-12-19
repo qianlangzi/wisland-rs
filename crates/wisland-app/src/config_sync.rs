@@ -679,18 +679,7 @@ impl AppState<'_> {
                     self.start_pending_update(now);
                 } else {
                     panel.status("正在检查更新…".into());
-                    let configured = panel
-                        .draft
-                        .config
-                        .get_str("updates.github_repo")
-                        .unwrap_or_default()
-                        .trim();
-                    let repo = if configured.is_empty() {
-                        "qianlangzi/wisland-rs".to_owned()
-                    } else {
-                        configured.to_owned()
-                    };
-                    crate::workers::spawn_update_check(&self.rt, repo, &self.tx);
+                    crate::workers::spawn_update_check(&self.rt, &self.config, &self.tx, self.window.hwnd());
                 }
             }
             PanelAction::InstallPlugin => {
@@ -866,6 +855,12 @@ impl AppState<'_> {
             self.blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
             sync_tabs(&self.config, &mut self.expanded);
             self.isl_cfg = next;
+        }
+        if changed("updates") && !self.update_installing {
+            self.pending_update = None;
+            if let Some(panel) = self.settings_panel.as_mut() {
+                panel.set_update_label(None, &self.config);
+            }
         }
         if changed("media") {
             self.media_auto_show = self.config.get_bool("media.auto_show").unwrap_or(true);

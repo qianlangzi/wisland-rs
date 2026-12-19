@@ -19,8 +19,7 @@ use wisland_services::{
     stocks::StockService,
     translate::{TranslationResult, shared_translate_service},
     updater::{
-        UpdateInfo, UpdateStatus, apply_staged_update, check_github_release,
-        download_and_stage_update,
+        UpdateInfo, UpdateStatus, apply_staged_update, check_release, download_with_source,
     },
 };
 use wisland_win32::{
@@ -93,9 +92,10 @@ pub(crate) enum AsyncMsg {
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
     Translated(Result<TranslationResult, String>),
-    UpdateChecked(Result<UpdateStatus, String>),
+    UpdateChecked((String, String), Result<UpdateStatus, String>),
     UpdateProgress {
         version: String,
+        source: &'static str,
         downloaded: u64,
         total: Option<u64>,
     },
@@ -351,15 +351,24 @@ pub(crate) fn run_media_worker(
     }
 }
 
+fn update_sources(config: &Config) -> (String, String) {
+    let read = |key| config.get_str(key).unwrap_or_default().trim().to_owned();
+    (read("updates.github_repo"), read("updates.mirror_url"))
+}
+
 pub(crate) fn spawn_update_check(
     rt: &tokio::runtime::Runtime,
-    repo: String,
+    config: &Config,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
+    hwnd: isize,
 ) {
+    let sources = update_sources(config);
     let tx = tx.clone();
     rt.spawn(async move {
-        let res = check_github_release(&repo, env!("CARGO_PKG_VERSION")).await;
-        let _ = tx.send(AsyncMsg::UpdateChecked(res));
+        let res = check_release(&sources.0, &sources.1, env!("CARGO_PKG_VERSION")).await;
+        if tx.send(AsyncMsg::UpdateChecked(sources, res)).is_ok() {
+            wisland_win32::IslandWindow::wake_for_redraw(hwnd);
+        }
     });
 }
 
@@ -374,9 +383,10 @@ pub(crate) fn spawn_update_install(
         let version = info.version.clone();
         let tx_prog = tx.clone();
         let ver_prog = version.clone();
-        let staged = download_and_stage_update(&info, move |downloaded, total| {
+        let staged = download_with_source(&info, move |source, downloaded, total| {
             let _ = tx_prog.send(AsyncMsg::UpdateProgress {
                 version: ver_prog.clone(),
+                source,
                 downloaded,
                 total,
             });
@@ -740,7 +750,7 @@ impl AppState<'_> {
         self.compact.activity = Some(ActivityBanner {
             glyph: Glyphs::REFRESH,
             title: format!("正在更新 {ver}"),
-            sub: "正在连接下载…".into(),
+            sub: "正在选择下载源…".into(),
             accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
             progress: Some(0.0),
         });
@@ -1024,7 +1034,10 @@ impl AppState<'_> {
                 self.weather_status_until = Some(now + Duration::from_secs(4));
                 self.dirty = true;
             }
-            AsyncMsg::UpdateChecked(res) => {
+            AsyncMsg::UpdateChecked(sources, res) => {
+                if self.update_installing || sources != update_sources(&self.config) {
+                    continue;
+                }
                 match res {
                     Ok(UpdateStatus::Available(info)) => {
                         let ver = info.version.clone();
@@ -1078,6 +1091,7 @@ impl AppState<'_> {
             }
             AsyncMsg::UpdateProgress {
                 version,
+                source,
                 downloaded,
                 total,
             } => {
@@ -1088,9 +1102,9 @@ impl AppState<'_> {
                 let sub = match (pct, total) {
                     (Some(p), Some(t)) => {
                         let mb_tot = t as f64 / (1024.0 * 1024.0);
-                        format!("下载中 {:.0}% · {mb_done:.1}/{mb_tot:.1} MB", p * 100.0)
+                        format!("{source} {:.0}% · {mb_done:.1}/{mb_tot:.1} MB", p * 100.0)
                     }
-                    _ => format!("下载中 {mb_done:.1} MB…"),
+                    _ => format!("{source} {mb_done:.1} MB…"),
                 };
                 if let Some(settings) = self.settings_panel.as_mut() {
                     settings.status(format!("正在更新 {version} · {sub}"));

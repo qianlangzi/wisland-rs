@@ -37,17 +37,7 @@ impl AppState<'_> {
                     self.start_pending_update(std::time::Instant::now());
                     return;
                 }
-                let configured = self
-                    .config
-                    .get_str("updates.github_repo")
-                    .unwrap_or_default()
-                    .trim();
-                let repo = if configured.is_empty() {
-                    "qianlangzi/wisland-rs".to_owned()
-                } else {
-                    configured.to_owned()
-                };
-                spawn_update_check(&self.rt, repo, &self.tx);
+                spawn_update_check(&self.rt, &self.config, &self.tx, self.window.hwnd());
             }
             CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
             | CMD_THEME_SKY => {
