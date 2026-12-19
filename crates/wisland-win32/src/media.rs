@@ -370,11 +370,12 @@ impl MediaController {
         state.fill_from_caption(&mut self.captions.borrow_mut());
         if need_timeline && kugou::matches(&state.app_id)
             && self.apartment.get().is_some_and(Option::is_some)
-            && let Some((position, duration, _)) = self.timeline.borrow_mut().sample(true)
+            && let Some((position, duration, seekable)) = self.timeline.borrow_mut().sample(state.playing)
         {
             state.position_s = position;
             state.duration_s = duration;
             state.position_known = true;
+            state.can_seek = seekable && duration > 0.;
         }
         state.sampled_at = Some(Instant::now());
     }
@@ -577,9 +578,25 @@ impl MediaController {
     }
 
     pub fn seek(&self, _priority: &[String], app: &str, title: &str, ratio: f64) -> bool {
-        let Some(session)=self.target(app,title) else {return false};
-        crate::on_winrt(|| {
-            let ratio = ratio.clamp(0.0, 1.0);
+        if !ratio.is_finite() { return false; }
+        let ratio = ratio.clamp(0.0, 1.0);
+        if app.starts_with("audio:") {
+            if !app.eq_ignore_ascii_case("audio:kugou") || self.published.borrow().is_some() {
+                return false;
+            }
+            let output = self.output.borrow();
+            let current = self.captions.borrow_mut().track(app);
+            let valid = match (&output.track, current) {
+                (Some(track), Some((song, artist))) => track.can_seek && track.app_id == app
+                    && song == title && track.title == title && track.artist == artist,
+                (None, None) => output.last.as_ref().is_some_and(|(name, _)|
+                    name.eq_ignore_ascii_case("kugou") && title == source_label(name)),
+                _ => false,
+            };
+            return valid && self.timeline.borrow_mut().seek(ratio);
+        }
+        let Some(session) = self.target(app, title) else { return false };
+        let native = crate::on_winrt(|| {
             if session.GetPlaybackInfo().and_then(|info| info.Controls())
                 .and_then(|controls| controls.IsPlaybackPositionEnabled()).unwrap_or(false)
                 && let Ok(timeline) = session.GetTimelineProperties()
@@ -590,10 +607,12 @@ impl MediaController {
                     + (end.Duration.saturating_sub(start.Duration) as f64 * ratio) as i64;
                 return session.TryChangePlaybackPositionAsync(position).ok()?.get().ok();
             }
-            Some(kugou::matches(app) && kugou::seek(ratio))
+            None
         })
         .flatten()
-        .unwrap_or(false)
+        .unwrap_or(false);
+        native || (kugou::matches(app) && self.apartment.get().is_some_and(Option::is_some)
+            && self.timeline.borrow_mut().seek(ratio))
     }
 
     pub fn next(&self, priority: &[String]) -> bool {
@@ -708,7 +727,13 @@ mod tests {
         assert!(output.title == native.title);
         assert!(output.artist == native.artist || output.artist.split('、').next() == Some(native.artist.as_str()));
         assert!(output.position_known && output.duration_s > 0.);
-        assert!(!output.can_seek && !output.can_play_pause);
+        let (_, _, seekable) = media.timeline.borrow_mut().sample(true).unwrap();
+        assert_eq!(output.can_seek, seekable);
+        assert!(!output.can_play_pause);
+        media.published.replace(None);
+        media.output.borrow_mut().remember(&output);
+        assert!(!media.seek(&[], &output.app_id, "unrelated track", 0.5));
+        assert!(!media.seek(&[], &output.app_id, &output.title, f64::NAN));
     }
 
     #[test]

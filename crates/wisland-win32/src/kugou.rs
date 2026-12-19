@@ -121,6 +121,27 @@ impl Search {
     }
 }
 impl Timeline {
+    pub fn seek(&mut self, ratio: f64) -> bool {
+        if !ratio.is_finite() { return false; }
+        let ratio = ratio.clamp(0., 1.);
+        // Use the exact UIA control sampled on this apartment. It can remain
+        // valid after the main window has been hidden in the tray.
+        if let Some(pattern) = self.cached.as_ref()
+            && write_slider(pattern, ratio)
+        {
+            return true;
+        }
+        self.cached = None;
+        self.search = Search::default();
+        if let Ok(pattern) = slider(visible_player())
+            && write_slider(&pattern, ratio)
+        {
+            self.cached = Some(pattern);
+            return true;
+        }
+        false
+    }
+
     pub fn sample(&mut self, playing: bool) -> Option<(f64, f64, bool)> {
         if let Some(cached) = &self.cached {
             if let Some(sample) = read_slider(cached) {
@@ -158,15 +179,15 @@ fn read_slider(slider: &IUIAutomationRangeValuePattern) -> Option<(f64, f64, boo
     }
 }
 
-pub fn seek(ratio: f64) -> bool {
-    slider(visible_player()).is_ok_and(|slider| unsafe {
+fn write_slider(slider: &IUIAutomationRangeValuePattern, ratio: f64) -> bool {
+    unsafe {
         slider
             .CurrentIsReadOnly()
             .is_ok_and(|value| !value.as_bool())
             && slider
                 .CurrentMaximum()
-                .is_ok_and(|max| max > 0.0 && slider.SetValue(max * ratio).is_ok())
-    })
+                .is_ok_and(|max| max.is_finite() && max > 0.0 && slider.SetValue(max * ratio).is_ok())
+    }
 }
 
 #[cfg(test)]
