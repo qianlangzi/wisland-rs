@@ -68,6 +68,22 @@ use workers::{
     spawn_notifications, spawn_stocks, PageWake,
 };
 
+fn application_dir(exe: &std::path::Path) -> Option<&std::path::Path> {
+    let parent = exe.parent()?;
+    Some(parent.ancestors().find(|p| p.join("CUSTOM_BUILD").is_file()).unwrap_or(parent))
+}
+
+#[test]
+fn portable_data_follows_executable_or_custom_build_root() {
+    let root = std::env::temp_dir().join(format!("wisland-root-{}", uuid::Uuid::new_v4()));
+    let exe = root.join("bin/wisland-app.exe");
+    assert_eq!(application_dir(&exe), exe.parent());
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("CUSTOM_BUILD"), []).unwrap();
+    assert_eq!(application_dir(&exe), Some(root.as_path()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn main() {
     let t_start = Instant::now();
     enable_per_monitor_dpi();
@@ -99,13 +115,10 @@ fn main() {
         attach_parent_console();
     }
 
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(root) = exe
-            .ancestors()
-            .skip(1)
-            .find(|path| path.join("CUSTOM_BUILD").is_file())
-        && let Err(error) = std::env::set_current_dir(root)
-    {
+    // Shortcuts, Run keys and the updater can all supply different working directories.
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(root) = application_dir(&exe) else { return };
+    if let Err(error) = std::env::set_current_dir(root) {
         eprintln!("could not select Wisland application directory: {error}");
         return;
     }
