@@ -43,7 +43,7 @@ pub(crate) fn open_knowledge_in_obsidian(
 }
 
 impl AppState<'_> {
-    pub(crate) fn handle_knowledge_search_char(&mut self, unit: u16) {
+    pub(crate) fn handle_knowledge_search_char(&mut self, unit: u32) {
         match unit {
             13 => {
                 self.expanded.knowledge_search_open = false;
@@ -76,7 +76,7 @@ impl AppState<'_> {
                 }
             }
             _ => {
-                if let Some(ch) = char::from_u32(u32::from(unit))
+                if let Some(ch) = char::from_u32(unit)
                     && !ch.is_control()
                 {
                     if self.expanded.knowledge_search_select_all {
@@ -96,7 +96,7 @@ impl AppState<'_> {
         self.dirty = true;
     }
 
-    pub(crate) fn handle_translate_char(&mut self, unit: u16) {
+    pub(crate) fn handle_translate_char(&mut self, unit: u32) {
         match unit {
             13 => {
                 self.expanded.translate.editing = false;
@@ -147,7 +147,7 @@ impl AppState<'_> {
                 }
             }
             _ => {
-                if let Some(ch) = char::from_u32(u32::from(unit))
+                if let Some(ch) = char::from_u32(unit)
                     && !ch.is_control()
                 {
                     if self.expanded.translate.select_all {

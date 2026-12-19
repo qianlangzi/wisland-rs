@@ -201,7 +201,7 @@ pub enum WinEvent {
         scale: f32,
     },
     Resized,
-    TextInput(u16),
+    TextInput(u32),
     ImePreedit(String),
     SaveShortcut,
     Escape,
@@ -216,6 +216,7 @@ struct WindowState {
     releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
     text_focus: Cell<bool>,
+    high_surrogate: Cell<Option<u16>>,
     ime_pos: Cell<Option<(i32, i32)>>,
     last_topmost_check: Cell<Option<(isize, bool, Instant)>>,
     panel: bool,
@@ -692,6 +693,7 @@ impl IslandWindow {
     }
 
     pub fn set_text_focus(&self, active: bool) {
+        if !active { self.state.high_surrogate.set(None); }
         if self.state.panel {
             return;
         }
@@ -1085,8 +1087,9 @@ unsafe extern "system" fn window_proc(
                     let committed = unsafe { read_ime_string(himc, GCS_RESULTSTR) };
                     if !committed.is_empty() {
                         events.push(WinEvent::ImePreedit(String::new()));
-                        for unit in committed {
-                            events.push(WinEvent::TextInput(unit));
+                        state.high_surrogate.set(None);
+                        for ch in char::decode_utf16(committed).flatten() {
+                            events.push(WinEvent::TextInput(ch as u32));
                         }
                         handled = true;
                     }
@@ -1109,11 +1112,23 @@ unsafe extern "system" fn window_proc(
         WM_IME_ENDCOMPOSITION if state.panel || state.text_focus.get() => {
             WinEvent::ImePreedit(String::new())
         }
-        WM_CHAR if state.panel || state.text_focus.get() => WinEvent::TextInput(wparam.0 as u16),
+        WM_CHAR if state.panel || state.text_focus.get() => {
+            let unit = wparam.0 as u16;
+            let high = state.high_surrogate.take();
+            if (0xd800..=0xdbff).contains(&unit) {
+                state.high_surrogate.set(Some(unit));
+                return LRESULT(0);
+            }
+            let Some(ch) = char::decode_utf16(high.into_iter().chain([unit])).flatten().next() else {
+                return LRESULT(0);
+            };
+            WinEvent::TextInput(ch as u32)
+        }
         WM_KEYDOWN if (state.panel || state.text_focus.get()) && wparam.0 as u32 == 0x1b => {
             WinEvent::Escape
         }
         WM_KILLFOCUS if !state.panel && state.text_focus.get() => {
+            state.high_surrogate.set(None);
             state.text_focus.set(false);
             unsafe {
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
@@ -1465,6 +1480,21 @@ pub fn process_working_set_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wm_char_combines_surrogates_across_pumps() {
+        let panel = IslandWindow::new_panel(800., 540., "unicode test").unwrap();
+        let mut text = String::new();
+        for unit in "A𠮷😄中".encode_utf16() {
+            unsafe { SendMessageW(panel.state.hwnd.get(), WM_CHAR, WPARAM(unit as usize), LPARAM(1)); }
+            for event in panel.pump_events() {
+                if let WinEvent::TextInput(scalar) = event {
+                    text.push(char::from_u32(scalar).unwrap());
+                }
+            }
+        }
+        assert_eq!(text, "A𠮷😄中");
+    }
 
     #[test]
     fn topmost_order_ignores_a_second_island_above_both_windows() {

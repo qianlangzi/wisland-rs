@@ -235,7 +235,7 @@ impl SettingsPanel {
                                 }
                             }
                             _ => {
-                                if let Some(character) = char::from_u32(u32::from(unit))
+                                if let Some(character) = char::from_u32(unit)
                                     && !character.is_control()
                                     && (self.select_all || text.chars().count() < 4096)
                                 {
@@ -295,7 +295,7 @@ impl SettingsPanel {
                             }
                         }
                         _ => {
-                            if let Some(character) = char::from_u32(u32::from(unit))
+                            if let Some(character) = char::from_u32(unit)
                                 && !character.is_control()
                                 && (self.select_all || self.view.search.chars().count() < 48)
                             {
