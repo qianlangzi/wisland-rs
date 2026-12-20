@@ -14,8 +14,7 @@ use wisland_win32::{
     pick_open_files, prompt_list, prompt_secret, prompt_text,
 };
 
-#[path = "typography.rs"]
-mod typography;
+use crate::typography;
 
 use crate::{
     HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID,

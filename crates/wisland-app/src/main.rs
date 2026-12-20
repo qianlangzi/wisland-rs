@@ -6,11 +6,14 @@ mod composition;
 mod config_sync;
 mod diagnostics;
 mod frame_loop;
+mod frame_render;
 mod funds;
 mod home_state;
 mod input;
 mod input_controls;
 mod input_inline;
+mod input_pages;
+mod input_stocks;
 mod input_tray;
 mod knowledge_capture;
 mod notifications;
@@ -23,6 +26,7 @@ mod settings_input;
 mod settings_panel;
 mod stock_alerts;
 mod translation;
+mod typography;
 mod weather_ui;
 mod workers;
 
@@ -592,18 +596,7 @@ fn main() {
     let weather_status_until = None;
     let previous_tab = expanded.active_tab;
     let nav_spring = wisland_core::spring::Spring::new(1.0, 340.0, 0.64, 0.003);
-    let prev_stock_subtab = expanded.m4.stock_subtab;
-    let stock_subtab_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
-    let stock_subtab_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
-    let prev_knowledge_filter = 0usize;
-    let knowledge_filter_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
-    let knowledge_filter_slide_spring = wisland_core::spring::Spring::new(0.0, 380.0, 0.78, 0.004);
-    let prev_stock_market = expanded.m4.stock_market;
-    let stock_market_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
-    let prev_research_sec = expanded.m4.research_active_section;
-    let research_sec_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
-    let prev_clash_mode_idx = 0usize;
-    let clash_mode_spring = wisland_core::spring::Spring::new(0.0, 420.0, 0.74, 0.004);
+    let secondary_springs = frame_loop::SecondarySprings::new(&expanded);
     let wheel_remainder = 0.0_f32;
     let stock_wheel_remainder = 0.0_f32;
     let market_wheel_remainder = 0.0_f32;
@@ -634,13 +627,10 @@ fn main() {
         last_vol_key = Some((expanded.volume_pct, vol.muted));
     }
 
-    let sample_at = Instant::now();
-    let sample_cpu = profile_time.and_then(|_| wisland_win32::window::process_usage());
-    let (loops, frames, captures) = (0_u64, 0_u64, 0_u64);
+    let profiler = frame_render::ProfileSampler::new(profile_time);
 
     let app = AppState {
         t_start,
-        profile_time,
         config_path,
         config,
         isl_cfg,
@@ -778,18 +768,7 @@ fn main() {
         weather_status_until,
         previous_tab,
         nav_spring,
-        prev_stock_subtab,
-        stock_subtab_spring,
-        stock_subtab_slide_spring,
-        prev_knowledge_filter,
-        knowledge_filter_spring,
-        knowledge_filter_slide_spring,
-        prev_stock_market,
-        stock_market_spring,
-        prev_research_sec,
-        research_sec_spring,
-        prev_clash_mode_idx,
-        clash_mode_spring,
+        secondary_springs,
         wheel_remainder,
         stock_wheel_remainder,
         market_wheel_remainder,
@@ -809,11 +788,7 @@ fn main() {
         update_installing: false,
         cover_hover,
         media_timeline,
-        sample_at,
-        sample_cpu,
-        loops,
-        frames,
-        captures,
+        profiler,
         plugins,
     };
     let mut app = app;

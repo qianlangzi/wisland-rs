@@ -32,7 +32,7 @@ const COLORS: &[(&str, u32)] = &[
     ("紫罗兰", 0x8A55D8),
 ];
 
-pub(super) fn font_label(name: &str) -> String {
+pub(crate) fn font_label(name: &str) -> String {
     if name.trim().is_empty() {
         return "默认字体".into();
     }
@@ -51,7 +51,7 @@ fn checked_family(fonts: &SystemFonts, value: &str) -> Result<String, String> {
     }
 }
 
-pub(super) fn choose_font(owner: &IslandWindow, current: &str) -> Result<Option<String>, String> {
+pub(crate) fn choose_font(owner: &IslandWindow, current: &str) -> Result<Option<String>, String> {
     let fonts = SystemFonts::current().map_err(|_| "读取系统字体失败")?;
     let mut items = vec![
         TrayMenuItem::Command {
@@ -83,7 +83,7 @@ pub(super) fn choose_font(owner: &IslandWindow, current: &str) -> Result<Option<
     }
 }
 
-pub(super) fn choose_color(owner: &IslandWindow, current: Rgba) -> Result<Option<Rgba>, String> {
+pub(crate) fn choose_color(owner: &IslandWindow, current: Rgba) -> Result<Option<Rgba>, String> {
     let mut items = vec![
         TrayMenuItem::Command {
             id: 1,
