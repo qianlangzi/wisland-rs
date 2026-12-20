@@ -30,6 +30,7 @@ pub struct PetInput {
 }
 
 pub struct PetController {
+    gaze: Option<GazeCycle>,
     ex: Spring,
     ey: Spring,
     expression: Spring,
@@ -51,9 +52,23 @@ pub struct PetController {
     start: Instant,
 }
 
+struct GazeCycle {
+    frame: usize,
+    since: Option<Instant>,
+    interval: Duration,
+}
+
+impl GazeCycle {
+    fn advance(&mut self, now: Instant) {
+        self.frame = (self.frame + 1) % wisland_render::GAZE_COUNT;
+        self.since = Some(now);
+    }
+}
+
 impl PetController {
     pub fn new(now: Instant) -> Self {
         Self {
+            gaze: None,
             ex: Spring::new(0.0, 140.0, 0.8, 0.01),
             ey: Spring::new(0.0, 140.0, 0.8, 0.01),
             expression: Spring::new(0.0, 200.0, 0.72, 0.003),
@@ -76,6 +91,14 @@ impl PetController {
         }
     }
 
+    pub fn configure(&mut self, config: &Config) {
+        self.gaze = (config.get_str("island.pet_pack") == Some("gaze")).then(|| GazeCycle {
+            frame: self.gaze.as_ref().map_or(0, |g| g.frame),
+            since: None,
+            interval: Duration::from_secs(config.get_u64("island.gaze_cycle_s").unwrap_or(10).min(600)),
+        });
+    }
+
     fn next_mood(&mut self) -> PetMood {
         self.rng_state = self
             .rng_state
@@ -92,6 +115,10 @@ impl PetController {
     }
 
     pub fn tap(&mut self, now: Instant) {
+        if let Some(gaze) = &mut self.gaze {
+            gaze.advance(now);
+            return;
+        }
         self.last_attention = now;
         self.surprise_until = None;
         self.idle_until = None;
@@ -112,6 +139,27 @@ impl PetController {
 
     pub fn step(&mut self, now: Instant, dt: f32, input: PetInput) -> PetFace {
         let PetInput { look_px, near, pressed, compact, quiet, audio_peak } = input;
+        self.press.to(if pressed && !quiet { 1. } else { 0. }, None, None);
+        self.press.step(dt);
+        if let Some(gaze) = &mut self.gaze {
+            let since = *gaze.since.get_or_insert(now);
+            if !pressed && !gaze.interval.is_zero() && now.saturating_duration_since(since) >= gaze.interval {
+                gaze.advance(now);
+            }
+            // Smoothly limit travel even when the pointer is on another monitor.
+            let (x, y) = (look_px.x / 270., look_px.y / 360.);
+            let length = (1. + x * x + y * y).sqrt();
+            self.ex.to(x / length, None, None);
+            self.ey.to(y / length, None, None);
+            self.ex.step(dt);
+            self.ey.step(dt);
+            return PetFace {
+                gaze_frame: Some(gaze.frame),
+                look: (self.ex.x.clamp(-1., 1.), self.ey.x.clamp(-1., 1.)),
+                press: self.press.x.clamp(0., 1.),
+                ..PetFace::default()
+            };
+        }
         let scale = if compact { 1.0 } else { 2.3 };
         let holding_tap = self.tap_hold_until.is_some_and(|until| now < until);
         if near && !self.near {
@@ -174,7 +222,6 @@ impl PetController {
             self.beat.to(0.0, Some(200.0), Some(0.7));
         }
         self.tap_bounce.to(0.0, Some(320.0), Some(0.42));
-        self.press.to(if pressed && !quiet { 1. } else { 0. }, None, None);
 
         self.ex.step(dt);
         self.ey.step(dt);
@@ -182,7 +229,6 @@ impl PetController {
         self.tired.step(dt);
         self.beat.step(dt);
         self.tap_bounce.step(dt);
-        self.press.step(dt);
 
         let blink_dur = Duration::from_secs_f32(0.16 + 0.18 * self.tired.x.clamp(0.0, 1.0));
         if now >= self.blink_at + blink_dur {
@@ -207,6 +253,7 @@ impl PetController {
         let pulse = (elapsed * 7.0).sin();
 
         PetFace {
+            gaze_frame: None,
             mood: active_mood,
             expression: self.expression.x.clamp(0.0, 1.0),
             look: (self.ex.x.clamp(-1.0, 1.0), self.ey.x.clamp(-1.0, 1.0)),
@@ -583,6 +630,61 @@ pub fn launch_home_item(config: &Config, index: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaze_taps_reset_the_timer_and_both_views_share_the_cycle() {
+        let start = Instant::now();
+        let mut pet = PetController::new(start);
+        pet.configure(&Config::default());
+        let compact = PetInput { compact: true, ..Default::default() };
+        let home = PetInput::default();
+        let t = |seconds| start + Duration::from_secs(seconds);
+        // The first visible frame starts the timer, even after a long hidden period.
+        let first = pet.step(t(30), 0.016, compact);
+        assert_eq!(first.gaze_frame, Some(0));
+        pet.tap(t(39));
+        let second = pet.step(t(40), 0.016, home);
+        assert_eq!(second.gaze_frame, Some(1));
+        assert!(second.visibly_differs(first));
+        assert_eq!(pet.step(t(48), 0.016, compact).gaze_frame, Some(1));
+        for i in 2..=10 {
+            assert_eq!(pet.step(t(29 + 10*i), 0.016, home).gaze_frame, Some(i as usize % 10));
+        }
+        let held = pet.step(t(139), 0.016, PetInput { pressed: true, ..compact });
+        assert_eq!(held.gaze_frame, Some(0));
+        assert!(held.press > 0.);
+        pet.tap(t(140));
+        assert_eq!(pet.step(t(140), 0.016, home).gaze_frame, Some(1));
+    }
+
+    #[test]
+    fn manual_gaze_tracks_distant_cursors_and_can_switch_back_to_classic() {
+        let now = Instant::now();
+        let mut cfg = Config::default();
+        cfg.set("island.gaze_cycle_s", json!(0));
+        let mut pet = PetController::new(now);
+        pet.configure(&cfg);
+        pet.tap(now);
+        let later = now + Duration::from_secs(600);
+        for sign in [-1., 1.] {
+            let input = PetInput {
+                look_px: PointF::new(2400. * sign, -1800. * sign),
+                ..Default::default()
+            };
+            for _ in 0..90 { pet.step(later, 0.016, input); }
+            let face = pet.step(later, 0.016, input);
+            assert_eq!(face.gaze_frame, Some(1));
+            assert!(face.look.0 * sign > 0.7 && face.look.1 * sign < -0.4);
+        }
+        for pack in ["classic", "unknown"] {
+            cfg.set("island.pet_pack", json!(pack));
+            pet.configure(&cfg);
+            pet.tap(later);
+            let face = pet.step(later, 0.016, PetInput::default());
+            assert_eq!(face.gaze_frame, None);
+            assert_ne!(face.mood, PetMood::Idle);
+        }
+    }
 
     #[test]
     fn pet_tap_cycles_all_seven_moods_and_supports_press_and_compact_idle() {

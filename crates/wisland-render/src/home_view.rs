@@ -40,6 +40,8 @@ pub enum PetMood {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PetFace {
+    /// None uses the original animated vector expressions.
+    pub gaze_frame: Option<usize>,
     pub mood: PetMood,
     pub expression: f32,
     pub look: (f32, f32),
@@ -52,7 +54,8 @@ pub struct PetFace {
 
 impl PetFace {
     pub fn visibly_differs(self, previous: Self) -> bool {
-        self.mood != previous.mood
+        self.gaze_frame != previous.gaze_frame
+            || self.mood != previous.mood
             || (self.expression - previous.expression).abs() >= 0.002
             || (self.look.0 - previous.look.0).abs() >= 0.005
             || (self.look.1 - previous.look.1).abs() >= 0.005
@@ -285,7 +288,10 @@ pub(crate) fn paint_home_page(
     paint_player(ctx, formats, images, layout, palette, view, alpha);
     let mut center = layout.pet.center();
     center.y -= 4.;
-    paint_pet(ctx, formats, center, palette, view.pet, 2.3, alpha);
+    let scale = if view.pet.gaze_frame.is_some() {
+        (layout.pet.w / 66.).clamp(0., 2.3)
+    } else { 2.3 };
+    paint_pet(ctx, formats, center, palette, view.pet, scale, alpha);
     paint_timer_bar(ctx, formats, layout, palette, view, alpha);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
@@ -699,6 +705,9 @@ pub(crate) fn paint_pet(
     ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF,
     palette: &Palette, face: PetFace, s: f32, alpha: f32,
 ) {
+    if crate::gaze::paint(ctx, center, face, s, alpha) {
+        return;
+    }
     use PetMood::*;
     use PathCmd::*;
     let (look_x, look_y) = face.look;

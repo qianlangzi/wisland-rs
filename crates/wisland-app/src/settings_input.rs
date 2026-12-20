@@ -149,6 +149,12 @@ const LOOK: &[Field] = &[
         ]),
     ),
     ("island.auto_cycle_s", "轮换时小形象停留秒数", Integer(0, 600)),
+    (
+        "island.pet_pack",
+        "小形象表情包",
+        Choice(&[("gaze", "侧眸（10 个角色）"), ("classic", "原版表情")]),
+    ),
+    ("island.gaze_cycle_s", "侧眸角色轮播间隔（秒）", Integer(0, 600)),
     ("island.tab_order", "板块顺序（每行一个 ID）", List),
     (
         "island.hidden_tabs",
@@ -644,6 +650,7 @@ fn section_heading(key: &str) -> Option<&'static str> {
         "island.theme" => "主题与效果",
         "island.expand_mode" => "展开与收起",
         "island.compact_view" => "收起态",
+        "island.pet_pack" => "小形象",
         "island.tab_order" => "板块",
         "hotkeys.toggle" => "快捷键",
         "media.auto_show" => "播放",
@@ -702,6 +709,8 @@ fn description(key: &str) -> &'static str {
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",
+        "island.pet_pack" => "收起态和主页共用。侧眸角色的眼睛会跟随鼠标，点击可切换角色。",
+        "island.gaze_cycle_s" => "默认每 10 秒换一个角色。填 0 仅手动切换，不影响收起态的视图轮换。",
         "island.auto_cycle_s" => "小形象、时间天气、系统监控按 3∶2∶1 轮换。填 30 依次显示 30、20、10 秒，填 0 停用。",
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
@@ -1423,6 +1432,7 @@ mod tests {
         };
         assert_eq!(count(LOOK, "island.theme"), Some(5));
         assert_eq!(count(LOOK, "island.motion"), Some(3));
+        assert_eq!(count(LOOK, "island.pet_pack"), Some(2));
         assert_eq!(count(LOOK, "island.gpu_preference"), Some(3));
         assert_eq!(count(NOTIFY, "notify.popup.position"), Some(6));
     }

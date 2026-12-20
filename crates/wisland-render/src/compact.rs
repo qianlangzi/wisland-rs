@@ -837,7 +837,9 @@ fn paint_compact_body(
             let badge_w = state.pet_badge_width();
             let mut center = state.pet_center(body, edge);
             let scale = (body.h / 36.).min(1.0);
-            center.y -= 1.5 * scale;
+            if state.pet.gaze_frame.is_none() {
+                center.y -= 1.5 * scale;
+            }
             paint_pet(ctx, formats, center, palette, state.pet, scale, alpha);
             if badge_w > 0.0 {
                 paint_badges(
@@ -1483,7 +1485,8 @@ fn paint_compact_vertical(
             }
         }
         CompactViewMode::Pet => {
-            let scale = (body.w / 64.).min(0.9);
+            let width = if state.pet.gaze_frame.is_some() { 70. } else { 64. };
+            let scale = (body.w / width).min(0.9);
             paint_pet(ctx, formats, state.pet_center(body, edge), palette, state.pet, scale, alpha);
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }

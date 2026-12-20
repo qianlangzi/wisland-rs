@@ -611,7 +611,8 @@ fn main() {
     let resume_until: Option<Instant> = None;
     let flash_processes = extract_flash_processes(&config);
     let last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
-    let pet = home_state::PetController::new(Instant::now());
+    let mut pet = home_state::PetController::new(Instant::now());
+    pet.configure(&config);
     let pomodoro = home_state::PomodoroTimer::default();
     let monitor_sampler = wisland_win32::SystemMonitorSampler::new();
     let monitor_active = false;

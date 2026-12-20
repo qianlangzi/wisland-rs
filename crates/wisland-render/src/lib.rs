@@ -3,6 +3,8 @@ pub mod bundled_fonts;
 pub mod compact;
 pub mod d2d;
 pub mod expanded;
+mod gaze;
+pub use gaze::GAZE_COUNT;
 mod home_images;
 mod layered;
 mod home_view;

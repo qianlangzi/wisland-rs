@@ -27,6 +27,8 @@
     "pinned": false,
     "compact_view": "clock",
     "auto_cycle_s": 30,
+    "pet_pack": "gaze",
+    "gaze_cycle_s": 10,
     "passthrough": false,
     "onboarding_done": false
   },

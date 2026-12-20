@@ -866,6 +866,9 @@ impl AppState<'_> {
                 }
             }
             self.auto_cycle_s = self.config.get_u64("island.auto_cycle_s").unwrap_or(30);
+            if changed("island.pet_pack") || changed("island.gaze_cycle_s") {
+                self.pet.configure(&self.config);
+            }
             if changed("island.compact_view") || changed("island.auto_cycle_s") {
                 self.base_view = compact_view(&next.compact_view, self.auto_cycle_s);
                 self.wheel_view = None;

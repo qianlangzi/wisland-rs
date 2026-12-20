@@ -1284,6 +1284,7 @@ impl LiquidGlassRenderer {
 impl Drop for LiquidGlassRenderer {
     fn drop(&mut self) {
         clear_solid_brush_for(self.d2d_ctx.as_raw() as usize);
+        crate::gaze::clear_for(self.d2d_ctx.as_raw() as usize);
     }
 }
 
