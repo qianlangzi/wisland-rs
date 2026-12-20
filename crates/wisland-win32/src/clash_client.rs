@@ -1,8 +1,21 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn PeekNamedPipe(
+        h_named_pipe: *mut std::ffi::c_void,
+        lp_buffer: *mut std::ffi::c_void,
+        n_buffer_size: u32,
+        lp_bytes_read: *mut u32,
+        lp_total_bytes_avail: *mut u32,
+        lp_bytes_left_this_message: *mut u32,
+    ) -> i32;
+}
 
 use serde_json::{Value, json};
 
@@ -100,7 +113,7 @@ impl ClashClient {
                 http_request(&ep.base_url, method, path, &ep.secret, body.as_deref(), timeout_ms)
             }
             Transport::Pipe { path: pipe, secret } => {
-                pipe_request(pipe, method, path, secret, body.as_deref())
+                pipe_request(pipe, method, path, secret, body.as_deref(), timeout_ms)
             }
         };
         let Ok((status, data)) = resp else {
@@ -460,7 +473,9 @@ fn pipe_request(
     path: &str,
     secret: &str,
     body: Option<&[u8]>,
+    timeout_ms: u64,
 ) -> std::io::Result<(u16, Vec<u8>)> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
     let req = build_http_request(method, path, secret, body);
     let mut file = None;
     for attempt in 0..6u64 {
@@ -470,6 +485,9 @@ fn pipe_request(
                 break;
             }
             Err(err) if err.raw_os_error() == Some(231) => {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "pipe busy"));
+                }
                 std::thread::sleep(Duration::from_millis(50 * (attempt + 1)));
             }
             Err(err) => return Err(err),
@@ -479,8 +497,37 @@ fn pipe_request(
     file.write_all(&req)?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 16384];
+    let handle = file.as_raw_handle();
     loop {
-        match file.read(&mut chunk) {
+        let mut avail: u32 = 0;
+        let ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            break;
+        }
+        if avail == 0 {
+            if Instant::now() >= deadline {
+                if buf.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "pipe read timed out",
+                    ));
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let to_read = (avail as usize).min(chunk.len());
+        match file.read(&mut chunk[..to_read]) {
             Ok(0) => break,
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
@@ -558,7 +605,7 @@ fn dechunk(data: &[u8]) -> Vec<u8> {
             break;
         }
         let start = i + rel + 2;
-        let end = (start + size).min(data.len());
+        let end = start.saturating_add(size).min(data.len());
         out.extend_from_slice(&data[start..end]);
         i = end.saturating_add(2);
     }

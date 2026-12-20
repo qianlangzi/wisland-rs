@@ -1037,7 +1037,7 @@ impl AppState<'_> {
             self.knowledge_sync.abort();
             let tx = self.tx.clone();
             self.knowledge_sync = self.rt.spawn(sync_queue(
-                PathBuf::from("data/knowledge"),
+                PathBuf::from(crate::resources::KNOWLEDGE_DIR),
                 self.config.clone(),
                 move || {
                     let _ = tx.send(AsyncMsg::KnowledgeChanged);

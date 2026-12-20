@@ -131,7 +131,11 @@ impl Service {
         f: impl FnOnce(Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T, StatusCode> {
         let path = self.database.clone();
-        tokio::task::spawn_blocking(move || f(Connection::open(path)?))
+        tokio::task::spawn_blocking(move || {
+            let db = Connection::open(path)?;
+            db.busy_timeout(Duration::from_secs(5))?;
+            f(db)
+        })
             .await
             .map_err(|_| INTERNAL)?
             .map_err(|_| INTERNAL)

@@ -723,6 +723,9 @@ impl AppState<'_> {
     }
 
     fn fetch_lyrics(&mut self, key: TrackKey) {
+        if let Some(job) = self.lyrics_job.take() {
+            job.abort();
+        }
         let service = self.lyrics_service
             .get_or_insert_with(|| configured_lyrics(&self.config))
             .clone();
@@ -850,7 +853,7 @@ impl AppState<'_> {
                             self.stocks_worker = spawn_stocks(
                                 &self.rt,
                                 &self.config,
-                                self.config.get_bool("features.stocks").unwrap_or(true),
+                                self.expanded.visible_tabs.contains(&PageKey::Stocks),
                                 &self.stocks_wake,
                                 &self.tx,
                             );
@@ -1592,6 +1595,7 @@ impl AppState<'_> {
             }
             AsyncMsg::ClashDelay(node, delay) => {
                 if node == self.clash_snapshot.node {
+                    self.clash_snapshot.delay_ms = delay;
                     let short = short_clash_node(&node);
                     self.expanded.m4.clash_node = match delay {
                         Some(ms) => format!("{short}  {ms}ms"),
