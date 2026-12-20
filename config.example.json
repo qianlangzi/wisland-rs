@@ -27,8 +27,20 @@
     "pinned": false,
     "compact_view": "clock",
     "auto_cycle_s": 30,
-    "pet_pack": "gaze",
-    "gaze_cycle_s": 10,
+    "compact_cycle_items": [
+      "pet",
+      "clock",
+      "monitor"
+    ],
+    "compact_cycle_durations": {
+      "pet": 30,
+      "clock": 20,
+      "monitor": 10,
+      "music": 15
+    },
+    "pet_pack": "classic",
+    "pet_fit": "stretch",
+    "pet_cycle_s": 10,
     "passthrough": false,
     "onboarding_done": false
   },

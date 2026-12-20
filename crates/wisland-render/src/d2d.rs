@@ -51,9 +51,10 @@ use crate::popup::{PopupItem, paint_popup_card};
 
 pub use resources::blur_backdrop;
 pub(crate) use resources::{
-    GradientCache, build_d2d_path, gradient_stops, make_radial_gradient, solid_brush,
+    GradientCache, build_d2d_path, gradient_stops, make_linear_gradient, make_radial_gradient,
+    solid_brush,
 };
-use resources::{build_contours, clear_solid_brush_for, damage_rect, make_linear_gradient};
+use resources::{build_contours, clear_solid_brush_for, damage_rect};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -1284,7 +1285,7 @@ impl LiquidGlassRenderer {
 impl Drop for LiquidGlassRenderer {
     fn drop(&mut self) {
         clear_solid_brush_for(self.d2d_ctx.as_raw() as usize);
-        crate::gaze::clear_for(self.d2d_ctx.as_raw() as usize);
+        crate::pet_pack::clear_for(self.d2d_ctx.as_raw() as usize);
     }
 }
 

@@ -16,7 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -200,6 +201,54 @@ pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
         let path = raw.to_string().ok();
         CoTaskMemFree(Some(raw.0.cast()));
         path
+    }
+}
+
+pub fn pick_open_files(owner: isize, title: &str) -> Vec<String> {
+    struct Apartment(bool);
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if init.is_err() && init != RPC_E_CHANGED_MODE {
+            return Vec::new();
+        }
+        let _apartment = Apartment(init.is_ok());
+        let Ok(dialog): windows::core::Result<IFileOpenDialog> =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+        else {
+            return Vec::new();
+        };
+        let wide_title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let _ = dialog.SetTitle(PCWSTR(wide_title.as_ptr()));
+        let opts = dialog.GetOptions().unwrap_or_default();
+        let _ = dialog.SetOptions(
+            opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT,
+        );
+        if dialog.Show(HWND(owner as *mut _)).is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = dialog.GetResults() else {
+            return Vec::new();
+        };
+        let count = items.GetCount().unwrap_or(0);
+        let mut paths = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Ok(item) = items.GetItemAt(i)
+                && let Ok(raw) = item.GetDisplayName(SIGDN_FILESYSPATH)
+            {
+                if let Ok(path) = raw.to_string() {
+                    paths.push(path);
+                }
+                CoTaskMemFree(Some(raw.0.cast()));
+            }
+        }
+        paths
     }
 }
 

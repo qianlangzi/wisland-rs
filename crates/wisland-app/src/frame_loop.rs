@@ -54,43 +54,159 @@ fn playing_wave_moves_even_without_a_meter_and_respects_quiet_motion() {
     assert_eq!(geom.build_paths(), flat);
 }
 
-fn rotate_compact(
-    current: &mut CompactViewMode,
-    shown: &mut Duration,
-    pet_seconds: u64,
-    visible_time: Duration,
-) -> bool {
-    use CompactViewMode::*;
-    if pet_seconds == 0 || visible_time.is_zero() {
-        return false;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompactCycleEntry {
+    pub(crate) mode: CompactViewMode,
+    pub(crate) seconds: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CompactCycleSchedule {
+    pub(crate) entries: Vec<CompactCycleEntry>,
+}
+
+pub(crate) fn parse_compact_view_mode(value: &str) -> Option<CompactViewMode> {
+    match value.trim() {
+        "pet" => Some(CompactViewMode::Pet),
+        "clock" => Some(CompactViewMode::Clock),
+        "monitor" => Some(CompactViewMode::Monitor),
+        "media" | "music" => Some(CompactViewMode::Media),
+        _ => None,
     }
-    let full = Duration::from_secs(pet_seconds.min(600));
-    let (duration, next) = match current {
-        Pet => (full, Clock),
-        Clock => (full * 2 / 3, Monitor),
-        Monitor => (full / 3, Pet),
-        _ => return false,
-    };
-    *shown += visible_time;
-    if *shown < duration { return false; }
-    *shown = Duration::ZERO;
-    *current = next;
-    true
+}
+
+pub(crate) fn compact_view_fallback(value: &str) -> CompactViewMode {
+    parse_compact_view_mode(value).unwrap_or(CompactViewMode::Clock)
+}
+
+impl CompactCycleSchedule {
+    pub(crate) fn from_config(config: &Config) -> Self {
+        let legacy_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
+        if legacy_s == 0 {
+            return Self::default();
+        }
+        let items: Vec<String> = config
+            .get("island.compact_cycle_items")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["pet".into(), "clock".into(), "monitor".into()]);
+        let durations = config
+            .get("island.compact_cycle_durations")
+            .and_then(serde_json::Value::as_object);
+        let default_for = |mode: CompactViewMode| -> u64 {
+            match mode {
+                CompactViewMode::Pet => legacy_s.clamp(1, 600),
+                CompactViewMode::Clock => ((legacy_s * 2) / 3).clamp(1, 600),
+                CompactViewMode::Monitor => (legacy_s / 3).clamp(1, 600),
+                CompactViewMode::Media => 15,
+                _ => 15,
+            }
+        };
+        let mut entries = Vec::new();
+        for key in items {
+            let Some(mode) = parse_compact_view_mode(&key) else {
+                continue;
+            };
+            if entries.iter().any(|e: &CompactCycleEntry| e.mode == mode) {
+                continue;
+            }
+            let lookup_key = if mode == CompactViewMode::Media { "music" } else { key.as_str() };
+            let seconds = durations
+                .and_then(|map| {
+                    map.get(lookup_key)
+                        .or_else(|| (mode == CompactViewMode::Media).then(|| map.get("media")).flatten())
+                        .and_then(serde_json::Value::as_u64)
+                })
+                .unwrap_or_else(|| default_for(mode))
+                .min(600);
+            if seconds > 0 {
+                entries.push(CompactCycleEntry { mode, seconds });
+            }
+        }
+        Self { entries }
+    }
+
+    pub(crate) fn initial_view(&self, fallback: &str) -> CompactViewMode {
+        if let Some(first) = self.entries.first() {
+            first.mode
+        } else {
+            compact_view_fallback(fallback)
+        }
+    }
+
+    pub(crate) fn wheel_hold_seconds(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|e| e.seconds)
+            .min()
+            .map_or(15, |s| s.clamp(5, 15))
+    }
+
+    pub(crate) fn advance(
+        &self,
+        current: &mut CompactViewMode,
+        shown: &mut Duration,
+        visible_time: Duration,
+    ) -> bool {
+        if self.entries.len() < 2 || visible_time.is_zero() {
+            return false;
+        }
+        let Some(idx) = self.entries.iter().position(|e| e.mode == *current) else {
+            *current = self.entries[0].mode;
+            *shown = Duration::ZERO;
+            return true;
+        };
+        let duration = Duration::from_secs(self.entries[idx].seconds.clamp(1, 600));
+        *shown += visible_time;
+        if *shown < duration {
+            return false;
+        }
+        *shown = Duration::ZERO;
+        *current = self.entries[(idx + 1) % self.entries.len()].mode;
+        true
+    }
 }
 
 #[test]
-fn rotation_weights_visible_time_and_respects_disabled_mode() {
+fn compact_cycle_supports_custom_items_and_per_view_durations() {
     use CompactViewMode::*;
-    let mut view = Pet;
+    let mut cfg = Config::default();
+    let schedule = CompactCycleSchedule::from_config(&cfg);
+    let mut view = schedule.initial_view("clock");
+    assert_eq!(view, Pet);
     let mut shown = Duration::ZERO;
     for (seconds, next) in [(30, Clock), (20, Monitor), (10, Pet)] {
-        assert!(!rotate_compact(&mut view, &mut shown, 30, Duration::from_secs(seconds - 1)));
-        assert!(!rotate_compact(&mut view, &mut shown, 30, Duration::ZERO));
-        assert!(rotate_compact(&mut view, &mut shown, 30, Duration::from_secs(1)));
+        assert!(!schedule.advance(&mut view, &mut shown, Duration::from_secs(seconds - 1)));
+        assert!(!schedule.advance(&mut view, &mut shown, Duration::ZERO));
+        assert!(schedule.advance(&mut view, &mut shown, Duration::from_secs(1)));
         assert_eq!(view, next);
     }
+
+    cfg.set("island.compact_cycle_items", serde_json::json!(["pet", "monitor"]));
+    cfg.set(
+        "island.compact_cycle_durations",
+        serde_json::json!({"pet": 45, "monitor": 12}),
+    );
+    let custom = CompactCycleSchedule::from_config(&cfg);
+    let mut view = custom.initial_view("clock");
+    let mut shown = Duration::ZERO;
+    assert_eq!(view, Pet);
+    assert!(!custom.advance(&mut view, &mut shown, Duration::from_secs(44)));
+    assert!(custom.advance(&mut view, &mut shown, Duration::from_secs(1)));
+    assert_eq!(view, Monitor);
+    assert!(custom.advance(&mut view, &mut shown, Duration::from_secs(12)));
+    assert_eq!(view, Pet);
+
+    cfg.set("island.auto_cycle_s", serde_json::json!(0));
+    let disabled = CompactCycleSchedule::from_config(&cfg);
+    assert!(disabled.entries.is_empty());
     let mut fixed = Monitor;
-    assert!(!rotate_compact(&mut fixed, &mut shown, 0, Duration::from_secs(600)));
+    assert!(!disabled.advance(&mut fixed, &mut shown, Duration::from_secs(600)));
     assert_eq!(fixed, Monitor);
 }
 
@@ -239,7 +355,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) capture_worker: Option<(std::sync::mpsc::Sender<CaptureRequest>, std::thread::JoinHandle<()>)>,
     pub(crate) minimized_for_maximize: bool,
     pub(crate) compact_on_maximize: bool,
-    pub(crate) auto_cycle_s: u64,
+    pub(crate) compact_cycle: CompactCycleSchedule,
     pub(crate) media_auto_show: bool,
     pub(crate) hover_expand: bool,
     pub(crate) hide_fullscreen: bool,
@@ -1138,8 +1254,11 @@ impl AppState<'_> {
                 && (!self.minimized_for_maximize || self.show_normal_compact)
                 && self.geom.mode == IslandMode::Anchored && self.pointer_press.is_none()
                 && self.compact.mode == self.base_view
-                && rotate_compact(&mut self.base_view, &mut self.rotation_elapsed, self.auto_cycle_s,
-                    now.duration_since(self.last_tick).min(Duration::from_secs(1)))
+                && self.compact_cycle.advance(
+                    &mut self.base_view,
+                    &mut self.rotation_elapsed,
+                    now.duration_since(self.last_tick).min(Duration::from_secs(1)),
+                )
             {
                 if self.geom.motion_mode != MotionMode::Quiet {
                     self.compact.switch_from = Some(self.compact.mode);

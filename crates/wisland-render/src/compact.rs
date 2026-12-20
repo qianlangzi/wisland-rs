@@ -837,10 +837,21 @@ fn paint_compact_body(
             let badge_w = state.pet_badge_width();
             let mut center = state.pet_center(body, edge);
             let scale = (body.h / 36.).min(1.0);
-            if state.pet.gaze_frame.is_none() {
+            if state.pet.pack_frame.is_none() {
                 center.y -= 1.5 * scale;
             }
-            paint_pet(ctx, formats, center, palette, state.pet, scale, alpha);
+            let pet_bounds = if badge_w > 0.0 {
+                RectF {
+                    x: body.x,
+                    y: body.y,
+                    w: (body.w - badge_w - 6.0).max(0.0),
+                    h: body.h,
+                }
+            } else {
+                body
+            };
+            let radius = if badge_w > 0.0 { 12.0 } else { 0.0 };
+            paint_pet(ctx, formats, center, pet_bounds, radius, palette, state.pet, scale, alpha);
             if badge_w > 0.0 {
                 paint_badges(
                     ctx,
@@ -1485,9 +1496,35 @@ fn paint_compact_vertical(
             }
         }
         CompactViewMode::Pet => {
-            let width = if state.pet.gaze_frame.is_some() { 70. } else { 64. };
-            let scale = (body.w / width).min(0.9);
-            paint_pet(ctx, formats, state.pet_center(body, edge), palette, state.pet, scale, alpha);
+            let scale = (body.w / 64.).min(0.9);
+            let badge_h = if state.badges.is_empty() {
+                0.0
+            } else {
+                let n = state.badges.len().min(6) as f32;
+                n * V_ICON + (n - 1.0) * V_ICON_GAP + 14.0
+            };
+            let pet_bounds = if badge_h > 0.0 {
+                RectF {
+                    x: body.x,
+                    y: body.y,
+                    w: body.w,
+                    h: (body.h - badge_h).max(0.0),
+                }
+            } else {
+                body
+            };
+            let radius = if badge_h > 0.0 { 10.0 } else { 0.0 };
+            paint_pet(
+                ctx,
+                formats,
+                state.pet_center(body, edge),
+                pet_bounds,
+                radius,
+                palette,
+                state.pet,
+                scale,
+                alpha,
+            );
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Monitor => {

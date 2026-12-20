@@ -240,7 +240,7 @@ pub(crate) fn gradient_stops(
     Some((collection, opacity))
 }
 
-pub(super) unsafe fn make_linear_gradient(
+pub(crate) unsafe fn make_linear_gradient(
     formats: &TextFormats,
     ctx: &ID2D1DeviceContext,
     stops: &[D2D1_GRADIENT_STOP],

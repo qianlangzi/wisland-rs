@@ -457,18 +457,6 @@ pub(crate) fn wheel_tab(tabs: &[PageKey], current: PageKey, steps: isize) -> Opt
     Some(tabs[wheel_index(tabs.len(), index, steps)?])
 }
 
-pub(crate) fn compact_view(value: &str, auto_cycle_s: u64) -> CompactViewMode {
-    if auto_cycle_s > 0 {
-        return CompactViewMode::Pet;
-    }
-    match value {
-        "pet" => CompactViewMode::Pet,
-        "media" | "music" => CompactViewMode::Media,
-        "monitor" => CompactViewMode::Monitor,
-        _ => CompactViewMode::Clock,
-    }
-}
-
 pub(crate) struct TabDragState {
     pub(crate) key: PageKey,
     pub(crate) press_x: f32,
@@ -562,7 +550,7 @@ impl AppState<'_> {
                 };
                 // Browse without changing the saved preference or the rotation base.
                 let temporary = cycle_compact_view(selected, delta < 0.0);
-                let seconds = if self.auto_cycle_s == 0 { 15 } else { self.auto_cycle_s.min(15) };
+                let seconds = self.compact_cycle.wheel_hold_seconds();
                 self.wheel_view = Some((temporary, now + Duration::from_secs(seconds)));
                 self.rotation_elapsed = Duration::ZERO;
                 if self.geom.motion_mode != MotionMode::Quiet {

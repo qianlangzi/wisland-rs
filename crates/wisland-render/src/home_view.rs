@@ -41,7 +41,9 @@ pub enum PetMood {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PetFace {
     /// None uses the original animated vector expressions.
-    pub gaze_frame: Option<usize>,
+    pub pack_frame: Option<usize>,
+    pub pack_generation: u64,
+    pub fit: crate::pet_pack::PetFitMode,
     pub mood: PetMood,
     pub expression: f32,
     pub look: (f32, f32),
@@ -54,7 +56,9 @@ pub struct PetFace {
 
 impl PetFace {
     pub fn visibly_differs(self, previous: Self) -> bool {
-        self.gaze_frame != previous.gaze_frame
+        self.pack_frame != previous.pack_frame
+            || self.pack_generation != previous.pack_generation
+            || self.fit != previous.fit
             || self.mood != previous.mood
             || (self.expression - previous.expression).abs() >= 0.002
             || (self.look.0 - previous.look.0).abs() >= 0.005
@@ -288,10 +292,13 @@ pub(crate) fn paint_home_page(
     paint_player(ctx, formats, images, layout, palette, view, alpha);
     let mut center = layout.pet.center();
     center.y -= 4.;
-    let scale = if view.pet.gaze_frame.is_some() {
-        (layout.pet.w / 66.).clamp(0., 2.3)
-    } else { 2.3 };
-    paint_pet(ctx, formats, center, palette, view.pet, scale, alpha);
+    let pet_bounds = RectF {
+        x: layout.pet.x + 6.0,
+        y: layout.pet.y + 4.0,
+        w: (layout.pet.w - 12.0).max(0.0),
+        h: (layout.pet.h - 8.0).max(0.0),
+    };
+    paint_pet(ctx, formats, center, pet_bounds, 16.0, palette, view.pet, 2.3, alpha);
     paint_timer_bar(ctx, formats, layout, palette, view, alpha);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
@@ -702,10 +709,17 @@ fn paint_launchers(
 }
 
 pub(crate) fn paint_pet(
-    ctx: &ID2D1DeviceContext, formats: &TextFormats, center: PointF,
-    palette: &Palette, face: PetFace, s: f32, alpha: f32,
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    center: PointF,
+    bounds: RectF,
+    corner_radius: f32,
+    palette: &Palette,
+    face: PetFace,
+    s: f32,
+    alpha: f32,
 ) {
-    if crate::gaze::paint(ctx, center, face, s, alpha) {
+    if crate::pet_pack::paint(ctx, formats, bounds, corner_radius, face, alpha) {
         return;
     }
     use PetMood::*;

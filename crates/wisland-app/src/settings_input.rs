@@ -10,8 +10,8 @@ use wisland_render::{
 };
 use wisland_services::translate::{LANGUAGES, language_label};
 use wisland_win32::{
-    HotkeyManager, IslandWindow, TrayMenuItem, launch_app, parse_hotkey, prompt_list,
-    prompt_secret, prompt_text,
+    HotkeyManager, IslandWindow, TrayMenuItem, launch_app, parse_hotkey, pick_open_file,
+    pick_open_files, prompt_list, prompt_secret, prompt_text,
 };
 
 #[path = "typography.rs"]
@@ -148,13 +148,29 @@ const LOOK: &[Field] = &[
             ("monitor", "系统监控"),
         ]),
     ),
-    ("island.auto_cycle_s", "轮换时小形象停留秒数", Integer(0, 600)),
     (
-        "island.pet_pack",
-        "小形象表情包",
-        Choice(&[("gaze", "侧眸（10 个角色）"), ("classic", "原版表情")]),
+        "island.compact_cycle_items",
+        "参与轮播的内容",
+        Toggles(&[
+            ("pet", "小形象"),
+            ("clock", "时间天气"),
+            ("monitor", "系统监控"),
+            ("music", "正在播放"),
+        ]),
     ),
-    ("island.gaze_cycle_s", "侧眸角色轮播间隔（秒）", Integer(0, 600)),
+    ("island.compact_cycle_durations", "各内容停留时间（秒）", Action),
+    ("island.pet_pack", "小形象表情包", Action),
+    (
+        "island.pet_fit",
+        "表情图片适配方式",
+        Choice(&[
+            ("stretch", "拉伸铺满（可爱宽屏）"),
+            ("cover", "等比裁切铺满"),
+            ("contain", "完整居中"),
+        ]),
+    ),
+    ("island.pet_cycle_s", "表情轮播间隔（秒）", Integer(0, 600)),
+    ("!pet_pack_manage", "制作 / 管理自定义表情包", Action),
     ("island.tab_order", "板块顺序（每行一个 ID）", List),
     (
         "island.hidden_tabs",
@@ -709,9 +725,12 @@ fn description(key: &str) -> &'static str {
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",
-        "island.pet_pack" => "收起态和主页共用。侧眸角色的眼睛会跟随鼠标，点击可切换角色。",
-        "island.gaze_cycle_s" => "默认每 10 秒换一个角色。填 0 仅手动切换，不影响收起态的视图轮换。",
-        "island.auto_cycle_s" => "小形象、时间天气、系统监控按 3∶2∶1 轮换。填 30 依次显示 30、20、10 秒，填 0 停用。",
+        "island.pet_pack" => "收起态和主页共用。可在内置原版表情和本地自定义表情包之间随时切换。",
+        "island.pet_fit" => "自定义表情图片在灵动岛胶囊和主页卡片里的显示方式，默认拉伸铺满。",
+        "island.pet_cycle_s" => "多图表情包默认每 10 秒切换一张，点击也会立即换下一张；填 0 仅手动切换。",
+        "!pet_pack_manage" => "直接选图片制作新表情包、追加图片、导入 .wisp 追视包，或打开目录手动替换。",
+        "island.compact_cycle_items" => "勾选要在收起态自动轮播的视图；取消全部或只留 1 项即停止轮播。",
+        "island.compact_cycle_durations" => "分别设置每个轮播视图的停留秒数（1–600 秒），也可一键停用自动轮播。",
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
         "media.online_details" => "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。",
@@ -788,6 +807,9 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
         }
         ("island.font_family", _) => typography::font_label(raw.as_str().unwrap_or_default()),
         ("island.font_color", _) => config.island().font_color.to_hex(),
+        ("island.pet_pack", _) => pet_pack_label(raw.as_str().unwrap_or("classic")),
+        ("!pet_pack_manage", _) => "选择图片 / 打开目录".into(),
+        ("island.compact_cycle_durations", _) => compact_cycle_durations_label(config),
         ("translate.source_language", _) => {
             language_label(raw.as_str().unwrap_or("auto"))
         }
@@ -972,6 +994,9 @@ pub fn edit(
                 cfg.set(key, json!(color.to_hex()));
             }
         }
+        "island.pet_pack" => choose_pet_pack(owner, cfg),
+        "!pet_pack_manage" => manage_pet_packs(owner, cfg)?,
+        "island.compact_cycle_durations" => edit_compact_cycle_durations(owner, cfg)?,
         "weather.cities" => crate::weather_ui::edit_cities(owner, cfg)?,
         "weather.pinned_city" => crate::weather_ui::choose_pin(owner, cfg),
         "mail.imap" => edit_mail(owner, cfg)?,
@@ -1007,6 +1032,17 @@ pub fn edit(
                 cfg.set(key, value);
                 if key == "island.expand_mode" {
                     cfg.set("island.pinned", json!(cfg.get_str(key) == Some("always")));
+                }
+                if key == "island.compact_cycle_items" {
+                    let count = cfg
+                        .get("island.compact_cycle_items")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    if count >= 2 && cfg.get_u64("island.auto_cycle_s").unwrap_or(30) == 0 {
+                        cfg.set("island.auto_cycle_s", json!(30));
+                    } else if count == 0 {
+                        cfg.set("island.auto_cycle_s", json!(0));
+                    }
                 }
                 if key == "weather.city" {
                     cfg.set("weather.lat", Value::Null);
@@ -1404,6 +1440,280 @@ fn edit_mail(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String> {
     Ok(())
 }
 
+fn pet_pack_label(selected: &str) -> String {
+    let trimmed = selected.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("classic") {
+        return "原版表情（内置预设）".into();
+    }
+    let packs = wisland_render::pet_pack::list_packs();
+    if let Some(info) = packs.iter().find(|p| p.id == trimmed) {
+        let kind = match info.kind {
+            wisland_render::pet_pack::PetPackKind::Wisp => " · 追视包",
+            wisland_render::pet_pack::PetPackKind::Images => "",
+        };
+        format!("{}（{} 张{kind}）", info.id, info.frame_count)
+    } else {
+        format!("{trimmed}（未找到，将使用原版）")
+    }
+}
+
+fn choose_pet_pack(owner: &IslandWindow, cfg: &mut Config) {
+    let current = cfg.get_str("island.pet_pack").unwrap_or("classic").trim();
+    let packs = wisland_render::pet_pack::list_packs();
+    let mut ids = vec!["classic".to_owned()];
+    let mut labels = vec![format!(
+        "{}  原版表情（内置预设）",
+        if current.is_empty() || current.eq_ignore_ascii_case("classic") {
+            "✓"
+        } else {
+            "○"
+        }
+    )];
+    for info in packs {
+        let mark = if current == info.id { "✓" } else { "○" };
+        let kind = match info.kind {
+            wisland_render::pet_pack::PetPackKind::Wisp => " · 追视包",
+            wisland_render::pet_pack::PetPackKind::Images => "",
+        };
+        labels.push(format!("{mark}  {}（{} 张{kind}）", info.id, info.frame_count));
+        ids.push(info.id);
+    }
+    if let Some(index) = choose(owner, &labels) {
+        cfg.set("island.pet_pack", json!(ids[index]));
+    }
+}
+
+fn validate_pack_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 48 {
+        return Err("表情包名称长度须为 1–48 个字符".into());
+    }
+    if name.eq_ignore_ascii_case("classic") {
+        return Err("不能使用保留名称 classic".into());
+    }
+    if name.starts_with('.')
+        || name.contains("..")
+        || name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err("表情包名称不能包含路径或特殊符号".into());
+    }
+    Ok(name.to_owned())
+}
+
+fn copy_images_into_pack(target_dir: &Path, files: &[String]) -> Result<usize, String> {
+    std::fs::create_dir_all(target_dir).map_err(|e| format!("无法创建表情包目录：{e}"))?;
+    let mut copied = 0usize;
+    for raw in files {
+        let src = Path::new(raw);
+        if !src.is_file() || !wisland_render::pet_pack::is_supported_image_ext(src) {
+            continue;
+        }
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("expr");
+        let ext = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("png");
+        let mut dest = target_dir.join(format!("{stem}.{ext}"));
+        let mut suffix = 1u32;
+        while dest.exists() {
+            dest = target_dir.join(format!("{stem}_{suffix}.{ext}"));
+            suffix += 1;
+        }
+        std::fs::copy(src, &dest).map_err(|e| format!("复制图片失败：{e}"))?;
+        copied += 1;
+    }
+    if copied == 0 {
+        return Err("未选中支持的图片文件（支持 PNG / JPG / WebP / BMP）".into());
+    }
+    Ok(copied)
+}
+
+fn manage_pet_packs(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String> {
+    let current = cfg
+        .get_str("island.pet_pack")
+        .unwrap_or("classic")
+        .trim()
+        .to_owned();
+    let packs = wisland_render::pet_pack::list_packs();
+    let current_is_image_pack = packs.iter().any(|p| {
+        p.id == current && p.kind == wisland_render::pet_pack::PetPackKind::Images
+    });
+    let mut actions = vec![
+        "从图片创建新表情包（支持多选）".to_owned(),
+        "导入 .wisp 追视表情包".to_owned(),
+        "打开表情包目录（手动替换 / 整理）".to_owned(),
+    ];
+    if current_is_image_pack {
+        actions.insert(1, format!("向当前表情包「{current}」追加图片"));
+    }
+    let Some(choice) = choose(owner, &actions) else {
+        return Ok(());
+    };
+    let dir = wisland_render::pet_pack::pet_packs_dir();
+    let adjusted = if current_is_image_pack {
+        choice
+    } else if choice >= 1 {
+        choice + 1
+    } else {
+        choice
+    };
+    match adjusted {
+        0 => {
+            let Some(name_input) = prompt_text(owner.hwnd(), "新建表情包名称", "我的表情", false)
+            else {
+                return Ok(());
+            };
+            let name = validate_pack_name(&name_input)?;
+            let files = pick_open_files(owner.hwnd(), "选择表情图片（可按 Ctrl / Shift 多选）");
+            if files.is_empty() {
+                return Ok(());
+            }
+            copy_images_into_pack(&dir.join(&name), &files)?;
+            wisland_render::pet_pack::mark_dirty();
+            cfg.set("island.pet_pack", json!(name));
+        }
+        1 => {
+            let files = pick_open_files(owner.hwnd(), "选择要追加的表情图片（可多选）");
+            if files.is_empty() {
+                return Ok(());
+            }
+            copy_images_into_pack(&dir.join(&current), &files)?;
+            wisland_render::pet_pack::mark_dirty();
+            cfg.set("island.pet_pack", json!(current));
+        }
+        2 => {
+            let Some(file) = pick_open_file(owner.hwnd(), "选择 .wisp 追视表情包") else {
+                return Ok(());
+            };
+            let src = Path::new(&file);
+            if !src.is_file() || !wisland_render::pet_pack::is_wisp_ext(src) {
+                return Err("请选择有效的 .wisp 文件".into());
+            }
+            let default_name = src
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("custom_gaze");
+            let Some(name_input) =
+                prompt_text(owner.hwnd(), "追视表情包名称", default_name, false)
+            else {
+                return Ok(());
+            };
+            let name = validate_pack_name(&name_input)?;
+            let target_dir = dir.join(&name);
+            std::fs::create_dir_all(&target_dir)
+                .map_err(|e| format!("无法创建表情包目录：{e}"))?;
+            std::fs::copy(src, target_dir.join("gaze.wisp"))
+                .map_err(|e| format!("复制 .wisp 失败：{e}"))?;
+            wisland_render::pet_pack::mark_dirty();
+            cfg.set("island.pet_pack", json!(name));
+        }
+        3 => {
+            let _ = std::fs::create_dir_all(&dir);
+            if !launch_app(&dir.to_string_lossy()) {
+                return Err("无法打开表情包目录".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+const COMPACT_CYCLE_VIEWS: &[(&str, &str, u64)] = &[
+    ("pet", "小形象", 30),
+    ("clock", "时间天气", 20),
+    ("monitor", "系统监控", 10),
+    ("music", "正在播放", 15),
+];
+
+fn compact_cycle_durations_label(cfg: &Config) -> String {
+    let schedule = crate::frame_loop::CompactCycleSchedule::from_config(cfg);
+    if schedule.entries.len() < 2 {
+        return "已停用自动轮播".into();
+    }
+    schedule
+        .entries
+        .iter()
+        .map(|entry| {
+            let name = match entry.mode {
+                wisland_render::CompactViewMode::Pet => "小形象",
+                wisland_render::CompactViewMode::Clock => "时间",
+                wisland_render::CompactViewMode::Monitor => "监控",
+                wisland_render::CompactViewMode::Media => "播放",
+                _ => "视图",
+            };
+            format!("{name} {}s", entry.seconds)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn edit_compact_cycle_durations(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String> {
+    let mut map = cfg
+        .get("island.compact_cycle_durations")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let enabled = cfg.get_u64("island.auto_cycle_s").unwrap_or(30) > 0;
+    let mut labels: Vec<String> = COMPACT_CYCLE_VIEWS
+        .iter()
+        .map(|(k, label, default_s)| {
+            let secs = map.get(*k).and_then(Value::as_u64).unwrap_or(*default_s);
+            format!("{label}：{secs} 秒")
+        })
+        .collect();
+    labels.push(if enabled {
+        "停用自动轮播".into()
+    } else {
+        "启用自动轮播".into()
+    });
+    labels.push("恢复默认（30 / 20 / 10 秒）".into());
+    let Some(idx) = choose(owner, &labels) else {
+        return Ok(());
+    };
+    if idx < COMPACT_CYCLE_VIEWS.len() {
+        let (k, label, default_s) = COMPACT_CYCLE_VIEWS[idx];
+        let current = map.get(k).and_then(Value::as_u64).unwrap_or(default_s);
+        let Some(input) = prompt_text(
+            owner.hwnd(),
+            &format!("{label}停留秒数（1–600，填 0 跳过）"),
+            &current.to_string(),
+            false,
+        ) else {
+            return Ok(());
+        };
+        let secs = input
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v <= 600)
+            .ok_or("请输入 0–600 之间的整数")?;
+        map.insert(k.to_owned(), json!(secs));
+        cfg.set("island.compact_cycle_durations", Value::Object(map));
+        if secs > 0 && !enabled {
+            cfg.set("island.auto_cycle_s", json!(30));
+        }
+    } else if idx == COMPACT_CYCLE_VIEWS.len() {
+        cfg.set("island.auto_cycle_s", json!(if enabled { 0 } else { 30 }));
+    } else {
+        cfg.set("island.auto_cycle_s", json!(30));
+        cfg.set(
+            "island.compact_cycle_items",
+            json!(["pet", "clock", "monitor"]),
+        );
+        cfg.set(
+            "island.compact_cycle_durations",
+            json!({"pet": 30, "clock": 20, "monitor": 10, "music": 15}),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1432,7 +1742,7 @@ mod tests {
         };
         assert_eq!(count(LOOK, "island.theme"), Some(5));
         assert_eq!(count(LOOK, "island.motion"), Some(3));
-        assert_eq!(count(LOOK, "island.pet_pack"), Some(2));
+        assert_eq!(count(LOOK, "island.pet_fit"), Some(3));
         assert_eq!(count(LOOK, "island.gpu_preference"), Some(3));
         assert_eq!(count(NOTIFY, "notify.popup.position"), Some(6));
     }

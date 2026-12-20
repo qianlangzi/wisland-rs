@@ -20,7 +20,7 @@ use wisland_win32::{
 };
 use crate::frame_loop::AppState;
 use crate::home_state;
-use crate::input::{compact_view, page_content_height};
+use crate::input::page_content_height;
 use crate::knowledge_capture::{self, sync_queue};
 use crate::notifications;
 use crate::placement::Placement;
@@ -865,14 +865,23 @@ impl AppState<'_> {
                     );
                 }
             }
-            self.auto_cycle_s = self.config.get_u64("island.auto_cycle_s").unwrap_or(30);
-            if changed("island.pet_pack") || changed("island.gaze_cycle_s") {
-                self.pet.configure(&self.config);
-            }
-            if changed("island.compact_view") || changed("island.auto_cycle_s") {
-                self.base_view = compact_view(&next.compact_view, self.auto_cycle_s);
+            let cycle_changed = changed("island.compact_view")
+                || changed("island.auto_cycle_s")
+                || changed("island.compact_cycle_items")
+                || changed("island.compact_cycle_durations");
+            if cycle_changed {
+                self.compact_cycle = crate::frame_loop::CompactCycleSchedule::from_config(&self.config);
+                self.base_view = self.compact_cycle.initial_view(&next.compact_view);
                 self.wheel_view = None;
                 self.rotation_elapsed = Duration::ZERO;
+            }
+            if changed("island.pet_pack")
+                || changed("island.pet_fit")
+                || changed("island.pet_cycle_s")
+                || changed("island.gaze_cycle_s")
+                || wisland_render::pet_pack::take_dirty()
+            {
+                self.pet.configure(&self.config);
             }
             self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);
             self.collapse_delay_ms = self.config.get_u64("island.collapse_delay_ms").unwrap_or(320);

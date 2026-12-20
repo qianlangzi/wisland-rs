@@ -41,7 +41,7 @@ use config_sync::{
 use frame_loop::AppState;
 use input::{
     HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID, PointerPress,
-    TabDragState, compact_view, page_content_height,
+    TabDragState, page_content_height,
 };
 use knowledge_capture::sync_queue;
 use placement::Placement;
@@ -259,9 +259,9 @@ fn main() {
     let mut has_initial_backdrop = false;
     let mut theme = ThemeState::new(isl_cfg.theme);
 
-    let auto_cycle_s = config.get_u64("island.auto_cycle_s").unwrap_or(30);
+    let compact_cycle = frame_loop::CompactCycleSchedule::from_config(&config);
     let mut compact = CompactRenderState {
-        mode: compact_view(&isl_cfg.compact_view, auto_cycle_s),
+        mode: compact_cycle.initial_view(&isl_cfg.compact_view),
         time_text: Local::now().format("%H:%M").to_string(),
         ..Default::default()
     };
@@ -715,7 +715,7 @@ fn main() {
         capture_worker: None,
         minimized_for_maximize,
         compact_on_maximize,
-        auto_cycle_s,
+        compact_cycle,
         media_auto_show,
         hover_expand,
         hide_fullscreen,
