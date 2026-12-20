@@ -1,12 +1,17 @@
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, IUIAutomationRangeValuePattern, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationRangeValuePattern,
+    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId,
     UIA_SliderControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsIconic, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+};
 use windows::core::{BSTR, PCWSTR, VARIANT, w};
 
 pub fn matches(app: &str) -> bool {
@@ -40,7 +45,13 @@ fn visible_player() -> Option<HWND> {
     }
 }
 
-fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeValuePattern> {
+struct SliderHandle {
+    hwnd: HWND,
+    element: Option<IUIAutomationElement>,
+    pattern: IUIAutomationRangeValuePattern,
+}
+
+fn slider(preferred: Option<HWND>) -> windows::core::Result<SliderHandle> {
     unsafe {
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
@@ -55,16 +66,21 @@ fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeVa
         let name = automation
             .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from("进度")))?;
         let condition = automation.CreateAndCondition(&kind, &name)?;
-        let find = |child| {
-            automation
+        let find = |child| -> windows::core::Result<SliderHandle> {
+            let element = automation
                 .ElementFromHandle(child)
-                .and_then(|root| root.FindFirst(TreeScope_Descendants, &condition))
-                .and_then(|element| element.GetCurrentPatternAs(UIA_RangeValuePatternId))
+                .and_then(|root| root.FindFirst(TreeScope_Descendants, &condition))?;
+            let pattern = element.GetCurrentPatternAs(UIA_RangeValuePatternId)?;
+            Ok(SliderHandle {
+                hwnd: child,
+                element: Some(element),
+                pattern,
+            })
         };
         if let Some(hwnd) = preferred
-            && let Ok(pattern) = find(hwnd)
+            && let Ok(handle) = find(hwnd)
         {
-            return Ok(pattern);
+            return Ok(handle);
         }
         let mut child = HWND::default();
         loop {
@@ -75,8 +91,8 @@ fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeVa
             {
                 continue;
             }
-            if let Ok(pattern) = find(child) {
-                return Ok(pattern);
+            if let Ok(handle) = find(child) {
+                return Ok(handle);
             }
         }
     }
@@ -84,7 +100,7 @@ fn slider(preferred: Option<HWND>) -> windows::core::Result<IUIAutomationRangeVa
 
 #[derive(Default)]
 pub struct Timeline {
-    cached: Option<IUIAutomationRangeValuePattern>,
+    cached: Option<SliderHandle>,
     search: Search,
 }
 
@@ -124,19 +140,20 @@ impl Timeline {
     pub fn seek(&mut self, ratio: f64) -> bool {
         if !ratio.is_finite() { return false; }
         let ratio = ratio.clamp(0., 1.);
-        // Use the exact UIA control sampled on this apartment. It can remain
-        // valid after the main window has been hidden in the tray.
-        if let Some(pattern) = self.cached.as_ref()
-            && write_slider(pattern, ratio)
+        // Prefer posting a real mouse click to KuGou's slider rect: KuGou's
+        // UIA RangeValuePattern::SetValue only updates the visual thumb without
+        // seeking its audio engine, so playback immediately snaps back.
+        if let Some(handle) = self.cached.as_ref()
+            && seek_handle(handle, ratio)
         {
             return true;
         }
         self.cached = None;
         self.search = Search::default();
-        if let Ok(pattern) = slider(visible_player())
-            && write_slider(&pattern, ratio)
+        if let Ok(handle) = slider(visible_player())
+            && seek_handle(&handle, ratio)
         {
-            self.cached = Some(pattern);
+            self.cached = Some(handle);
             return true;
         }
         false
@@ -144,7 +161,7 @@ impl Timeline {
 
     pub fn sample(&mut self, playing: bool) -> Option<(f64, f64, bool)> {
         if let Some(cached) = &self.cached {
-            if let Some(sample) = read_slider(cached) {
+            if let Some(sample) = read_slider(&cached.pattern) {
                 return Some(sample);
             }
             self.cached = None;
@@ -154,10 +171,10 @@ impl Timeline {
         if !self.search.due(Instant::now(), playing, window) {
             return None;
         }
-        if let Ok(pattern) = slider(window)
-            && let Some(sample) = read_slider(&pattern)
+        if let Ok(handle) = slider(window)
+            && let Some(sample) = read_slider(&handle.pattern)
         {
-            self.cached = Some(pattern);
+            self.cached = Some(handle);
             return Some(sample);
         }
         self.search.last = Some(Instant::now());
@@ -177,6 +194,70 @@ fn read_slider(slider: &IUIAutomationRangeValuePattern) -> Option<(f64, f64, boo
             )
         })
     }
+}
+
+fn slider_click_point(rect: RECT, origin: POINT, ratio: f64) -> Option<(i32, i32)> {
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
+    if width <= 2 || height <= 0 {
+        return None;
+    }
+    let rel_left = rect.left.checked_sub(origin.x)?;
+    let rel_top = rect.top.checked_sub(origin.y)?;
+    if !(0..16384).contains(&rel_left) || !(0..16384).contains(&rel_top) {
+        return None;
+    }
+    let x = (rel_left as f64 + (width as f64 - 1.0) * ratio.clamp(0.0, 1.0)).round() as i32;
+    let x = x.clamp(rel_left + 1, (rel_left + width - 2).max(rel_left + 1));
+    let y = rel_top + height / 2;
+    Some((x, y))
+}
+
+fn click_slider(hwnd: HWND, element: &IUIAutomationElement, ratio: f64) -> bool {
+    unsafe {
+        if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let Ok(rect) = element.CurrentBoundingRectangle() else {
+            return false;
+        };
+        let origin = if IsIconic(hwnd).as_bool() {
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_err() {
+                return false;
+            }
+            POINT { x: wr.left, y: wr.top }
+        } else {
+            let mut pt = POINT::default();
+            if !ClientToScreen(hwnd, &mut pt).as_bool() {
+                return false;
+            }
+            pt
+        };
+        let Some((x, y)) = slider_click_point(rect, origin, ratio) else {
+            return false;
+        };
+        let lparam = LPARAM((((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize);
+        let _ = PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam);
+        if PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(MK_LBUTTON.0 as usize), lparam).is_err() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+        if PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lparam).is_err() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        true
+    }
+}
+
+fn seek_handle(handle: &SliderHandle, ratio: f64) -> bool {
+    if let Some(element) = handle.element.as_ref()
+        && click_slider(handle.hwnd, element, ratio)
+    {
+        return true;
+    }
+    write_slider(&handle.pattern, ratio)
 }
 
 fn write_slider(slider: &IUIAutomationRangeValuePattern, ratio: f64) -> bool {
@@ -226,7 +307,14 @@ mod tests {
     #[test]
     fn hidden_player_uses_the_sampled_com_slider_for_seeks() {
         let slider: IUIAutomationRangeValuePattern = TestSlider { value: 1200.0.into() }.into();
-        let mut timeline = Timeline { cached: Some(slider.clone()), ..Default::default() };
+        let mut timeline = Timeline {
+            cached: Some(SliderHandle {
+                hwnd: HWND::default(),
+                element: None,
+                pattern: slider.clone(),
+            }),
+            ..Default::default()
+        };
         assert_eq!(timeline.sample(true), Some((12., 240., true)));
         for (ratio, seconds) in [(0.75, 180.), (-0.05, 0.), (1.5, 240.)] {
             assert!(timeline.seek(ratio));
@@ -234,6 +322,27 @@ mod tests {
         }
         assert!(!timeline.seek(f64::NAN));
         assert_eq!(read_slider(&slider), Some((240., 240., true)));
+    }
+
+    #[test]
+    fn click_point_maps_minimized_and_normal_slider_rects_into_client_space() {
+        let minimized_rect = RECT {
+            left: -32000,
+            top: -30722,
+            right: -32000 + 2120,
+            bottom: -30722 + 20,
+        };
+        let minimized_origin = POINT { x: -32000, y: -32000 };
+        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 0.5), Some((1060, 1288)));
+        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 0.0), Some((1, 1288)));
+        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 1.0), Some((2118, 1288)));
+
+        let normal_rect = RECT { left: 126, top: 1494, right: 2246, bottom: 1514 };
+        let normal_origin = POINT { x: 126, y: 216 };
+        assert_eq!(slider_click_point(normal_rect, normal_origin, 0.25), Some((530, 1288)));
+
+        let collapsed = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        assert_eq!(slider_click_point(collapsed, POINT { x: 0, y: 0 }, 0.5), None);
     }
 
     #[test]

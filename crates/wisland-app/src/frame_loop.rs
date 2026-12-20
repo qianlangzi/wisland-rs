@@ -782,9 +782,12 @@ impl AppState<'_> {
         self.window.release_mouse_capture();
         self.dirty = true;
     }
-    if let Some(press) = &self.pointer_press {
+    if let Some(press) = &mut self.pointer_press {
         let fg = IslandWindow::foreground_window();
         let held = press.is_held(IslandWindow::left_button_down(), fg);
+        if held {
+            press.at = now;
+        }
         if fg != press.foreground || (!held && now.duration_since(press.at) > Duration::from_millis(1500)) {
             if self.active_slider.take().is_some() || !self.geom.expanded || self.compact.play_pressed
                 || self.geom.mode == IslandMode::Dragging || self.expanded.drag_tab.is_some()
