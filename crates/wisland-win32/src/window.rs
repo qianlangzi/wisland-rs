@@ -215,6 +215,7 @@ struct WindowState {
     tracking: Cell<bool>,
     releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
+    click_through: Cell<bool>,
     text_focus: Cell<bool>,
     high_surrogate: Cell<Option<u16>>,
     ime_pos: Cell<Option<(i32, i32)>>,
@@ -722,6 +723,18 @@ impl IslandWindow {
 
     pub fn set_passthrough(&self, on: bool) {
         self.state.passthrough.set(on);
+        self.update_transparency();
+    }
+
+    /// Temporary pass-through while the window has no native contour.
+    pub fn set_click_through(&self, on: bool) {
+        if self.state.click_through.replace(on) != on {
+            self.update_transparency();
+        }
+    }
+
+    fn update_transparency(&self) {
+        let on = self.state.passthrough.get() || self.state.click_through.get();
         let hwnd = self.state.hwnd.get();
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1178,6 +1191,7 @@ unsafe extern "system" fn window_proc(
             }
             let cb = state.hit_test.borrow().clone();
             let hit = !state.passthrough.get()
+                && !state.click_through.get()
                 && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool()
                 && cb.is_none_or(|cb| {
                     catch_unwind(AssertUnwindSafe(|| {
@@ -1599,6 +1613,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn click_through_toggles_transparency_without_clearing_passthrough() {
+        let window = IslandWindow::new(120., 40., "click through").unwrap();
+        let transparent = || unsafe {
+            GetWindowLongPtrW(window.state.hwnd.get(), GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0
+        };
+        assert!(!transparent());
+        window.set_click_through(true);
+        assert!(transparent());
+        window.set_click_through(false);
+        assert!(!transparent());
+        window.set_passthrough(true);
+        window.set_click_through(false);
+        assert!(transparent(), "passthrough must stay fully transparent");
+        window.set_passthrough(false);
+        assert!(!transparent());
     }
 
     #[test]

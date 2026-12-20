@@ -345,6 +345,70 @@ fn drag_tracks_each_sample_and_release_still_animates() {
 }
 
 #[test]
+fn hovering_compact_island_squashes_it_toward_its_edge_and_springs_back() {
+    let bounds = RectF { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 };
+    for edge in EDGES {
+        let (w, h) = if edge.is_horizontal() { (160.0, 36.0) } else { (50.0, 100.0) };
+        let mut island = IslandGeometry::new(bounds, edge, 0.5, w, h);
+        let line = edge.line(bounds);
+        let extent = |island: &IslandGeometry| {
+            let points = flatten_path(&island.build_paths().body, 0.1);
+            let depth = points
+                .iter()
+                .map(|p| (if edge.is_horizontal() { p.y } else { p.x } - line).abs())
+                .fold(0.0_f32, f32::max);
+            let along: Vec<f32> = points.iter().map(|&p| edge.along(p)).collect();
+            let span = along.iter().copied().fold(f32::MIN, f32::max)
+                - along.iter().copied().fold(f32::MAX, f32::min);
+            (depth, span)
+        };
+        let (rest_depth, rest_span) = extent(&island);
+        island.poke_to(1.0);
+        settle(&mut island);
+        let (pressed_depth, pressed_span) = extent(&island);
+        assert!(pressed_depth < rest_depth * 0.9, "{edge:?} {pressed_depth} vs {rest_depth}");
+        assert!(pressed_span > rest_span, "{edge:?}");
+        island.poke_to(0.0);
+        let mut bulged = false;
+        for _ in 0..60 {
+            island.step(1.0 / 60.0);
+            bulged |= extent(&island).0 > rest_depth + 0.2;
+        }
+        assert!(bulged, "{edge:?} release should overshoot outward");
+        settle(&mut island);
+        assert_eq!(extent(&island), (rest_depth, rest_span));
+
+        island.poke_to(1.0);
+        island.set_expanded(true, 200.0);
+        assert_eq!(island.poke.x, 0.0);
+        island.set_expanded(false, 0.0);
+        settle(&mut island);
+        island.motion_mode = MotionMode::Quiet;
+        island.poke_to(1.0);
+        assert_eq!(extent(&island), (rest_depth, rest_span));
+    }
+}
+
+#[test]
+fn moving_the_press_changes_the_local_contour_without_moving_the_anchor() {
+    let bounds = RectF { x: -1200., y: -600., w: 1200., h: 800. };
+    for edge in EDGES {
+        let (w, h) = if edge.is_horizontal() { (180., 36.) } else { (36., 180.) };
+        let mut island = IslandGeometry::new(bounds, edge, 0.5, w, h);
+        let point = |offset, depth| edge.map(edge.line(bounds), edge.along(bounds.center()) + offset, depth);
+        for side in [-1., 1.] {
+            island.poke_at(point(side * 60., 16.), 1.);
+            settle(&mut island);
+            let rect = island.body_rect();
+            assert!((edge.line(rect) - edge.line(bounds)).abs() < 0.001);
+            assert!(!island.hit_test(point(side * 42., 28.)), "{edge:?} near");
+            assert!(island.hit_test(point(-side * 42., 28.)), "{edge:?} far");
+            assert!(island.hit_test(point(0., 4.)));
+        }
+    }
+}
+
+#[test]
 fn island_expands_breaks_its_neck_and_snaps_back_on_every_edge() {
     let bounds = RectF {
         x: 100.0,

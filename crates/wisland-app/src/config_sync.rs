@@ -450,6 +450,7 @@ pub(crate) enum InputRegion {
     #[default]
     Unrestricted,
     Bounded(RectF, f32),
+    Contour(Vec<wisland_core::shape::PathCmd>, f32),
 }
 
 impl InputRegion {
@@ -457,7 +458,7 @@ impl InputRegion {
         // Equal logical bounds can map to a different physical window region.
         match self {
             Self::Bounded(old, scale) => *scale != dpi || needs_region_update(*old, bounds, animating),
-            Self::Unrestricted => !animating,
+            Self::Unrestricted | Self::Contour(..) => true,
         }
     }
 
@@ -469,10 +470,21 @@ impl InputRegion {
         layered: bool,
         animating: bool,
     ) {
-        // Use a padded rectangular region for GPU composition windows so Direct2D's
-        // anti-aliased curves, music wave, and outer drop shadow are never clipped by
-        // Win32's 1-bit SetWindowRgn polygon mask. Layered windows already use
-        // per-pixel alpha hit-testing natively.
+        // HTTRANSPARENT only searches windows on this thread. Remove the
+        // shadow and transparent corners from the native hit area, including
+        // non-zero shadow pixels on layered windows. Cache the actual path:
+        // a wave or dent may move without changing its bounding rectangle.
+        if geom.mode == wisland_core::state::IslandMode::Anchored {
+            let dpi = window.dpi_scale();
+            if matches!(self, Self::Contour(body, scale) if *scale == dpi && *body == paths.body) {
+                return;
+            }
+            if window.set_compact_region(&paths.body) {
+                *self = Self::Contour(paths.body.clone(), dpi);
+                return;
+            }
+        }
+        // Keep a bounded fallback if the native polygon could not be created.
         if !layered && geom.mode == wisland_core::state::IslandMode::Anchored {
             let bounds = paths.bounds(body_bounds(geom));
             let dpi = window.dpi_scale();
@@ -486,6 +498,33 @@ impl InputRegion {
             window.clear_input_region();
             *self = Self::Unrestricted;
         }
+    }
+}
+
+#[test]
+fn native_region_tracks_the_contour_on_both_renderers() {
+    use wisland_core::shape::PointF;
+    for layered in [false, true] {
+        let window = if layered {
+            IslandWindow::new_layered(900., 680., "region test", false)
+        } else {
+            IslandWindow::new(900., 680., "region test")
+        }.unwrap();
+        let mut region = InputRegion::default();
+        let mut geom = IslandGeometry::default();
+        for x in [410., 490.] {
+            geom.poke_at(PointF::new(x, 18.), 1.);
+            for _ in 0..120 {
+                geom.step(1. / 60.);
+            }
+            let paths = geom.build_paths();
+            region.sync(&window, &geom, &paths, layered, true);
+            assert!(matches!(&region, InputRegion::Contour(body, dpi)
+                if *body == paths.body && *dpi == window.dpi_scale()));
+        }
+        geom.begin_drag();
+        region.sync(&window, &geom, &geom.build_paths(), layered, true);
+        assert!(matches!(region, InputRegion::Unrestricted));
     }
 }
 
@@ -513,12 +552,7 @@ pub(crate) fn needs_region_update(old: RectF, next: RectF, moving: bool) -> bool
 }
 
 pub(crate) fn body_bounds(geom: &IslandGeometry) -> RectF {
-    RectF {
-        x: geom.cx.x - geom.w.x / 2.0,
-        y: geom.cy.x - geom.h.x / 2.0,
-        w: geom.w.x,
-        h: geom.h.x,
-    }
+    geom.body_rect()
 }
 
 pub(crate) fn breath_band_px(geom: &IslandGeometry) -> f32 {

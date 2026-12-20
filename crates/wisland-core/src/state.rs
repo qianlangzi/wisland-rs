@@ -85,6 +85,8 @@ pub struct IslandGeometry {
     pub neck_strength: Spring,
     pub drip_r: Spring,
     pub breath_alpha: Spring,
+    pub poke: Spring,
+    poke_offset: Spring,
     pub edge: Edge,
     pub expanded: bool,
     pub mode: IslandMode,
@@ -148,6 +150,8 @@ impl IslandGeometry {
             neck_strength: Spring::new(1.0, 520.0, 1.0, 0.01),
             drip_r: Spring::new(0.0, 160.0, 0.45, 0.05),
             breath_alpha: Spring::default(),
+            poke: Spring::new(0., 260., 0.75, 0.002),
+            poke_offset: Spring::new(0., 460., 0.9, 0.002),
             edge,
             expanded: false,
             mode: IslandMode::Anchored,
@@ -176,6 +180,9 @@ impl IslandGeometry {
 
     pub fn set_expanded(&mut self, expanded: bool, content_height: f32) {
         self.expanded = expanded;
+        if expanded {
+            self.poke.snap(0.);
+        }
         let (width, height) = if expanded {
             (
                 EXP_W * self.layout_scale,
@@ -192,7 +199,33 @@ impl IslandGeometry {
         }
     }
 
+    pub fn poke_at(&mut self, point: PointF, strength: f32) {
+        let length = if self.edge.is_horizontal() { self.w.x } else { self.h.x };
+        let delta = self.edge.along(point) - self.edge.along(self.rect().center());
+        let offset = (2. * delta / length.max(1.)).clamp(-1., 1.);
+        if self.poke.x == 0. {
+            self.poke_offset.snap(offset);
+        } else {
+            self.poke_offset.to(offset, None, None);
+        }
+        self.poke_to(strength);
+    }
+
+    pub fn poke_to(&mut self, strength: f32) {
+        if self.expanded || self.mode != IslandMode::Anchored || self.motion_mode == MotionMode::Quiet {
+            self.poke.snap(0.);
+            return;
+        }
+        let target = strength.clamp(0., 1.);
+        if target == 0. {
+            self.poke.to(0., Some(300.), Some(0.22));
+        } else if (target - self.poke.target).abs() > 0.01 {
+            self.poke.to(target, Some(260.), Some(0.75));
+        }
+    }
+
     pub fn begin_drag(&mut self) {
+        self.poke.snap(0.);
         self.along.snap(self.edge.along(self.rect().center()));
         self.mode = IslandMode::Dragging;
         self.reset_drag_trail();
@@ -311,6 +344,7 @@ impl IslandGeometry {
             self.break_neck();
         }
         self.edge = edge;
+        self.poke.snap(0.);
         self.mode = IslandMode::Snapping;
         self.drag_trail = None;
         self.along.snap(edge.along(center));
@@ -346,6 +380,8 @@ impl IslandGeometry {
             &mut self.neck_strength,
             &mut self.drip_r,
             &mut self.breath_alpha,
+            &mut self.poke,
+            &mut self.poke_offset,
         ] {
             spring.step(dt);
             if spring.is_at_rest() {
@@ -410,13 +446,39 @@ impl IslandGeometry {
             self.neck_strength,
             self.drip_r,
             self.breath_alpha,
+            self.poke,
+            self.poke_offset,
         ]
         .iter()
         .any(|spring| !spring.is_at_rest())
     }
 
-    pub fn build_paths(&self) -> IslandPaths {
+    /// Keep layout springs independent of the distortion so a stationary
+    /// pointer doesn't feed the animated bounds back into its own hover target.
+    pub fn body_rect(&self) -> RectF {
         let mut body = self.rect();
+        if self.poke.x != 0. && self.mode == IslandMode::Anchored
+            && !self.expanded && self.motion_mode != MotionMode::Quiet
+        {
+            let pressure = self.poke.x.clamp(-0.5, 1.2);
+            let along = self.edge.along(body.center());
+            let line = self.edge.line(body);
+            let (length, depth) = if self.edge.is_horizontal() {
+                (&mut body.w, &mut body.h)
+            } else {
+                (&mut body.h, &mut body.w)
+            };
+            *length *= 1. + 0.05 * pressure;
+            *depth *= 1. - 0.16 * pressure;
+            let center = self.edge.map(line, along, *depth / 2.);
+            body.x = center.x - body.w / 2.;
+            body.y = center.y - body.h / 2.;
+        }
+        body
+    }
+
+    pub fn build_paths(&self) -> IslandPaths {
+        let mut body = self.body_rect();
         if self.mode == IslandMode::Snapping {
             let squash = (-self.gap(self.edge, body)).max(0.0);
             if squash > 0.0 {
@@ -451,7 +513,10 @@ impl IslandGeometry {
         let mut neck = None;
         let body_path = if self.mode == IslandMode::Anchored {
             let wave=self.music_wave.filter(|_|!self.expanded && self.motion_mode!=MotionMode::Quiet && depth>MINI_DEPTH+4.);
-            anchored_contour(body, self.edge, fillet, radius,wave)
+            let poke = (!self.expanded && self.motion_mode != MotionMode::Quiet
+                && self.poke.x.abs() > 0.002)
+                .then_some((self.poke.x.clamp(-0.5, 1.2), self.poke_offset.x));
+            anchored_contour(body, self.edge, fillet, radius, wave, poke)
         } else {
             if let Some(edge) = self.neck_edge {
                 let gap = self.gap(edge, body).max(0.0);

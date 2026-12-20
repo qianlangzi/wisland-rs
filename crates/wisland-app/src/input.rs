@@ -995,8 +995,12 @@ impl AppState<'_> {
                         },
                         no_drag: nav_hit || in_content,
                     });
-                    if self.pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
+                    // The contour can retract from under a stationary press.
+                    // Keep receiving the release until this gesture ends.
+                    if !self.geom.expanded {
                         self.window.set_mouse_capture();
+                    }
+                    if self.pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
                         self.compact.play_pressed=true;
                         self.dirty=true;
                     }
@@ -1284,9 +1288,11 @@ impl AppState<'_> {
                 let Some(press) = self.pointer_press.take() else {
                     continue;
                 };
+                if !self.geom.expanded && self.geom.mode != IslandMode::Dragging {
+                    self.window.release_mouse_capture();
+                }
                 if self.compact.play_pressed {
                     self.compact.play_pressed=false;
-                    self.window.release_mouse_capture();
                     self.dirty=true;
                 }
                 let was_pet_pressed = std::mem::take(&mut self.compact.pet_pressed);
@@ -1303,7 +1309,12 @@ impl AppState<'_> {
                     self.dirty = true;
                     continue;
                 }
-                let local = self.placement.to_client(&self.geom);
+                let mut local = self.placement.to_client(&self.geom);
+                // A click that began on the rim still counts if the animated
+                // rim pulled back while the button was held.
+                if !self.geom.expanded && !local.hit_test(logical) {
+                    local.poke.snap(0.);
+                }
                 let foreground = IslandWindow::foreground_window();
                 if (!press.compact_play() && !press.no_drag && !press.is_click(screen, foreground))
                     || press.foreground != foreground

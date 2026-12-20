@@ -94,6 +94,63 @@ fn rotation_weights_visible_time_and_respects_disabled_mode() {
     assert_eq!(fixed, Monitor);
 }
 
+// Allow a small grab margin during snap-back, when the bridge and drip
+// extend outside the body and the anchored window region has been removed.
+fn accepts_pointer(geom: &IslandGeometry, point: PointF) -> bool {
+    let rect = geom.body_rect();
+    let dx = (point.x - rect.center().x).abs() - rect.w * 0.5;
+    let dy = (point.y - rect.center().y).abs() - rect.h * 0.5;
+    (dx <= 4. && dy <= 4.) || geom.hit_test(point)
+}
+
+fn compact_pressure(geom: &IslandGeometry, cursor: Option<PointF>, pressed: bool) -> f32 {
+    if pressed {
+        return 1.;
+    }
+    let Some(p) = cursor else { return 0. };
+    let nx = (p.x - geom.cx.x) / (geom.w.x * 0.5).max(1.);
+    let ny = (p.y - geom.cy.x) / (geom.h.x * 0.5).max(1.);
+    // Reserve part of the travel for the physical button press.
+    0.75 * (1. - nx.hypot(ny)).max(0.).powf(1.4)
+}
+
+#[test]
+fn pressure_tracks_pointer_depth_without_feeding_back_the_squashed_size() {
+    let mut geom = IslandGeometry::default();
+    let center = geom.body_rect().center();
+    let side = PointF::new(center.x + geom.w.x * 0.25, center.y);
+    let hover = compact_pressure(&geom, Some(center), false);
+    let partial = compact_pressure(&geom, Some(side), false);
+    assert!(0. < partial && partial < hover && hover < compact_pressure(&geom, Some(center), true));
+    assert_eq!(compact_pressure(&geom, None, false), 0.);
+    assert_eq!(compact_pressure(&geom, Some(PointF::new(center.x, 50.)), false), 0.);
+    geom.poke.snap(1.);
+    assert_eq!(compact_pressure(&geom, Some(center), false), hover);
+    geom.begin_drag();
+    assert_eq!(geom.poke.x, 0.);
+}
+
+#[test]
+fn only_the_visible_contour_blocks_clicks_to_other_apps() {
+    use wisland_core::shape::Edge;
+    let bounds = RectF { x: 0., y: 0., w: 900., h: 680. };
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        let (w, h) = if edge.is_horizontal() { (160., 36.) } else { (50., 100.) };
+        let geom = IslandGeometry::new(bounds, edge, 0.5, w, h);
+        let body = crate::config_sync::body_bounds(&geom);
+        let c = body.center();
+        assert!(accepts_pointer(&geom, c), "{edge:?}");
+        // Inside the old padded rectangle, but clearly outside the glass.
+        let (outside, near) = if edge.is_horizontal() {
+            (PointF::new(body.x + body.w + 16., c.y), PointF::new(body.x + body.w + 3., c.y))
+        } else {
+            (PointF::new(c.x, body.y + body.h + 16.), PointF::new(c.x, body.y + body.h + 3.))
+        };
+        assert!(!accepts_pointer(&geom, outside), "{edge:?}");
+        assert!(accepts_pointer(&geom, near), "{edge:?} keeps a small grab margin");
+    }
+}
+
 pub(crate) enum ActiveSlider {
     MediaSeek { track: RectF, generation: u64 },
     Volume(RectF),
@@ -613,7 +670,7 @@ impl AppState<'_> {
         let fg = IslandWindow::foreground_window();
         let held = press.is_held(IslandWindow::left_button_down(), fg);
         if fg != press.foreground || (!held && now.duration_since(press.at) > Duration::from_millis(1500)) {
-            if self.active_slider.take().is_some() || self.compact.play_pressed
+            if self.active_slider.take().is_some() || !self.geom.expanded || self.compact.play_pressed
                 || self.geom.mode == IslandMode::Dragging || self.expanded.drag_tab.is_some()
             {
                 self.expanded.home.seek_preview = None;
@@ -1306,8 +1363,29 @@ impl AppState<'_> {
         self.last_foreground_hwnd = fg_now;
         self.backdrop_needs_refresh = true;
     }
+    let cursor = IslandWindow::cursor_position()
+        .map(|p| PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi));
+    let pressure = if mini_active || self.fs_hidden || self.geom.expanded
+        || self.geom.mode != IslandMode::Anchored
+    {
+        0.
+    } else {
+        compact_pressure(&self.geom, cursor, self.pointer_press.is_some())
+    };
+    if pressure > 0. && let Some(point) = self.pointer_press.as_ref()
+        .map(|press| PointF::new(press.screen.x / press.dpi, press.screen.y / press.dpi))
+        .or(cursor)
+    {
+        self.geom.poke_at(point, pressure);
+    } else {
+        self.geom.poke_to(0.);
+    }
     let previous_mode = self.geom.mode;
     let animating = self.geom.step(dt);
+    self.window.set_click_through(
+        self.geom.mode == IslandMode::Snapping && self.pointer_press.is_none()
+            && cursor.is_some_and(|p| !accepts_pointer(&self.geom, p)),
+    );
     let final_geometry_frame = self.geometry_in_motion && !animating;
     self.geometry_in_motion = animating;
     self.previous_animation = animating || !self.nav_spring.is_at_rest() || !self.cover_hover.is_at_rest()

@@ -161,10 +161,17 @@ pub fn body_path(rect: RectF, radii: [f32; 4]) -> Vec<PathCmd> {
 }
 
 pub fn anchored_path(rect: RectF, edge: Edge, fillet: f32, radius: f32) -> Vec<PathCmd> {
-    anchored_contour(rect,edge,fillet,radius,None)
+    anchored_contour(rect, edge, fillet, radius, None, None)
 }
 
-pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:Option<(f32,f32)>)->Vec<PathCmd>{
+pub(crate) fn anchored_contour(
+    rect: RectF,
+    edge: Edge,
+    fillet: f32,
+    radius: f32,
+    wave: Option<(f32, f32)>,
+    poke: Option<(f32, f32)>,
+) -> Vec<PathCmd> {
     let (length, depth) = if edge.is_horizontal() {
         (rect.w, rect.h)
     } else {
@@ -191,7 +198,8 @@ pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:O
     ];
     let (start,end)=(right-radius,left+radius);
     let span=start-end;
-    if let Some((peak, time)) = wave && peak > 0.001 && span > 4.0 {
+    let (peak, time) = wave.unwrap_or_default();
+    if (peak > 0.001 || poke.is_some()) && span > 4.0 {
         // Match island.py:1223-1237 + shape.py:148-169: radial normal weighting
         // concentrates the liquid wave in the central belly and fades smoothly
         // to zero before the corners (ny < 0.3).
@@ -203,11 +211,17 @@ pub(crate) fn anchored_contour(rect:RectF,edge:Edge,fillet:f32,radius:f32,wave:O
             let gate = gate * gate * (3.0 - 2.0 * gate);
             let corner = ((start - u).min(u - end) / 16.0).clamp(0.0, 1.0);
             let corner = corner * corner * (3.0 - 2.0 * corner);
-            depth + amplitude * gate * corner * ny * ny * ny * (u * 0.09 - time * 7.0).sin()
+            // A moving indentation shares the music wave's smooth join to
+            // both corners. Keep it shallow enough for the compact content.
+            let dent = poke.map_or(0., |(pressure, offset)| {
+                let distance = (u - center - offset * span * 0.5) / (length * 0.25);
+                pressure * depth.min(48.) * 0.12 * (-0.5 * distance * distance).exp()
+            });
+            depth + corner * (amplitude * gate * ny.powi(3) * (u * 0.09 - time * 7.0).sin() - dent)
         };
         // ny <= 0.26 outside this interval, so the wave is exactly flat.
         // A single line replaces dozens of collinear Béziers on wide pills.
-        let extent = half_depth * 3.72 + 0.2;
+        let extent = if poke.is_some() { length } else { half_depth * 3.72 + 0.2 };
         let first = start.min(center + extent);
         let last = end.max(center - extent);
         if first < start {
@@ -268,7 +282,7 @@ mod music_wave_tests {
             let (w,h)=if edge.is_horizontal(){(334.,36.)}else{(58.,150.)};
             let rect=RectF{x:13.,y:23.,w,h};
             let original=anchored_path(rect,edge,13.,16.);
-            let wave=|level,t|anchored_contour(rect,edge,13.,16.,Some((level,t)));
+            let wave=|level,t|anchored_contour(rect, edge, 13., 16., Some((level,t)), None);
             assert_eq!(original,wave(0.,0.));
             let moving=wave(0.9,1.);
             assert_ne!(moving,wave(0.9,1.2));
