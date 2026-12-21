@@ -841,6 +841,7 @@ impl AppState<'_> {
             self.expanded.home.passthrough = self.passthrough;
             self.expanded.home.pinned = next.expand_mode == "always";
             self.last_service_poll = now;
+            self.service_events.invalidate(now);
             if changed("island.avoid_other_islands")
                 && self.config.get_bool("island.avoid_other_islands") == Some(false)
             {

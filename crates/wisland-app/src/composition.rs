@@ -106,6 +106,10 @@ impl AdapterCheck {
         }
     }
 
+    pub fn pending(&self) -> bool {
+        self.due.is_some()
+    }
+
     pub fn take_if_ready(&mut self, now: Instant, idle: bool) -> bool {
         idle && self.due.take_if(|at| now >= *at).is_some()
     }
@@ -164,13 +168,16 @@ mod tests {
             GpuPreference::Software,
         ] {
             let mut check = AdapterCheck::new(preference);
+            assert!(!check.pending());
             assert!(!check.take_if_ready(start, true));
             check.schedule(start);
             check.schedule(later);
+            assert_eq!(check.pending(), preference == GpuPreference::Auto);
             assert!(!check.take_if_ready(later, true));
             let ready = later + Duration::from_secs(1);
             assert!(!check.take_if_ready(ready, false));
             assert_eq!(check.take_if_ready(ready, true), preference == GpuPreference::Auto);
+            assert!(!check.pending());
             assert!(!check.take_if_ready(ready, true));
         }
     }

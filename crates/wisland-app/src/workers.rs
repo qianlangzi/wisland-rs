@@ -80,7 +80,7 @@ pub(crate) fn start_research(
 }
 
 pub(crate) enum AsyncMsg {
-    Backdrop(backdrop::Viewport, Option<wisland_win32::CapturedBackdrop>),
+    Backdrop(backdrop::Viewport, Option<backdrop::Sample>),
     LauncherIcons(u64, Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
     Stocks(
         Vec<StockRowView>,
@@ -272,6 +272,7 @@ pub(crate) fn run_controls_worker(
 
 
 pub(crate) enum MediaCommand {
+    Background(bool),
     Timeline(bool),
     Priority(Vec<String>),
     Seek { app: String, title: String, ratio: f64 },
@@ -279,6 +280,14 @@ pub(crate) enum MediaCommand {
     PlayPause { app: String, title: String, request: crate::home_state::PlaybackRequest },
     PlaybackChanged,
     Next { app: String, title: String },
+}
+
+fn media_poll_interval(playing: bool, background: bool) -> Duration {
+    Duration::from_millis(match (playing, background) {
+        (_, true) => 1000,
+        (true, false) => 250,
+        (false, false) => 650,
+    })
 }
 
 pub(crate) fn run_media_worker(
@@ -293,16 +302,26 @@ pub(crate) fn run_media_worker(
     let mut next_poll = Instant::now() + Duration::from_millis(180);
     let mut timeline_visible = true;
     let mut playing = false;
+    let mut background = false;
     let queued = Arc::new(AtomicBool::new(false));
     loop {
         let mut wait = next_poll.saturating_duration_since(Instant::now());
-        if media.monitoring_cloud_music() {
+        if !background && media.monitoring_cloud_music() {
             // Sample the cached per-player meter only. No session enumeration,
             // metadata query, cover decode or redraw on these extra ticks.
             wait = wait.min(Duration::from_millis(90));
         }
+        let mut notify_ui = false;
         match commands.recv_timeout(wait) {
-            Ok(MediaCommand::PlaybackChanged) => queued.store(false, Ordering::Release),
+            Ok(MediaCommand::Background(hidden)) => {
+                background = hidden;
+                // Sample immediately on resume, even with a paused track.
+                notify_ui = !hidden;
+            }
+            Ok(MediaCommand::PlaybackChanged) => {
+                queued.store(false, Ordering::Release);
+                notify_ui = !background;
+            }
             Ok(MediaCommand::Timeline(visible)) => timeline_visible = visible,
             Ok(MediaCommand::Priority(next)) => priority = next,
             Ok(MediaCommand::Seek { app, title, ratio }) => {
@@ -341,11 +360,11 @@ pub(crate) fn run_media_worker(
         });
         let redraw = playing != state.playing;
         playing = state.playing;
-        next_poll = Instant::now() + Duration::from_millis(if playing { 250 } else { 650 });
+        next_poll = Instant::now() + media_poll_interval(playing, background);
         if changes.send(AsyncMsg::Media(sampled, state)).is_err() {
             return;
         }
-        if redraw {
+        if redraw || notify_ui {
             wisland_win32::IslandWindow::wake_for_redraw(hwnd);
         }
     }
@@ -770,7 +789,7 @@ impl AppState<'_> {
         match msg {
             AsyncMsg::Backdrop(view, frame) => {
                 self.capturing = false;
-                if let Some(bd) = frame
+                if let Some(sample) = frame
                     && view.origin == self.window.screen_origin()
                     && view.size == self.window.physical_size()
                     && view.excluded == self.excluded
@@ -779,8 +798,9 @@ impl AppState<'_> {
                     // Hysteresis needs repeated samples even when no pixels have changed.
                     if self.geom.mode == IslandMode::Anchored {
                         self.dirty |=
-                            self.theme.feed_luminance(bd.luminance, self.t_start.elapsed().as_secs_f64());
+                            self.theme.feed_luminance(sample.luminance, self.t_start.elapsed().as_secs_f64());
                     }
+                    let Some(bd) = sample.texture else { continue };
                     if bd.signature != self.last_sig || !self.has_initial_backdrop {
                         self.last_background_change = now;
                         self.last_sig = bd.signature;
@@ -1664,6 +1684,15 @@ impl AppState<'_> {
 #[cfg(test)]
 mod demand_tests {
     use super::*;
+
+    #[test]
+    fn background_polling_does_not_slow_visible_playback() {
+        assert_eq!(media_poll_interval(true, false), Duration::from_millis(250));
+        assert_eq!(media_poll_interval(false, false), Duration::from_millis(650));
+        for playing in [true, false] {
+            assert_eq!(media_poll_interval(playing, true), Duration::from_secs(1));
+        }
+    }
 
     #[tokio::test]
     async fn hidden_page_waits_for_actual_visibility_even_after_a_quick_visit() {

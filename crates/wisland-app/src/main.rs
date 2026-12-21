@@ -22,6 +22,7 @@ mod plugin_runtime;
 mod plugins;
 mod research;
 mod resources;
+mod service_events;
 mod settings_input;
 mod settings_panel;
 mod stock_alerts;
@@ -315,7 +316,8 @@ fn main() {
             excluded: true,
             edge,
         };
-        if let Some(bd) = initial.read(body_bounds(&placement.to_client(&geom)), dpi) {
+        if let Some(bd) = initial.capture(body_bounds(&placement.to_client(&geom)), dpi) {
+            let bd = backdrop::blur(bd, dpi);
             renderer.upload_preblurred_backdrop(bd.width, bd.height, &bd.rgba, dpi);
             if isl_cfg.theme == ThemeMode::Auto && bd.luminance > 0.56 {
                 theme = ThemeState::new(ThemeMode::Light);
@@ -555,6 +557,7 @@ fn main() {
     let last_service_poll = Instant::now();
     let last_blocker_scan = None;
     let last_sig: u64 = 0;
+    let service_events = service_events::ServiceEvents::new(&window);
     let last_clip_sequence = clipboard_sequence();
     let mut last_vol_key: Option<(u32, bool)> = None;
     let last_power = wisland_win32::query_power_status();
@@ -691,6 +694,7 @@ fn main() {
         media_tx,
         playback_request: None,
         timeline_visible,
+        sleeping: false,
         media_worker,
         activations,
         desktop_popups,
@@ -727,6 +731,7 @@ fn main() {
         needs_gpu_trim,
         frames_since_trim,
         last_service_poll,
+        service_events,
         last_blocker_scan,
         rotation_elapsed: Duration::ZERO,
         last_sig,

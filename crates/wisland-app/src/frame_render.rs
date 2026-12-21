@@ -18,6 +18,10 @@ pub(crate) struct ProfileSampler {
     loops: u64,
     frames: u64,
     captures: u64,
+    pub(crate) foreground_checks: u64,
+    pub(crate) volume_reads: u64,
+    pub(crate) clipboard_checks: u64,
+    pub(crate) hidden_idle: u64,
 }
 
 impl ProfileSampler {
@@ -29,6 +33,10 @@ impl ProfileSampler {
             loops: 0,
             frames: 0,
             captures: 0,
+            foreground_checks: 0,
+            volume_reads: 0,
+            clipboard_checks: 0,
+            hidden_idle: 0,
         }
     }
 
@@ -62,7 +70,7 @@ impl ProfileSampler {
                 });
                 let (loops, frames, captures) = (self.loops, self.frames, self.captures);
                 println!(
-                    "PROFILE t={:.2} ws_mib={:.2} private_ws_mib={:.2} commit_mib={:.2} cpu_ms_s={cpu:.2} loops={loops} frames={frames} captures={captures} mode={:?} expanded={} tab={:?}",
+                    "PROFILE t={:.2} ws_mib={:.2} private_ws_mib={:.2} commit_mib={:.2} cpu_ms_s={cpu:.2} loops={loops} frames={frames} captures={captures} mode={:?} expanded={} tab={:?} foreground_checks={} volume_reads={} clipboard_checks={} hidden_idle={}",
                     t_start.elapsed().as_secs_f64(),
                     usage.working_set,
                     usage.private_working_set,
@@ -70,11 +78,17 @@ impl ProfileSampler {
                     mode,
                     expanded,
                     active_tab,
+                    self.foreground_checks,
+                    self.volume_reads,
+                    self.clipboard_checks,
+                    self.hidden_idle,
                 );
                 self.sample_cpu = Some(usage);
             }
             self.sample_at = now;
             (self.loops, self.frames, self.captures) = (0, 0, 0);
+            (self.foreground_checks, self.volume_reads, self.clipboard_checks) = (0, 0, 0);
+            self.hidden_idle = 0;
         }
         if finished {
             return true;
@@ -115,11 +129,6 @@ impl<'a> AppState<'a> {
         }
         if let Some(panel) = self.settings_panel.as_mut() {
             panel.render(self.theme.palette());
-        }
-        let fg_now = IslandWindow::foreground_window();
-        if fg_now != self.last_foreground_hwnd {
-            self.last_foreground_hwnd = fg_now;
-            self.backdrop_needs_refresh = true;
         }
         let cursor = IslandWindow::cursor_position()
             .map(|p| PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi));
@@ -423,9 +432,15 @@ impl<'a> AppState<'a> {
             };
             let body = body_bounds(&self.placement.to_client(&self.geom));
             let dpi = self.window.dpi_scale();
+            // A replacement GPU needs a complete texture even for a static desktop.
+            // Moving/resizing invalidates last_sig and requests a fresh capture.
+            let reusable = (self.has_initial_backdrop
+                && self.last_sig != 0
+                && !self.composition.as_ref().is_some_and(|s| s.adapter.pending()))
+                .then_some(self.last_sig);
             let tx = self.tx.clone();
             self.rt.spawn_blocking(move || {
-                let _ = tx.send(AsyncMsg::Backdrop(view, view.read(body, dpi)));
+                let _ = tx.send(AsyncMsg::Backdrop(view, view.sample(body, dpi, reusable)));
             });
         }
     }

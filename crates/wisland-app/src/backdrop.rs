@@ -12,8 +12,38 @@ pub struct Viewport {
     pub edge: Edge,
 }
 
+/// The theme needs every luminance reading, even when the renderer already
+/// has the texture. Only send pixels that a renderer can actually consume.
+pub(crate) struct Sample {
+    pub luminance: f32,
+    pub texture: Option<CapturedBackdrop>,
+}
+
+impl Sample {
+    fn prepare(frame: CapturedBackdrop, dpi: f32, reusable: Option<u64>) -> Self {
+        Self {
+            luminance: frame.luminance,
+            texture: (reusable != Some(frame.signature)).then(|| blur(frame, dpi)),
+        }
+    }
+}
+
+pub(crate) fn blur(mut frame: CapturedBackdrop, dpi: f32) -> CapturedBackdrop {
+    wisland_render::blur_backdrop_in_place(
+        &mut frame.rgba,
+        frame.width as usize,
+        frame.height as usize,
+        dpi,
+    );
+    frame
+}
+
 impl Viewport {
-    pub fn read(self, body: RectF, dpi: f32) -> Option<CapturedBackdrop> {
+    pub(crate) fn sample(self, body: RectF, dpi: f32, reusable: Option<u64>) -> Option<Sample> {
+        self.capture(body, dpi).map(|frame| Sample::prepare(frame, dpi, reusable))
+    }
+
+    pub(crate) fn capture(self, body: RectF, dpi: f32) -> Option<CapturedBackdrop> {
         let (w, h) = self.size;
         let mut frame = capture_screen_region_for_window(
             self.hwnd,
@@ -36,13 +66,6 @@ impl Viewport {
         // The glass texture follows the animated body. The theme follows a stable
         // patch of the underlying application, including content below its title bar.
         frame.luminance = anchor_luminance(&frame, rect, self.edge, sx, sy);
-        // Blur on the background capture thread so the UI thread only uploads pixels.
-        frame.rgba = wisland_render::blur_backdrop(
-            &frame.rgba,
-            frame.width as usize,
-            frame.height as usize,
-            dpi,
-        );
         Some(frame)
     }
 }
@@ -105,6 +128,22 @@ fn sample_region(frame: &mut CapturedBackdrop, r: RectF) {
 mod tests {
     use super::*;
     use wisland_core::theme::ThemeState;
+
+    #[test]
+    fn same_glass_keeps_theme_samples_but_skips_the_texture() {
+        let frame = CapturedBackdrop {
+            width: 2, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            luminance: 0.72, signature: 42,
+        };
+        let same = Sample::prepare(frame.clone(), 2., Some(42));
+        assert_eq!(same.luminance, 0.72);
+        assert!(same.texture.is_none());
+        let expected = blur(frame.clone(), 2.);
+        assert_ne!(expected.rgba, frame.rgba);
+        for previous in [None, Some(41)] {
+            assert_eq!(Sample::prepare(frame.clone(), 2., previous).texture, Some(expected.clone()));
+        }
+    }
 
     #[test]
     fn title_strip_does_not_flip_theme_on_hover_or_focus() {

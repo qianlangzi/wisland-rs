@@ -180,48 +180,103 @@ impl LayeredSurface {
     }
 }
 
-/// Three separable box passes approximate the glass Gaussian (sigma ~3.5 DIP).
-/// Run only on changed, already downsampled pixels. Transposing each pass keeps
-/// both directions contiguous and the sliding sum independent of the radius.
 pub(crate) fn blur(pixels: &[u8], width: usize, height: usize, dpi: f32) -> Vec<u8> {
-    fn pass(src: &[u8], dst: &mut [u8], width: usize, radius: usize) {
-        let height = src.len() / (width * 4);
+    let mut output = pixels.to_vec();
+    blur_in_place(&mut output, width, height, dpi);
+    output
+}
+
+/// Reuse the captured RGBA buffer as the output of each pair of passes.
+/// Invalid dimensions leave the input untouched.
+pub fn blur_backdrop_in_place(pixels: &mut [u8], width: usize, height: usize, dpi_scale: f32) {
+    let len = width.checked_mul(height).and_then(|n| n.checked_mul(4));
+    if pixels.is_empty() || len != Some(pixels.len()) {
+        return;
+    }
+    blur_in_place(pixels, width, height, 96.0 * dpi_scale.max(0.5));
+}
+
+// Transpose after each sliding box pass. Specializing the three radii makes
+// the divisor constant without changing the rounding of any color channel.
+fn blur_in_place(pixels: &mut [u8], width: usize, height: usize, dpi: f32) {
+    fn pass<const R: usize>(src: &[[u8; 4]], dst: &mut [[u8; 4]], width: usize) {
+        let height = src.len() / width;
+        let radius = R;
         let n = (radius * 2 + 1) as u32;
-        for (y, row) in src.chunks_exact(width * 4).enumerate() {
+        for (y, row) in src.chunks_exact(width).enumerate() {
             let mut sums = [0u32; 4];
             for i in 0..=radius * 2 {
-                let x = i.saturating_sub(radius).min(width - 1) * 4;
+                let x = i.saturating_sub(radius).min(width - 1);
                 for c in 0..4 {
-                    sums[c] += u32::from(row[x + c]);
+                    sums[c] += u32::from(row[x][c]);
                 }
             }
             for x in 0..width {
-                let at = (x * height + y) * 4;
-                let outgoing = x.saturating_sub(radius) * 4;
-                let incoming = (x + radius + 1).min(width - 1) * 4;
+                let pixel = &mut dst[x * height + y];
+                let outgoing = row[x.saturating_sub(radius)];
+                let incoming = row[(x + radius + 1).min(width - 1)];
                 for c in 0..4 {
-                    dst[at + c] = ((sums[c] + n / 2) / n) as u8;
-                    sums[c] += u32::from(row[incoming + c]);
-                    sums[c] -= u32::from(row[outgoing + c]);
+                    pixel[c] = ((sums[c] + n / 2) / n) as u8;
+                    sums[c] += u32::from(incoming[c]);
+                    sums[c] -= u32::from(outgoing[c]);
                 }
             }
         }
     }
-    let radius = (1.25 * dpi / 96.).round().clamp(1., 3.) as usize;
-    let mut output = vec![0; width * height * 4];
-    let mut scratch = vec![0; output.len()];
-    pass(pixels, &mut scratch, width, radius);
-    pass(&scratch, &mut output, height, radius);
-    for _ in 1..3 {
-        pass(&output, &mut scratch, width, radius);
-        pass(&scratch, &mut output, height, radius);
+    fn run<const R: usize>(pixels: &mut [[u8; 4]], width: usize, height: usize) {
+        let mut scratch = vec![[0; 4]; pixels.len()];
+        for _ in 0..3 {
+            pass::<R>(pixels, &mut scratch, width);
+            pass::<R>(&scratch, pixels, height);
+        }
     }
-    output
+    let (pixels, _) = pixels.as_chunks_mut::<4>();
+    match (1.25 * dpi / 96.).round().clamp(1., 3.) as usize {
+        1 => run::<1>(pixels, width, height),
+        2 => run::<2>(pixels, width, height),
+        3 => run::<3>(pixels, width, height),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::blur;
+    use super::{blur, blur_backdrop_in_place};
+
+    #[test]
+    fn in_place_blur_matches_clamped_box_filter_on_every_channel() {
+        for (w, h) in [(1usize, 1usize), (2, 9), (17, 3), (13, 11)] {
+            let input: Vec<_> = (0..w * h * 4).map(|i| (i * 71 + i / 7) as u8).collect();
+            for (scale, radius) in [(1., 1usize), (1.5, 2), (2., 3)] {
+                let mut expected = input.clone();
+                let n = 2 * radius + 1;
+                for _ in 0..3 {
+                    for horizontal in [true, false] {
+                        let src = expected.clone();
+                        for (i, byte) in expected.iter_mut().enumerate() {
+                            let (x, y) = (i / 4 % w, i / 4 / w);
+                            let mut sum = 0;
+                            for k in 0..n {
+                                let offset = |v: usize, limit: usize| {
+                                    (v + k).saturating_sub(radius).min(limit - 1)
+                                };
+                                let index = if horizontal {
+                                    y * w + offset(x, w)
+                                } else {
+                                    offset(y, h) * w + x
+                                };
+                                sum += usize::from(src[index * 4 + i % 4]);
+                            }
+                            *byte = ((sum + radius) / n) as u8;
+                        }
+                    }
+                }
+                let mut actual = input.clone();
+                blur_backdrop_in_place(&mut actual, w, h, scale);
+                assert_eq!(actual, expected, "{w}x{h} scale={scale}");
+            }
+        }
+    }
 
     #[test]
     fn blur_handles_small_edges_preserves_constants_and_softens_transitions() {

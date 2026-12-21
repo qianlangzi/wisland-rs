@@ -16,7 +16,8 @@ use wisland_render::{
 };
 use wisland_services::fund_workflows::PublishedNav;
 use wisland_services::lyrics::{LyricsService, LyricsTrack, TrackKey};
-use wisland_win32::{AudioEndpoint, ClashSnapshot, ClipboardStore, HotkeyManager, IslandWindow, ToastApp, clipboard_sequence, foreground_exe_name, query_foreground_state, read_clipboard_image, read_clipboard_text};
+use wisland_win32::{AudioEndpoint, ClashSnapshot, ClipboardStore, HotkeyManager, IslandWindow, ToastApp, clipboard_sequence, foreground_exe_name, query_foreground_state};
+use wisland_win32::clipboard::{HistoryContent, read_history_item};
 use crate::config_sync::{
     body_bounds, clear_unread_kind, InputRegion, save_tab_order, sync_clipboard_views,
 };
@@ -32,6 +33,21 @@ use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 // usable meter. The volume controls and equalizer still use the real signal.
 fn music_wave_level(peak: f32) -> f32 {
     0.30 + 0.37 * peak.max(0.0).sqrt()
+}
+
+// Called only for the compact pet or the expanded Home page. The progress
+// bar lives on Home. In full motion its ticks also advance the compact rim.
+fn pet_needs_redraw(pet_changed: bool, progress_changed: bool, expanded: bool, quiet: bool) -> bool {
+    pet_changed || (progress_changed && (expanded || !quiet))
+}
+
+#[test]
+fn hidden_progress_can_skip_only_frames_without_a_visible_animation() {
+    assert!(!pet_needs_redraw(false, true, false, true));
+    assert!(pet_needs_redraw(false, true, true, true));
+    assert!(pet_needs_redraw(false, true, false, false));
+    assert!(pet_needs_redraw(true, false, false, true));
+    assert!(!pet_needs_redraw(false, false, false, false));
 }
 
 #[test]
@@ -488,6 +504,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) media_tx: Arc<std::sync::mpsc::Sender<MediaCommand>>,
     pub(crate) playback_request: Option<home_state::PlaybackRequest>,
     pub(crate) timeline_visible: bool,
+    pub(crate) sleeping: bool,
     pub(crate) media_worker: std::thread::JoinHandle<()>,
     pub(crate) activations: notifications::Activations,
     pub(crate) desktop_popups: Option<notifications::DesktopPopups>,
@@ -524,6 +541,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) needs_gpu_trim: bool,
     pub(crate) frames_since_trim: u64,
     pub(crate) last_service_poll: Instant,
+    pub(crate) service_events: crate::service_events::ServiceEvents<'a>,
     pub(crate) last_blocker_scan: Option<Instant>,
     pub(crate) rotation_elapsed: Duration,
     pub(crate) last_sig: u64,
@@ -697,9 +715,34 @@ impl AppState<'_> {
         dt: f32,
         fresh_backdrop: Option<wisland_win32::CapturedBackdrop>,
     ) {
+        // Check for resume before skipping any work. Let the ordinary hide
+        // transition settle the geometry, release controls and trim surfaces.
+        let was_hidden = self.fs_hidden;
+        if was_hidden {
+            self.poll_os_services(now);
+        }
+        let sleep = self.can_sleep_hidden();
+        if self.sleeping != sleep {
+            self.sleeping = sleep;
+            let _ = self.media_tx.send(MediaCommand::Background(sleep));
+            if !sleep {
+                self.backdrop_needs_refresh = true;
+                self.dirty = true;
+            }
+        }
+        if sleep {
+            self.profiler.hidden_idle += 1;
+            self.update_page_resources(now);
+            self.release_idle_audio(now, false);
+            // Stay interruptible by hotkeys, OS callbacks and notifications.
+            IslandWindow::wait_for_input(125);
+            return;
+        }
         self.tick_tabs_and_springs(now, dt);
         let play_zone_hover = self.tick_pointer_and_hover(now);
-        self.poll_os_services(now);
+        if !was_hidden {
+            self.poll_os_services(now);
+        }
         let (mini_active, animate_media, pet_active) =
             self.tick_compact_and_media(now, dt, play_zone_hover);
         self.render_and_pace_frame(
@@ -710,6 +753,24 @@ impl AppState<'_> {
             animate_media,
             pet_active,
         );
+    }
+
+    fn can_sleep_hidden(&self) -> bool {
+        self.fs_hidden
+            && self.geom.mode == IslandMode::Anchored
+            && !self.geom.expanded
+            && !self.previous_animation
+            && !self.needs_gpu_trim
+            && !self.capturing
+            && self.pointer_press.is_none()
+            && self.active_slider.is_none()
+            && self.settings_panel.is_none()
+            && !self.desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+            && !self.controls_visible
+            && !self.stocks_wake.is_visible()
+            && !self.weather_wake.is_visible()
+            // Plugin ticks may have nonvisual effects. Keep their original cadence.
+            && self.plugins.is_empty()
     }
 
     fn tick_tabs_and_springs(&mut self, now: Instant, dt: f32) {
@@ -955,17 +1016,44 @@ impl AppState<'_> {
     }
 
     fn poll_os_services(&mut self, now: Instant) {
-
-    // Periodic OS service polling (~4 Hz).
-    if now.duration_since(self.last_service_poll) >= Duration::from_millis(250) {
+        let tick = now.duration_since(self.last_service_poll) >= Duration::from_millis(250);
+        let (check_foreground, switched) =
+            self.service_events.foreground_due(now, tick, &mut self.last_foreground_hwnd);
+        self.backdrop_needs_refresh |= switched;
+        // While hidden, never let a missing focus or geometry event delay
+        // restoration beyond the original service tick.
+        if check_foreground || (self.fs_hidden && tick) {
+            self.profiler.foreground_checks += 1;
+            self.refresh_foreground(now);
+        }
+        if !matches!(self.active_slider, Some(ActiveSlider::Volume(_)))
+            && let Some(vol) = self.service_events.volume_update(now, tick, &self.audio)
+        {
+            self.profiler.volume_reads += 1;
+            self.apply_system_volume(vol, now);
+        }
+        if self.service_events.clipboard_due(now, tick) {
+            self.profiler.clipboard_checks += 1;
+            self.update_clipboard_history(now);
+        }
+        if !tick {
+            return;
+        }
         self.last_service_poll = now;
 
-        let new_time = Local::now().format("%H:%M").to_string();
-        if new_time != self.compact.time_text {
-            self.compact.time_text = new_time;
-            self.dirty = true;
+        if self.service_events.clock_due() {
+            let new_time = Local::now().format("%H:%M").to_string();
+            if new_time != self.compact.time_text {
+                self.compact.time_text = new_time;
+                self.dirty = true;
+            }
         }
 
+        self.check_blockers(now);
+        self.tick_periodic_services(now);
+    }
+
+    fn refresh_foreground(&mut self, now: Instant) {
         let hug = self.config.get_bool("island.hug_fullscreen").unwrap_or(true);
         if self.expanded.msg_badge_count > 0 {
             let fg_exe = foreground_exe_name();
@@ -975,7 +1063,7 @@ impl AppState<'_> {
                 self.dirty = true;
             }
         }
-        if self.hide_fullscreen || self.compact_on_maximize || hug || self.isl_cfg.keep_on_top {
+        if self.fs_hidden || self.hide_fullscreen || self.compact_on_maximize || hug || self.isl_cfg.keep_on_top {
             let fg = query_foreground_state(self.window.hwnd());
             if self.hide_fullscreen {
                 if fg.is_fullscreen && !self.fs_hidden {
@@ -990,6 +1078,7 @@ impl AppState<'_> {
                 } else if !fg.is_fullscreen && self.fs_hidden {
                     self.fs_hidden = false;
                     self.window.show();
+                    self.backdrop_needs_refresh = true;
                     self.dirty = true;
                 }
             } else if self.fs_hidden {
@@ -1021,6 +1110,9 @@ impl AppState<'_> {
                 );
             }
         }
+    }
+
+    fn check_blockers(&mut self, now: Instant) {
         if !self.fs_hidden
             && !self.geom.expanded
             && self.pointer_press.is_none()
@@ -1041,26 +1133,26 @@ impl AppState<'_> {
                 true,
             );
         }
+    }
 
-        if !matches!(self.active_slider, Some(ActiveSlider::Volume(_)))
-            && let Some(vol) = self.audio.volume_status()
-        {
-            self.expanded.volume_pct = (vol.volume * 100.0).round() as u32;
-            if self.expanded.home.muted != vol.muted || self.expanded.m4.volume_muted != vol.muted {
-                self.expanded.home.muted = vol.muted;
-                self.expanded.m4.volume_muted = vol.muted;
-                self.dirty = true;
-            }
-            let key = (self.expanded.volume_pct, vol.muted);
-            if self.last_vol_key.is_some_and(|prev| prev != key) {
-                self.compact.volume = vol.volume;
-                self.compact.muted = vol.muted;
-                self.volume_until = Some(now + Duration::from_millis(1800));
-                self.dirty = true;
-            }
-            self.last_vol_key = Some(key);
+    fn apply_system_volume(&mut self, vol: wisland_win32::AudioStatus, now: Instant) {
+        self.expanded.volume_pct = (vol.volume * 100.0).round() as u32;
+        if self.expanded.home.muted != vol.muted || self.expanded.m4.volume_muted != vol.muted {
+            self.expanded.home.muted = vol.muted;
+            self.expanded.m4.volume_muted = vol.muted;
+            self.dirty = true;
         }
+        let key = (self.expanded.volume_pct, vol.muted);
+        if self.last_vol_key.is_some_and(|prev| prev != key) {
+            self.compact.volume = vol.volume;
+            self.compact.muted = vol.muted;
+            self.volume_until = Some(now + Duration::from_millis(1800));
+            self.dirty = true;
+        }
+        self.last_vol_key = Some(key);
+    }
 
+    fn tick_periodic_services(&mut self, now: Instant) {
         if let Some(was_break) = self.pomodoro.tick(now) {
             self.pet.surprise(now);
             let col = if was_break {
@@ -1198,31 +1290,33 @@ impl AppState<'_> {
             self.monitor_sampler.reset();
             self.monitor_active = false;
         }
-
-        let sequence = clipboard_sequence();
-        if sequence != self.last_clip_sequence {
-            self.last_clip_sequence = sequence;
-            if let Some(store) = &mut self.clip_store {
-                let changed = if let Some((extension, bytes)) =
-                    read_clipboard_image(16 * 1024 * 1024)
-                {
-                    store
-                        .push_image(&self.clip_path, extension, &bytes, self.clip_max)
-                        .inspect_err(|error| warn!(%error, "could not save clipboard image"))
-                        .unwrap_or(false)
-                } else {
-                    read_clipboard_text().is_some_and(|text| store.push_text(&text, self.clip_max))
-                };
-                if changed {
-                    if let Err(error) = store.save(&self.clip_path) {
-                        warn!(%error, "could not save clipboard history");
-                    }
-                    sync_clipboard_views(store, &self.clip_path, &mut self.expanded);
-                    self.dirty = true;
-                }
-            }
-        }
     }
+
+    fn update_clipboard_history(&mut self, now: Instant) {
+        let Some(store) = &mut self.clip_store else { return };
+        if clipboard_sequence() == self.last_clip_sequence {
+            return;
+        }
+        let Some((sequence, content)) = read_history_item(16 * 1024 * 1024) else {
+            self.service_events.clipboard_busy(now);
+            return;
+        };
+        self.last_clip_sequence = sequence;
+        let changed = match content {
+            HistoryContent::Image(extension, bytes) => store
+                .push_image(&self.clip_path, extension, &bytes, self.clip_max)
+                .inspect_err(|error| warn!(%error, "could not save clipboard image"))
+                .unwrap_or(false),
+            HistoryContent::Text(text) => store.push_text(&text, self.clip_max),
+            HistoryContent::Skip => false,
+        };
+        if changed {
+            if let Err(error) = store.save(&self.clip_path) {
+                warn!(%error, "could not save clipboard history");
+            }
+            sync_clipboard_views(store, &self.clip_path, &mut self.expanded);
+            self.dirty = true;
+        }
     }
 
     fn tick_compact_and_media(&mut self, now: Instant, dt: f32, play_zone_hover: bool) -> (bool, bool, bool) {
@@ -1488,7 +1582,7 @@ impl AppState<'_> {
             self.expanded.home.pet = face;
             self.compact.pet = face;
         }
-        self.dirty |= pet_changed || progress_changed;
+        self.dirty |= pet_needs_redraw(pet_changed, progress_changed, self.geom.expanded, self.compact.quiet);
     }
 
     (mini_active, animate_media, pet_active)

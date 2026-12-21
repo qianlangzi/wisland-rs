@@ -7,6 +7,7 @@ pub mod pet_pack;
 pub use pet_pack::PetFitMode;
 mod home_images;
 mod layered;
+pub use layered::blur_backdrop_in_place;
 mod home_view;
 pub mod pages;
 pub mod pages_m4;

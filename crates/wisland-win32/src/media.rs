@@ -1,15 +1,58 @@
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::kugou;
 mod caption;
 mod cloud;
 
-struct PlaybackWatch(Session, windows::Foundation::EventRegistrationToken);
+struct PlaybackWatch {
+    session: Session,
+    playback: EventRegistrationToken,
+    metadata: Option<EventRegistrationToken>,
+}
 
 impl Drop for PlaybackWatch {
     fn drop(&mut self) {
-        let _ = self.0.RemovePlaybackInfoChanged(self.1);
+        let _ = self.session.RemovePlaybackInfoChanged(self.playback);
+        if let Some(token) = self.metadata {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+    }
+}
+
+struct ManagerWatch {
+    manager: Manager,
+    sessions: EventRegistrationToken,
+    current: Option<EventRegistrationToken>,
+    changed: Arc<AtomicBool>,
+}
+
+impl ManagerWatch {
+    fn new(manager: &Manager, wake: impl Fn() + Send + Clone + 'static) -> Option<Self> {
+        let changed = Arc::new(AtomicBool::new(true));
+        let signal = {
+            let changed = changed.clone();
+            move || {
+                changed.store(true, Ordering::Release);
+                wake();
+                Ok(())
+            }
+        };
+        let list = signal.clone();
+        let sessions = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| list())).ok()?;
+        let current = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| signal())).ok();
+        Some(Self { manager: manager.clone(), sessions, current, changed })
+    }
+}
+
+impl Drop for ManagerWatch {
+    fn drop(&mut self) {
+        let _ = self.manager.RemoveSessionsChanged(self.sessions);
+        if let Some(token) = self.current {
+            let _ = self.manager.RemoveCurrentSessionChanged(token);
+        }
     }
 }
 use windows::Foundation::IAsyncOperation;
@@ -174,6 +217,8 @@ pub fn select_session_index(
 struct SessionManager {
     cached: Option<Manager>,
     retry_at: Option<Instant>,
+    watch: Option<ManagerWatch>,
+    empty_until: Option<Instant>,
 }
 
 impl SessionManager {
@@ -386,22 +431,31 @@ impl MediaController {
         state.sampled_at = Some(Instant::now());
     }
 
-    /// Subscribe only to the current session. A periodic poll remains the fallback.
-    pub fn watch_playback(&self, wake: impl Fn() + Send + 'static) {
-        use windows::Foundation::TypedEventHandler;
+    /// Watch transitions even when there was no selected player at the last poll.
+    pub fn watch_playback(&self, wake: impl Fn() + Send + Clone + 'static) {
+        let mut source = self.manager.borrow_mut();
+        if source.watch.as_ref().map(|w| &w.manager) != source.cached.as_ref() {
+            source.empty_until = None;
+            source.watch = source.cached.as_ref().and_then(|m| ManagerWatch::new(m, wake.clone()));
+        }
         let published = self.published.borrow();
         let mut watch = self.watch.borrow_mut();
-        if watch.as_ref().map(|w| &w.0) == published.as_ref() {
+        if watch.as_ref().map(|w| &w.session) == published.as_ref() {
             return;
         }
         *watch = None;
         if let Some(session) = published.as_ref() {
+            let metadata_changed = wake.clone();
             let handler = TypedEventHandler::<Session, _>::new(move |_, _| {
                 wake();
                 Ok(())
             });
             if let Ok(token) = session.PlaybackInfoChanged(&handler) {
-                *watch = Some(PlaybackWatch(session.clone(), token));
+                let metadata = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    metadata_changed();
+                    Ok(())
+                })).ok();
+                *watch = Some(PlaybackWatch { session: session.clone(), playback: token, metadata });
             }
         }
     }
@@ -665,9 +719,18 @@ fn selected_session(
     cached: &mut SessionManager,
     captions: &mut caption::Captions,
 ) -> Option<(Session, Option<Properties>)> {
-    // Reuse only the worker's controller. Enumerate its live sessions every
-    // time, and reacquire it after any failed enumeration (e.g. audio reset).
-    let manager = cached.acquire(Instant::now(), || {
+    // Only a confirmed empty list can skip enumeration. The independent
+    // WASAPI fallback still runs, as do the normal timeline polls for players.
+    let now = Instant::now();
+    if let Some(watch) = &cached.watch
+        && cached.cached.as_ref() == Some(&watch.manager)
+        && !watch.changed.swap(false, Ordering::AcqRel)
+        && cached.empty_until.is_some_and(|at| now < at)
+    {
+        return None;
+    }
+    cached.empty_until = None;
+    let manager = cached.acquire(now, || {
         Manager::RequestAsync().and_then(|op| op.get()).inspect_err(|err| {
             static WARNING: std::sync::Once = std::sync::Once::new();
             WARNING.call_once(|| {
@@ -679,6 +742,9 @@ fn selected_session(
     let mut candidates=Vec::new();
     if let Ok(sessions)=manager.GetSessions()
         && let Ok(count)=sessions.Size() {
+        if count == 0 && cached.watch.is_some() {
+            cached.empty_until = Some(now + Duration::from_secs(2));
+        }
         cached.cached = Some(manager);
         for i in 0..count{
             let Ok(session)=sessions.GetAt(i) else{continue};

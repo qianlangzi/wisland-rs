@@ -17,6 +17,9 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 
+mod watch;
+pub use watch::VolumeWatch;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioStatus {
     pub volume: f32,
@@ -36,10 +39,7 @@ impl AudioEndpoint {
     pub fn volume_status(&self) -> Option<AudioStatus> {
         with_default_endpoint(|device| unsafe {
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-            Ok(AudioStatus {
-                volume: unit_level(volume.GetMasterVolumeLevelScalar()?),
-                muted: volume.GetMute()?.as_bool(),
-            })
+            read_status(&volume)
         })
     }
 
@@ -247,22 +247,32 @@ impl PeakMonitor {
     }
 }
 
-fn with_default_endpoint<T>(read: impl FnOnce(IMMDevice) -> windows::core::Result<T>) -> Option<T> {
-    struct Apartment(bool);
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
+fn read_status(volume: &IAudioEndpointVolume) -> windows::core::Result<AudioStatus> {
+    unsafe {
+        Ok(AudioStatus {
+            volume: unit_level(volume.GetMasterVolumeLevelScalar()?),
+            muted: volume.GetMute()?.as_bool(),
+        })
+    }
+}
+
+struct Apartment(bool);
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
         }
     }
+}
 
+fn enter_apartment() -> Option<Apartment> {
+    let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    (result.is_ok() || result == RPC_E_CHANGED_MODE).then(|| Apartment(result.is_ok()))
+}
+
+fn with_default_endpoint<T>(read: impl FnOnce(IMMDevice) -> windows::core::Result<T>) -> Option<T> {
+    let _apartment = enter_apartment()?;
     unsafe {
-        let result = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if result.is_err() && result != RPC_E_CHANGED_MODE {
-            return None;
-        }
-        let _apartment = Apartment(result.is_ok());
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         read(enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?).ok()

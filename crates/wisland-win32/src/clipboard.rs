@@ -302,6 +302,30 @@ pub fn read_clipboard_image(max_bytes: u64) -> Option<(&'static str, Vec<u8>)> {
     if clipboard_excluded() {
         return None;
     }
+    read_open_clipboard_image(max_bytes)
+}
+
+pub enum HistoryContent {
+    Image(&'static str, Vec<u8>),
+    Text(String),
+    Skip,
+}
+
+/// Read formats and the sequence under one lock. None means the writer
+/// still holds the clipboard; do not acknowledge the update in that case.
+pub fn read_history_item(max_bytes: u64) -> Option<(u32, HistoryContent)> {
+    let _clipboard = OpenClipboardGuard::open(HWND::default())?;
+    let content = if clipboard_excluded() {
+        HistoryContent::Skip
+    } else if let Some((ext, bytes)) = read_open_clipboard_image(max_bytes) {
+        HistoryContent::Image(ext, bytes)
+    } else {
+        read_open_clipboard_text().map_or(HistoryContent::Skip, HistoryContent::Text)
+    };
+    Some((clipboard_sequence(), content))
+}
+
+fn read_open_clipboard_image(max_bytes: u64) -> Option<(&'static str, Vec<u8>)> {
     let png = unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) };
     if png != 0
         && let Some(bytes) = read_global_bytes(png, max_bytes)

@@ -192,6 +192,7 @@ pub enum WinEvent {
     },
     Wake,
     PowerChanged,
+    ClockChanged,
     DisplayChanged,
     DeviceChanged {
         arrived: bool,
@@ -216,6 +217,7 @@ struct WindowState {
     releasing_capture: Cell<bool>,
     passthrough: Cell<bool>,
     click_through: Cell<bool>,
+    clipboard_changed: Cell<bool>,
     text_focus: Cell<bool>,
     high_surrogate: Cell<Option<u16>>,
     ime_pos: Cell<Option<(i32, i32)>>,
@@ -235,6 +237,10 @@ pub struct IslandWindow {
 
 #[path = "knowledge_drop.rs"]
 mod knowledge_drop;
+
+#[path = "desktop_watch.rs"]
+mod desktop_watch;
+pub use desktop_watch::DesktopWatch;
 
 pub struct IslandInstance(HANDLE);
 
@@ -1066,6 +1072,10 @@ unsafe extern "system" fn window_proc(
         Rc::from_raw(raw)
     };
     let event = match msg {
+        WM_CLIPBOARDUPDATE => {
+            state.clipboard_changed.set(true);
+            return LRESULT(0);
+        }
         WM_NCCALCSIZE if state.panel => return LRESULT(0),
         WM_GETMINMAXINFO if state.panel && lparam.0 != 0 => {
             let bound = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
@@ -1295,6 +1305,7 @@ unsafe extern "system" fn window_proc(
         WM_HOTKEY => WinEvent::Hotkey {
             id: wparam.0 as i32,
         },
+        WM_TIMECHANGE => WinEvent::ClockChanged,
         WM_DISPLAYCHANGE => WinEvent::DisplayChanged,
         WM_POWERBROADCAST => {
             const PBT_APMRESUMESUSPEND: usize = 0x0007;

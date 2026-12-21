@@ -867,9 +867,8 @@ impl LiquidGlassRenderer {
                     ) {
                         self.d2d_ctx.FillGeometry(geom, &gb, None);
                     }
-                } else if let Ok(b) = self
-                    .d2d_ctx
-                    .CreateSolidColorBrush(&d2d_color(frame.palette.tint, 1.0), None)
+                } else if let Some(b) =
+                    solid_brush(&self.d2d_ctx, &d2d_color(frame.palette.tint, 1.0))
                 {
                     self.d2d_ctx.FillGeometry(geom, &b, None);
                 }

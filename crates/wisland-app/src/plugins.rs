@@ -25,6 +25,10 @@ pub(crate) struct PluginManager {
 }
 
 impl PluginManager {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             plugins: Vec::new(),

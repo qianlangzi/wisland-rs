@@ -1273,7 +1273,9 @@ impl AppState<'_> {
                     self.hover_leave_at = Some(now);
                 }
             }
+            WinEvent::ClockChanged => self.service_events.invalidate(now),
             WinEvent::DisplayChanged => {
+                self.service_events.invalidate(now);
                 self.refresh_display_timing();
                 if let Some(surface) = &mut self.composition {
                     surface.adapter.schedule(now);
@@ -1282,6 +1284,7 @@ impl AppState<'_> {
                 self.dirty = true;
             }
             WinEvent::DpiChanged { scale: new_dpi } => {
+                self.service_events.invalidate(now);
                 if self.geom.mode == IslandMode::Anchored {
                     self.placement.dpi = new_dpi;
                 }
