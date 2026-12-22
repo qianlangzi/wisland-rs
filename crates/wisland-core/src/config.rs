@@ -46,6 +46,33 @@ impl Config {
         {
             config.set("media.online_details", Value::Bool(false));
         }
+        // Missing keys only have meaning before the defaults are merged. Never
+        // infer a network mode from stale credentials after an explicit choice.
+        if let Some(old) = value.get("knowledge").filter(|k| k.is_object())
+            && old.get("mode").is_none()
+        {
+            let configured = |key: &str| old[key].as_str().is_some_and(|s| !s.trim().is_empty());
+            let mode = if old["ssh_enabled"] == true {
+                "ssh"
+            } else if configured("server_url") {
+                "server"
+            } else {
+                "local_only"
+            };
+            config.set("knowledge.mode", mode.into());
+            if mode == "ssh" {
+                config.set("knowledge.ssh_remote_port", 8766.into());
+            }
+            if configured("vault") || mode != "local_only" {
+                config.set("knowledge.layout", "para".into());
+                config.set("knowledge.profile", "para".into());
+            }
+            // Before local archiving existed a disconnected installation only
+            // collected sources. Do not publish its backlog on upgrade.
+            if mode == "local_only" && configured("vault") {
+                config.set("knowledge.local_archive", false.into());
+            }
+        }
         merge(&mut config.0, value);
         Ok(config)
     }

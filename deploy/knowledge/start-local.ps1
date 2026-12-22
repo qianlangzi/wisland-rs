@@ -7,7 +7,7 @@ $original = @{}
 Push-Location -LiteralPath $PSScriptRoot
 try {
     foreach ($entry in Get-Content -Encoding utf8 -LiteralPath $envPath) {
-        if ($entry -match '^\s*((?:KNOWLEDGE_(?:TOKEN|LLM_BASE|LLM_MODEL|LLM_KEY|SPEECH_MODEL|FFMPEG)|DEEPSEEK_(?:API_KEY|MODEL)))=(.*)$') {
+        if ($entry -match '^\s*((?:KNOWLEDGE_(?:TOKEN|LLM_BASE|LLM_MODEL|LLM_KEY|SPEECH_MODEL|FFMPEG)|MINERU_(?:MODE|API_URL|TOKEN)|DEEPSEEK_(?:API_KEY|MODEL)))=(.*)$') {
             $name = $Matches[1]
             if (!$original.ContainsKey($name)) { $original[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
             [Environment]::SetEnvironmentVariable($name, $Matches[2].Trim(), 'Process')

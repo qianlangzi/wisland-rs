@@ -16,8 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
-    SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -175,6 +175,32 @@ pub fn view_text(owner: isize, title: &str, text: &str) {
 }
 
 pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
+    pick_single_path(owner, title, FOS_FILEMUSTEXIST)
+}
+
+pub fn confirm_choice(owner: isize, title: &str, detail: &str) -> bool {
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let detail: Vec<u16> = detail.encode_utf16().chain([0]).collect();
+    // Both buffers remain live for the duration of the modal call.
+    unsafe {
+        MessageBoxW(
+            HWND(owner as *mut _),
+            PCWSTR(detail.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
+pub fn pick_folder(owner: isize, title: &str) -> Option<String> {
+    pick_single_path(owner, title, FOS_PICKFOLDERS | FOS_PATHMUSTEXIST)
+}
+
+fn pick_single_path(
+    owner: isize,
+    title: &str,
+    options: windows::Win32::UI::Shell::FILEOPENDIALOGOPTIONS,
+) -> Option<String> {
     struct Apartment(bool);
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -194,7 +220,9 @@ pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
         let wide_title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let _ = dialog.SetTitle(PCWSTR(wide_title.as_ptr()));
         let opts = dialog.GetOptions().unwrap_or_default();
-        let _ = dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        dialog
+            .SetOptions(opts | options | FOS_FORCEFILESYSTEM)
+            .ok()?;
         dialog.Show(HWND(owner as *mut _)).ok()?;
         let item = dialog.GetResult().ok()?;
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

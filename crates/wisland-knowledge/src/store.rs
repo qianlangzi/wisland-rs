@@ -1,3 +1,7 @@
+#[path = "filing.rs"]
+mod filing;
+#[path = "local_sync.rs"]
+mod local_sync;
 #[path = "sync.rs"]
 mod sync;
 
@@ -32,6 +36,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("disposition", "TEXT DEFAULT 'active'"),
     ("removed_at", "REAL DEFAULT 0"),
     ("cancel_pending", "INTEGER DEFAULT 0"),
+    ("destination", "TEXT NOT NULL DEFAULT ''"),
+    ("local_run", "TEXT NOT NULL DEFAULT ''"),
     ("sent", "INTEGER DEFAULT 0"),
     ("stage", "TEXT DEFAULT ''"),
     ("progress", "INTEGER DEFAULT -1"),
@@ -162,7 +168,9 @@ impl Default for CaptureOptions {
 pub struct KnowledgeStore {
     db: Connection,
     root: PathBuf,
+    destination: String,
     organize: bool,
+    vault_config: crate::vault::VaultConfig,
 }
 
 /// A bounded projection for scrolling. Only the current page's metadata
@@ -174,6 +182,7 @@ pub struct CardPage {
 }
 
 pub struct CardData {
+    pub needs_filing: bool,
     pub id: String,
     pub kind: String,
     pub name: String,
@@ -191,6 +200,7 @@ pub struct CardData {
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct CardResult {
+    needs_filing: bool,
     title: Option<String>,
     tags: Vec<String>,
     summary: Option<String>,
@@ -208,6 +218,38 @@ impl KnowledgeStore {
         self.organize = enabled;
     }
 
+    pub fn set_destination(&mut self, destination: String) {
+        self.destination = destination;
+    }
+
+    /// Adopt old, unbound rows only on the sync connection. Never bind an
+    /// outstanding server cancellation or ack to a local-only worker.
+    pub fn bind_legacy_tasks(&mut self, server: bool) -> Result<(), KnowledgeError> {
+        self.db.execute(
+            "UPDATE tasks SET destination=? WHERE destination='' AND (sent=0 OR ?)",
+            params![self.destination, server],
+        )?;
+        Ok(())
+    }
+
+    /// A capture may finish after the user changes provider. A mismatched
+    /// source must wait for explicit submission, never follow the new worker.
+    pub(super) fn hold_mismatched_sources(&mut self) -> Result<bool, KnowledgeError> {
+        if self.destination.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.db.execute(
+            "UPDATE tasks SET disposition='local',retry_at=0,error='',stage='',progress=-1
+            WHERE disposition='active' AND destination!=? AND remote='' AND sent=0 AND result=''
+            AND state IN ('queued','retry','failed')",
+            [&self.destination],
+        )? != 0)
+    }
+
+    pub fn set_vault_config(&mut self, vault_config: crate::vault::VaultConfig) {
+        self.vault_config = vault_config;
+    }
+
     pub fn hold_pending_while(
         &self,
         save_config: impl FnOnce() -> Result<(), String>,
@@ -217,8 +259,10 @@ impl KnowledgeStore {
             .unchecked_transaction()
             .map_err(|error| error.to_string())?;
         tx.execute(
-            "UPDATE tasks SET disposition='local',retry_at=0,stage='',progress=-1,reprocess_pending=0
-             WHERE disposition='active' AND sent=0 AND remote=''",
+            "UPDATE tasks SET disposition='local',retry_at=0,stage='',progress=-1,reprocess_pending=0,
+             state='queued',local_run='',attempts=0,error=''
+             WHERE disposition='active' AND sent=0 AND remote='' AND result=''
+             AND state IN ('queued','retry','local_processing','failed')",
             [],
         ).map_err(|error| error.to_string())?;
         save_config()?;
@@ -251,7 +295,9 @@ impl KnowledgeStore {
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(BASE_SCHEMA)?;
         transaction.execute_batch(
-            "CREATE TABLE IF NOT EXISTS vault_entries(
+            "CREATE TABLE IF NOT EXISTS filing_rules(
+            vault TEXT NOT NULL,tag TEXT NOT NULL,folder TEXT NOT NULL,PRIMARY KEY(vault,tag));
+            CREATE TABLE IF NOT EXISTS vault_entries(
             vault TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, topic TEXT NOT NULL,
             keywords TEXT NOT NULL, PRIMARY KEY(vault,id));",
         )?;
@@ -284,7 +330,9 @@ impl KnowledgeStore {
         transaction.commit()?;
         Ok(Self {
             db,
+            destination: String::new(),
             organize: false,
+            vault_config: crate::vault::VaultConfig::default(),
             root: fs::canonicalize(parent)?,
         })
     }
@@ -522,10 +570,10 @@ impl KnowledgeStore {
             "active"
         };
         transaction.execute(
-            "INSERT INTO tasks(id,digest,kind,name,path,created,body,retry_at,user_tags,instructions,disposition,interview_mode)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks(id,digest,kind,name,path,created,body,retry_at,user_tags,instructions,disposition,interview_mode,destination)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![id, digest, capture.kind, capture.name, db_path, now, capture.body,
-                now + options.delay_seconds as f64, tags, instructions, disposition, options.interview_mode],
+                now + options.delay_seconds as f64, tags, instructions, disposition, options.interview_mode,self.destination],
         )?;
         let task = transaction.query_row(
             "SELECT * FROM tasks WHERE id=?",
@@ -590,6 +638,7 @@ impl KnowledgeStore {
                     .or(result.warning)
                     .unwrap_or(row.get(10)?);
                 cards.push(CardData {
+                    needs_filing: result.needs_filing,
                     id: row.get(0)?,
                     path: if kind == "image" {
                         self.source_path(path)
@@ -654,6 +703,7 @@ impl KnowledgeStore {
                     .or(result.warning)
                     .unwrap_or(row.get(10)?);
                 cards.push(CardData {
+                    needs_filing: result.needs_filing,
                     id: row.get(0)?,
                     path: if kind == "image" {
                         self.source_path(path)
@@ -785,7 +835,7 @@ impl KnowledgeStore {
         let mode = if deep { "deep" } else { "index" };
         Ok(self.db.execute(
             "UPDATE tasks SET processing_mode=? WHERE id=? AND editing=0 AND sent=0 AND remote=''
-             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path=''",
+             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path='' AND local_run=''",
             params![mode, id],
         )? != 0)
     }
@@ -793,7 +843,7 @@ impl KnowledgeStore {
     pub fn start_capture_edit(&mut self, id: &str) -> Result<bool, KnowledgeError> {
         Ok(self.db.execute(
             "UPDATE tasks SET editing=1 WHERE id=? AND editing=0 AND sent=0 AND remote=''
-             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path=''",
+             AND disposition IN ('active','local') AND cancel_pending=0 AND note_path='' AND local_run=''",
             [id],
         )? != 0)
     }
@@ -802,6 +852,15 @@ impl KnowledgeStore {
         self.db
             .execute("UPDATE tasks SET editing=0 WHERE id=?", [id])?;
         Ok(())
+    }
+
+    /// Only the sync worker may recover claims. UI connections can open while a
+    /// request is running, so recovery cannot be part of open_queue or reset_editing.
+    pub fn recover_local_runs(&mut self) -> Result<usize, KnowledgeError> {
+        Ok(self.db.execute(
+            "UPDATE tasks SET state='queued',sent=0,sent_version=-1,local_run='',stage='',retry_at=0,
+             cancel_pending=0,progress=-1 WHERE remote='' AND
+             (state='local_processing' OR (state='remote' AND stage='本机 AI 整理中'))", [])?)
     }
 
     pub fn reset_editing(&mut self) -> Result<(), KnowledgeError> {
@@ -813,6 +872,7 @@ impl KnowledgeStore {
     pub fn request_retry(&mut self, id: &str, ignore_quota: bool) -> Result<bool, KnowledgeError> {
         Ok(self.db.execute(
             "UPDATE tasks SET
+                destination=CASE WHEN disposition='local' THEN ? ELSE destination END,
                 disposition='active',
                 reprocess_pending=CASE WHEN remote!='' AND state IN ('failed','quota') AND result='' THEN 1 ELSE reprocess_pending END,
                 state=CASE
@@ -821,11 +881,11 @@ impl KnowledgeStore {
                     ELSE 'queued'
                 END,
                 unlimited=CASE WHEN ? THEN 1 ELSE unlimited END,
-                error='',retry_at=0,stage='',progress=-1
+                error='',retry_at=0,stage='',progress=-1,attempts=0
              WHERE id=? AND editing=0 AND draft='' AND cancel_pending=0
              AND ((disposition='active' AND state IN ('failed','retry','quota'))
                 OR (disposition='local' AND sent=0 AND remote=''))",
-            params![ignore_quota, id],
+            params![self.destination,ignore_quota, id],
         )? != 0)
     }
 
@@ -873,11 +933,11 @@ impl KnowledgeStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let new_id = Uuid::new_v4().to_string();
         if tx.execute(
-            "UPDATE tasks SET id=?, disposition='active', remote='', sent=0, sent_version=-1,
+            "UPDATE tasks SET id=?, destination=?, disposition='active', remote='', sent=0, sent_version=-1,
              state='queued', ack=0, result='', pending_copy_path='', error='', attempts=0, retry_at=?, unlimited=0,
              stage='', progress=-1, reprocess_pending=0
              WHERE id=? AND disposition='local' AND sent=1 AND cancel_pending=0 AND editing=0 AND draft=''",
-            params![new_id,now()+10.0,id],
+            params![new_id,self.destination,now()+10.0,id],
         )? == 0 {return Ok(false);}
         let task = tx.query_row(
             "SELECT * FROM tasks WHERE id=?",
@@ -903,7 +963,8 @@ impl KnowledgeStore {
     }
 
     pub fn soft_remove(&mut self, id: &str) -> Result<(), KnowledgeError> {
-        self.db.execute("UPDATE tasks SET disposition='removed', removed_at=?,
+        self.db.execute("UPDATE tasks SET disposition='removed', removed_at=?,local_run='',
+            state=CASE WHEN state='local_processing' THEN 'queued' ELSE state END,
             cancel_pending=CASE WHEN cancel_pending!=0 OR (disposition='active' AND (sent!=0 OR remote!='')) THEN 1 ELSE 0 END,
             retry_at=0, stage='', progress=-1, reprocess_pending=0 WHERE id=? AND disposition!='removed'", params![now(), id])?;
         Ok(())

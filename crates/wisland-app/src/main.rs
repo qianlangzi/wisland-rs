@@ -16,6 +16,8 @@ mod input_pages;
 mod input_stocks;
 mod input_tray;
 mod knowledge_capture;
+mod knowledge_config;
+mod knowledge_setup;
 mod notifications;
 mod placement;
 mod plugin_runtime;
@@ -516,6 +518,7 @@ fn main() {
         sync_clipboard_views(store, &clip_path, &mut expanded);
     }
 
+    crate::config_sync::sync_knowledge_hint(&config, &mut expanded);
     let knowledge_dir = PathBuf::from(resources::KNOWLEDGE_DIR);
     let knowledge_sync = {
         let tx = tx.clone();

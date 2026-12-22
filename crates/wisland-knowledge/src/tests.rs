@@ -38,8 +38,14 @@ fn builds_ssh_args_without_connecting() {
     assert_eq!(args.last().unwrap(), "deploy@example.org");
     assert_eq!(args[21], "-L");
     assert_eq!(args[22], "127.0.0.1:18767:127.0.0.1:8766");
-    let parallel = SshTunnelConfig {remote_port: 8767, ..config};
-    assert_eq!(build_ssh_args(&parallel)[22], "127.0.0.1:18767:127.0.0.1:8767");
+    let parallel = SshTunnelConfig {
+        remote_port: 8767,
+        ..config
+    };
+    assert_eq!(
+        build_ssh_args(&parallel)[22],
+        "127.0.0.1:18767:127.0.0.1:8767"
+    );
     let mut tunnel = SshTunnel::new();
     assert!(!tunnel.is_running().unwrap());
     tunnel.stop().unwrap();
@@ -281,7 +287,7 @@ fn conflict_needs_an_explicit_copy_and_keeps_manual_edits() {
     // A missing vault during a queued copy must not break the link to the existing note.
     assert!(
         runtime
-            .block_on(store.sync_step(None, Some(&temp.0)))
+            .block_on(store.sync_step(None, Some(&temp.0.join("missing-vault"))))
             .unwrap()
     );
     let failed = store.get(&task.id).unwrap().unwrap();
@@ -755,4 +761,464 @@ async fn syncs_only_active_captures_and_acks_after_writing_a_note() {
     assert!(!local.sent);
     assert!(!store.sync_step(Some(&client), Some(&vault)).await.unwrap());
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn plain_directory_writes_relative_markdown_links_and_local_archive() {
+    let temp = TempDir::new();
+    let plain_dir = temp.0.join("notes");
+    fs::create_dir_all(&plain_dir).unwrap();
+    let mut store = KnowledgeStore::open_queue(&temp.0.join("queue")).unwrap();
+    store.set_organizer_enabled(true);
+    store.set_vault_config(VaultConfig {
+        preset: LayoutPreset::Simple,
+        profile: "academic".into(),
+        categories: Vec::new(),
+        custom_prompt: String::new(),
+        options: Default::default(),
+    });
+    let task = store
+        .enqueue_text("线性代数讲义内容", Some("linear.txt"), &["数学".into()], "")
+        .unwrap();
+    assert!(
+        store
+            .sync_step_local(None, Some(&plain_dir), true)
+            .await
+            .unwrap()
+    );
+    let saved = store.get(&task.id).unwrap().unwrap();
+    assert_eq!(saved.state, TaskState::SourceOnly);
+    assert_eq!(saved.note_path, "Wisland/收件箱/linear.md");
+    let body = fs::read_to_string(plain_dir.join(&saved.note_path)).unwrap();
+    assert!(body.contains("[知识总索引](../总索引.md)"), "{body}");
+    assert!(body.contains("](../附件/linear-原始材料.txt)"), "{body}");
+    assert!(!body.contains("[["), "{body}");
+    assert!(!body.contains("AI 整理草稿"), "{body}");
+    let index = fs::read_to_string(plain_dir.join("Wisland/总索引.md")).unwrap();
+    assert!(index.contains("[linear](收件箱/linear.md)"), "{index}");
+    assert!(!index.contains("[["), "{index}");
+}
+
+#[test]
+fn layout_presets_scan_existing_folders_and_route_without_hardcoded_para() {
+    use serde_json::json;
+
+    let temp = TempDir::new();
+    let dir = temp.0.join("my-kb");
+    fs::create_dir_all(dir.join("论文")).unwrap();
+    fs::create_dir_all(dir.join("实验记录")).unwrap();
+    fs::create_dir_all(dir.join(".obsidian")).unwrap();
+    fs::create_dir_all(dir.join("Wisland")).unwrap();
+    fs::create_dir_all(dir.join("Attachments")).unwrap();
+
+    let mut store = KnowledgeStore::open_queue(&temp.0.join("queue")).unwrap();
+    let task = store.enqueue_text("sample", None, &[], "").unwrap();
+
+    let mut existing = VaultConfig {
+        preset: LayoutPreset::Existing,
+        profile: "general".into(),
+        categories: Vec::new(),
+        custom_prompt: String::new(),
+        options: Default::default(),
+    };
+    assert!(existing.effective_categories(Some(&dir)).is_empty());
+    existing.options.folders = vault::scan_existing_categories(&dir);
+    let scanned = existing.effective_categories(Some(&dir));
+    assert_eq!(scanned, vec!["实验记录", "论文"]);
+    assert_eq!(
+        existing.note_folder(
+            &task,
+            &json!({"status":"processed","category":"论文","index_only":true}),
+            Some(&dir)
+        ),
+        "论文"
+    );
+    assert_eq!(
+        existing.note_folder(
+            &task,
+            &json!({"status":"processed","category":"未建目录","index_only":true}),
+            Some(&dir)
+        ),
+        "Wisland/收件箱"
+    );
+    let custom = VaultConfig {
+        categories: vec!["未建目录".into()],
+        ..existing.clone()
+    };
+    assert_eq!(
+        custom.note_folder(
+            &task,
+            &json!({"status":"processed","category":"未建目录"}),
+            Some(&dir)
+        ),
+        "Wisland/收件箱"
+    );
+
+    let simple = VaultConfig {
+        preset: LayoutPreset::Simple,
+        categories: vec!["论文".into()],
+        ..existing.clone()
+    };
+    assert_eq!(
+        simple.note_folder(
+            &task,
+            &json!({"status":"processed","category":"论文","index_only":true}),
+            Some(&dir)
+        ),
+        "Wisland/论文"
+    );
+
+    let flat = VaultConfig {
+        preset: LayoutPreset::Flat,
+        ..existing
+    };
+    assert_eq!(
+        flat.note_folder(
+            &task,
+            &json!({"status":"processed","category":"论文","index_only":true}),
+            Some(&dir)
+        ),
+        ""
+    );
+    assert_eq!(flat.attachment_folder(), "Attachments");
+    assert_eq!(flat.index_path(), "Wisland 索引.md");
+
+    assert_eq!(
+        LayoutPreset::from_config("", Some(&dir)),
+        LayoutPreset::Simple
+    );
+    fs::create_dir_all(dir.join("05 Resources")).unwrap();
+    assert_eq!(
+        LayoutPreset::from_config("", Some(&dir)),
+        LayoutPreset::Para
+    );
+}
+
+#[tokio::test]
+async fn direct_interruption_and_removal_never_need_server_cancellation() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let task = store.enqueue_text("demo", None, &[], "").unwrap();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model = pipeline::model::LlmModel::new(
+        &format!("http://{}", socket.local_addr().unwrap()),
+        "",
+        "demo",
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    tokio::select! {
+        _ = store.sync_step_local(Some(&model),None,false) => panic!("unexpected response"),
+        conn = socket.accept() => { conn.unwrap(); }
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("no connection"),
+    }
+    drop(store);
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    assert_eq!(store.recover_local_runs().unwrap(), 1);
+    let t = store.get(&task.id).unwrap().unwrap();
+    assert_eq!(t.state, TaskState::Queued);
+    assert!(!t.sent);
+    store.soft_remove(&t.id).unwrap();
+    store.restore_local(&t.id).unwrap();
+    assert!(!store.get(&t.id).unwrap().unwrap().cancel_pending);
+    assert!(store.request_retry(&t.id, false).unwrap());
+}
+
+#[tokio::test]
+async fn late_capture_waits_for_explicit_submission_after_destination_change() {
+    let temp = TempDir::new();
+    let mut worker = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let mut capture = KnowledgeStore::open_queue(&temp.0).unwrap();
+    capture.set_destination("previous".into());
+    worker.set_destination("new".into());
+    worker.bind_legacy_tasks(false).unwrap();
+    let task = capture.enqueue_text("late", None, &[], "").unwrap();
+    let vault = temp.0.join("notes");
+    fs::create_dir(&vault).unwrap();
+    worker
+        .sync_step_local(None, Some(&vault), true)
+        .await
+        .unwrap();
+    let held = worker.get(&task.id).unwrap().unwrap();
+    assert_eq!(held.disposition, "local");
+    assert!(held.note_path.is_empty());
+    assert!(worker.request_retry(&task.id, false).unwrap());
+    worker
+        .sync_step_local(None, Some(&vault), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker.get(&task.id).unwrap().unwrap().state,
+        TaskState::SourceOnly
+    );
+    worker.hold_pending_while(|| Ok(())).unwrap();
+    assert_eq!(worker.get(&task.id).unwrap().unwrap().disposition, "active");
+}
+
+#[tokio::test]
+async fn cancelled_direct_request_cannot_resurrect_a_restored_task() {
+    let temp = TempDir::new();
+    let mut worker = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let mut ui = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let task = worker.enqueue_text("demo", None, &[], "").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model = pipeline::model::LlmModel::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "",
+        "demo",
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    let cancel = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        assert_eq!(
+            ui.get(&task.id).unwrap().unwrap().state,
+            TaskState::LocalProcessing
+        );
+        assert!(!ui.start_capture_edit(&task.id).unwrap());
+        ui.soft_remove(&task.id).unwrap();
+        ui.restore_local(&task.id).unwrap();
+        assert!(ui.request_retry(&task.id, false).unwrap());
+        drop(socket);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(worker.sync_step_local(Some(&model), None, false), cancel);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    let restored = ui.get(&task.id).unwrap().unwrap();
+    assert!(!restored.cancel_pending && restored.error.is_empty());
+    assert_eq!(restored.state, TaskState::Queued);
+}
+
+#[tokio::test]
+async fn a_server_change_does_not_reroute_unconfirmed_uploads_or_cancellations() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    store.set_destination("first".into());
+    let a = store.enqueue_text("original", None, &[], "").unwrap();
+    let b = store.enqueue_text("cancel", None, &[], "").unwrap();
+    let db = Connection::open(temp.0.join("queue.sqlite3")).unwrap();
+    db.execute("UPDATE tasks SET sent=1,sent_version=0,state='retry'", [])
+        .unwrap();
+    store.soft_remove(&b.id).unwrap();
+    store.set_destination("second".into());
+    store.bind_legacy_tasks(true).unwrap();
+    let client = crate::client::KnowledgeHttpClient::new("http://127.0.0.1:1", "test").unwrap();
+    assert!(!store.sync_step(Some(&client), None).await.unwrap());
+    assert_eq!(store.get(&a.id).unwrap().unwrap().attempts, 0);
+    let cancelled = store.get(&b.id).unwrap().unwrap();
+    assert!(cancelled.cancel_pending && cancelled.error.is_empty());
+}
+
+#[tokio::test]
+async fn local_index_and_references_encode_special_file_names() {
+    let temp = TempDir::new();
+    let mut store = KnowledgeStore::open_queue(&temp.0).unwrap();
+    let vault = temp.0.join("plain");
+    fs::create_dir(&vault).unwrap();
+    store.set_organizer_enabled(true);
+    store.set_vault_config(VaultConfig {
+        preset: LayoutPreset::Flat,
+        ..Default::default()
+    });
+    for name in ["A (10%).txt", "B.txt"] {
+        store
+            .enqueue_text(name, Some(name), &["共同主题".into()], "")
+            .unwrap();
+        assert!(
+            store
+                .sync_step_local(None, Some(&vault), true)
+                .await
+                .unwrap()
+        );
+    }
+    for file in ["B.md", "Wisland 索引.md"] {
+        let md = fs::read_to_string(vault.join(file)).unwrap();
+        assert!(md.contains("](A%20%2810%25%29.md)"), "{md}");
+    }
+}
+
+#[test]
+fn classification_is_limited_to_selected_existing_paths() {
+    use pipeline::taxonomy::{classify, resolve_categories};
+    use serde_json::json;
+    let temp = TempDir::new();
+    let dir = temp.0.join("vault");
+    for name in [
+        "学习/编程/Rust",
+        "工作/编程/Rust",
+        "私人",
+        "Templates",
+        ".obsidian",
+    ] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    let discovered = vault::scan_existing_categories(&dir);
+    assert!(discovered.contains(&"学习/编程/Rust".into()));
+    assert!(!discovered.contains(&"Templates".into()));
+    let mut cfg = VaultConfig {
+        preset: LayoutPreset::Existing,
+        ..Default::default()
+    };
+    cfg.options.folders = vec![
+        "学习/编程/Rust".into(),
+        "工作/编程/Rust".into(),
+        "../private".into(),
+    ];
+    let allowed = cfg.effective_categories(Some(&dir));
+    assert_eq!(allowed, ["学习/编程/Rust", "工作/编程/Rust"]);
+    assert_eq!(resolve_categories(&json!({"categories":allowed})), allowed);
+    let mut store = KnowledgeStore::open_queue(&temp.0.join("queue")).unwrap();
+    let t = store.enqueue_text("test", None, &[], "").unwrap();
+    for (id, expected) in [
+        (1, "学习/编程/Rust"),
+        (2, "工作/编程/Rust"),
+        (0, "Wisland/收件箱"),
+        (3, "Wisland/收件箱"),
+    ] {
+        let (category, _) = classify(&json!({"category_id":id,"category":"私人"}), &allowed);
+        assert_eq!(
+            cfg.note_folder(
+                &t,
+                &json!({"status":"processed","category":category}),
+                Some(&dir)
+            ),
+            expected
+        );
+    }
+    fs::remove_dir(dir.join("学习/编程/Rust")).unwrap();
+    assert_eq!(
+        cfg.note_folder(
+            &t,
+            &json!({"status":"processed","category":"学习/编程/Rust"}),
+            Some(&dir)
+        ),
+        "Wisland/收件箱"
+    );
+    cfg.preset = LayoutPreset::Inbox;
+    cfg.options.inbox = "我的收件箱".into();
+    assert_eq!(
+        cfg.note_folder(
+            &t,
+            &json!({"status":"processed","category":"私人"}),
+            Some(&dir)
+        ),
+        "我的收件箱"
+    );
+    assert!(cfg.effective_categories(Some(&dir)).is_empty());
+}
+
+#[tokio::test]
+async fn manual_filing_respects_conflicts_rebases_links_and_learns_only_with_consent() {
+    let temp = TempDir::new();
+    let dir = temp.0.join("vault");
+    let mut store = KnowledgeStore::open_queue(&temp.0.join("queue")).unwrap();
+    fs::create_dir_all(dir.join("学习/编程/Rust")).unwrap();
+    let mut cfg = VaultConfig {
+        preset: LayoutPreset::Existing,
+        ..Default::default()
+    };
+    let target = "学习/编程/Rust";
+    cfg.options.folders = vec![target.into()];
+    cfg.options.inbox = "00-收件箱".into();
+    cfg.options.attachments = "99-附件".into();
+    cfg.options.index = "索引/我的索引.md".into();
+    store.set_organizer_enabled(true);
+    for (n, expected) in [(1, false), (2, false), (3, true), (4, false)] {
+        cfg.options.remember = n != 1;
+        if n == 4 {
+            store.clear_filing_rules(&dir).unwrap();
+        }
+        store.set_vault_config(cfg.clone());
+        let task = store
+            .enqueue_text(
+                &format!("source {n}"),
+                Some(&format!("sample{n}.txt")),
+                &["Rust".into()],
+                "",
+            )
+            .unwrap();
+        store.sync_step_local(None, Some(&dir), true).await.unwrap();
+        let t = store.get(&task.id).unwrap().unwrap();
+        assert_eq!(t.note_path.starts_with(target), expected);
+        if n < 3 {
+            assert!(store.file_note(&dir, &task.id, "私人").is_err());
+            let dest = dir.join(target).join(format!("sample{n}.md"));
+            fs::write(&dest, "已有笔记").unwrap();
+            assert!(store.file_note(&dir, &task.id, target).is_err());
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "已有笔记");
+            fs::remove_file(dest).unwrap();
+            store.file_note(&dir, &task.id, target).unwrap();
+            assert!(!dir.join(&t.note_path).exists());
+            let path = format!("{target}/sample{n}.md");
+            let note = fs::read_to_string(dir.join(&path)).unwrap();
+            assert!(note.contains("../../../99-附件/"), "{note}");
+            assert!(note.contains("category: \"学习/编程/Rust\""));
+            assert!(
+                fs::read_to_string(dir.join("索引/我的索引.md"))
+                    .unwrap()
+                    .contains(&path)
+            );
+        } else if n == 4 {
+            let old = dir.join(&t.note_path);
+            fs::write(&old, "用户编辑").unwrap();
+            assert!(store.file_note(&dir, &task.id, target).is_err());
+            assert_eq!(fs::read_to_string(&old).unwrap(), "用户编辑");
+        }
+    }
+}
+
+#[tokio::test]
+async fn template_and_local_history_are_scoped_and_never_edit_old_notes() {
+    let temp = TempDir::new();
+    let dir = temp.0.join("vault");
+    for name in [".obsidian", "学习/Rust", "私人", "Templates"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    fs::write(dir.join("学习/Rust/Rust 手册.md"), "私人正文").unwrap();
+    fs::write(dir.join("私人/Rust 日记.md"), "日记").unwrap();
+    fs::write(
+        dir.join("Templates/草稿.md"),
+        "---\ntags: {{tags}}\ncreated: {{date}}\n---\n# {{title}}\n{{original}}\n{{attachment}}",
+    )
+    .unwrap();
+    let mut store = KnowledgeStore::open_queue(&temp.0.join("queue")).unwrap();
+    let mut cfg = VaultConfig {
+        preset: LayoutPreset::Existing,
+        ..Default::default()
+    };
+    cfg.options.folders = vec!["学习/Rust".into()];
+    cfg.options.template = "Templates/草稿.md".into();
+    for enabled in [false, true] {
+        cfg.options.link_history = enabled;
+        store.set_vault_config(cfg.clone());
+        let task = store
+            .enqueue_text(
+                &format!("{{{{title}}}} {enabled}"),
+                Some(&format!("demo{enabled}.txt")),
+                &["Rust".into()],
+                "",
+            )
+            .unwrap();
+        store.sync_step_local(None, Some(&dir), true).await.unwrap();
+        let t = store.get(&task.id).unwrap().unwrap();
+        let body = fs::read_to_string(dir.join(&t.note_path)).unwrap();
+        assert!(
+            body.contains("capture_id:")
+                && body.contains("{{title}}")
+                && body.contains("tags: [\"Rust\"]"),
+            "{body}"
+        );
+        assert_eq!(body.contains("[[学习/Rust/Rust 手册]]"), enabled, "{body}");
+        assert!(!body.contains("日记") && !body.contains("私人正文"));
+        assert!(!t.result.contains("Rust 手册"));
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("学习/Rust/Rust 手册.md")).unwrap(),
+        "私人正文"
+    );
 }

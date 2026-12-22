@@ -2,14 +2,18 @@ pub mod catalog;
 pub mod client;
 pub mod interview;
 pub mod obsidian;
+pub mod pipeline;
 pub mod store;
 pub mod tunnel;
+pub mod vault;
 
 mod files;
+mod template;
 mod wire_json;
 
 pub use catalog::{FileKind, INTERVIEW_FOLDER, INTERVIEW_PROMPT, TaskState, classify_filename};
 pub use store::{CaptureOptions, KnowledgeStore, KnowledgeTask};
+pub use vault::{LayoutPreset, VaultConfig, is_obsidian_vault};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KnowledgeError {

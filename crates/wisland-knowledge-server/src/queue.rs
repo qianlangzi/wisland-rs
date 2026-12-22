@@ -1,4 +1,4 @@
-use super::{Job, model::Failure};
+use super::{Failure, PipelineJob};
 use rusqlite::{Connection, OptionalExtension, Result, TransactionBehavior, params};
 
 pub fn initialize(db: &mut Connection) -> Result<()> {
@@ -34,7 +34,7 @@ pub fn cleanup(db: &Connection) -> Result<usize> {
     )
 }
 
-pub fn claim(mut db: Connection) -> Result<Option<Job>> {
+pub fn claim(mut db: Connection) -> Result<Option<PipelineJob>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let job = tx
         .query_row(
@@ -42,7 +42,7 @@ pub fn claim(mut db: Connection) -> Result<Option<Job>> {
          WHERE state='queued' AND retry_at<=unixepoch() ORDER BY retry_at,rowid LIMIT 1",
             [],
             |r| {
-                Ok(Job {
+                Ok(PipelineJob {
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     name: r.get(2)?,

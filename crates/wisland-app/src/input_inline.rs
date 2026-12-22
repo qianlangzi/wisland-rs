@@ -4,29 +4,16 @@ use crate::config_sync::sync_knowledge_views;
 use crate::frame_loop::AppState;
 use crate::workers::spawn_translation;
 
-pub(crate) fn open_knowledge_in_obsidian(
+pub(crate) fn open_knowledge_material(
     config: &wisland_core::config::Config,
     task: &wisland_knowledge::KnowledgeTask,
 ) {
-    let vault_dir = config
-        .get_str("knowledge.vault")
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(|v| std::path::PathBuf::from(wisland_win32::expand_env_vars(v)));
-
+    let vault_dir = crate::knowledge_config::vault_dir(config);
     if !task.note_path.is_empty()
         && let Some(vault) = &vault_dir
+        && crate::knowledge_capture::open_note(vault, &task.note_path).is_ok()
     {
-        let full = vault.join(&task.note_path);
-        let target = std::fs::canonicalize(&full).unwrap_or(full);
-        let clean = target
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .replace('\\', "/");
-        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
-            let _ = launch_app(url.as_str());
-            return;
-        }
+        return;
     }
 
     if task.path.exists() {
@@ -35,9 +22,14 @@ pub(crate) fn open_knowledge_in_obsidian(
     }
 
     if let Some(vault) = &vault_dir {
-        let clean = vault.to_string_lossy().replace('\\', "/");
-        if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)]) {
-            let _ = launch_app(url.as_str());
+        if wisland_knowledge::is_obsidian_vault(vault) {
+            let clean = vault.to_string_lossy().replace('\\', "/");
+            if let Ok(url) = reqwest::Url::parse_with_params("obsidian://open", &[("path", clean)])
+            {
+                let _ = launch_app(url.as_str());
+            }
+        } else {
+            let _ = launch_app(&vault.to_string_lossy());
         }
     }
 }

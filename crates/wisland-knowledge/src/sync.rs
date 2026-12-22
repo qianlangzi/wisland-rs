@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 
 use super::{KnowledgeStore, KnowledgeTask, TaskState, get_task, index_task, now};
 use crate::{
-    INTERVIEW_FOLDER, KnowledgeError,
+    KnowledgeError,
     client::{KnowledgeHttpClient, TaskResponse},
     interview::{extract_interview_questions, finalize_interview},
-    obsidian::{NoteWriteResult, navigation, write_note},
+    obsidian::{NoteWriteResult, navigation, write_note_with_config},
 };
 
 impl KnowledgeStore {
@@ -18,11 +18,14 @@ impl KnowledgeStore {
         client: Option<&KnowledgeHttpClient>,
         vault: Option<&Path>,
     ) -> Result<bool, KnowledgeError> {
+        if self.hold_mismatched_sources()? {
+            return Ok(true);
+        }
         let clock = now();
         if let Some(client) = client {
             let pending = self.db.query_row(
-                "SELECT * FROM tasks WHERE cancel_pending!=0 AND retry_at<=? ORDER BY retry_at,created LIMIT 1",
-                [clock],
+                "SELECT * FROM tasks WHERE cancel_pending!=0 AND retry_at<=? AND destination=? ORDER BY retry_at,created LIMIT 1",
+                params![clock,self.destination],
                 KnowledgeTask::from_row,
             ).optional()?;
             if let Some(task) = pending {
@@ -54,8 +57,8 @@ impl KnowledgeStore {
         };
         let reprocess = self.db.query_row(
             "SELECT * FROM tasks WHERE disposition='active' AND reprocess_pending=1 AND remote!=''
-             AND cancel_pending=0 AND editing=0 AND retry_at<=? ORDER BY retry_at,created LIMIT 1",
-            [clock], KnowledgeTask::from_row,
+             AND cancel_pending=0 AND editing=0 AND retry_at<=? AND destination=? ORDER BY retry_at,created LIMIT 1",
+            params![clock,self.destination], KnowledgeTask::from_row,
         ).optional()?;
         if let Some(task) = reprocess {
             match client.retry(&task.remote, task.unlimited).await {
@@ -80,12 +83,12 @@ impl KnowledgeStore {
             .db
             .query_row(
                 "SELECT * FROM tasks WHERE disposition='active' AND cancel_pending=0 AND editing=0
-             AND draft='' AND retry_at<=?
+             AND draft='' AND retry_at<=? AND destination=?
              AND ((state IN ('queued','uploading','retry','remote') AND
                     NOT (sent!=0 AND remote='' AND metadata_version>sent_version))
                     OR (state IN ('done','source_only') AND ack=0 AND remote!=''))
              ORDER BY retry_at,created,id LIMIT 1",
-                [clock],
+                params![clock, self.destination],
                 KnowledgeTask::from_row,
             )
             .optional()?;
@@ -101,13 +104,22 @@ impl KnowledgeStore {
                 "UPDATE tasks SET state='uploading',sent=1,sent_version=metadata_version,
                  stage='正在上传',progress=0 WHERE id=? AND disposition='active'
                  AND cancel_pending=0 AND editing=0 AND draft='' AND metadata_version=?
-                 AND processing_mode=? AND remote=''",
-                params![task.id, task.metadata_version, task.processing_mode],
+                 AND processing_mode=? AND remote='' AND destination=? AND local_run='' AND state IN ('queued','uploading','retry','remote')",
+                params![task.id, task.metadata_version, task.processing_mode,self.destination],
             )?;
             if updated == 0 {
                 return Ok(false);
             }
-            match client.upload(&task).await {
+            let categories = self.vault_config.effective_categories(vault);
+            match client
+                .upload_with_context(
+                    &task,
+                    &categories,
+                    &self.vault_config.profile,
+                    &self.vault_config.custom_prompt,
+                )
+                .await
+            {
                 Ok(remote) => {
                     // Preserve the server ID even if the user cancels while upload is in flight.
                     self.db.execute(
@@ -168,6 +180,53 @@ impl KnowledgeStore {
         Ok(true)
     }
 
+    pub(super) fn receive_result(
+        &mut self,
+        task: &KnowledgeTask,
+        mut result: Value,
+        local_run: &str,
+    ) -> Result<(), KnowledgeError> {
+        validate_result(&result)?;
+        if task.interview_mode && result["local_archive"] != true {
+            let points = string_items(&result["points"]);
+            let text = [
+                task.edited_body.as_deref(),
+                Some(task.body.as_str()),
+                result["content_text"].as_str(),
+                result["original"].as_str(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.trim().is_empty())
+            .unwrap_or_default();
+            let (questions, visible) = extract_interview_questions(&task.kind, text, &points);
+            result["points"] = json!(visible);
+            result["interview_questions"] = json!(questions);
+            finalize_interview(&mut result, &task.name);
+        }
+        let transaction = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let applied = transaction.execute(
+            "UPDATE tasks SET state='received',result=?,error='',retry_at=0,stage='待写入笔记',
+             progress=-1,attempts=0,local_run='' WHERE id=? AND disposition='active'
+             AND cancel_pending=0 AND remote=? AND local_run=?",
+            params![
+                serde_json::to_string(&result)?,
+                task.id,
+                task.remote,
+                local_run
+            ],
+        )?;
+        if applied != 0
+            && let Some(updated) = get_task(&transaction, &task.id)?
+        {
+            index_task(&transaction, &updated)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     fn apply_remote_result(
         &mut self,
         task: &KnowledgeTask,
@@ -177,40 +236,10 @@ impl KnowledgeStore {
             return Err(KnowledgeError::InvalidInput("知识服务返回了不同的任务 ID"));
         }
         if response.state == "ready" {
-            let mut result = response
+            let result = response
                 .result
                 .ok_or(KnowledgeError::InvalidInput("云端结果为空"))?;
-            validate_result(&result)?;
-            if task.interview_mode {
-                let points = string_items(&result["points"]);
-                let text = [
-                    task.edited_body.as_deref(),
-                    Some(task.body.as_str()),
-                    result["content_text"].as_str(),
-                    result["original"].as_str(),
-                ]
-                .into_iter()
-                .flatten()
-                .find(|s| !s.trim().is_empty())
-                .unwrap_or_default();
-                let (questions, visible) = extract_interview_questions(&task.kind, text, &points);
-                result["points"] = json!(visible);
-                result["interview_questions"] = json!(questions);
-                finalize_interview(&mut result, &task.name);
-            }
-            let transaction = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if transaction.execute(
-                "UPDATE tasks SET state='received',result=?,error='',retry_at=0,stage='待写入笔记',
-                 progress=-1,attempts=0 WHERE id=? AND disposition='active' AND cancel_pending=0 AND remote=?",
-                params![serde_json::to_string(&result)?, task.id, task.remote],
-            )? != 0
-                && let Some(updated) = get_task(&transaction, &task.id)?
-            {
-                index_task(&transaction, &updated)?;
-            }
-            transaction.commit()?;
+            self.receive_result(task, result, "")?;
             return Ok(());
         }
         let (state, error, stage, delay, reset_remote) = match response.state.as_str() {
@@ -279,7 +308,7 @@ impl KnowledgeStore {
         Ok(())
     }
 
-    fn write_received(&mut self, vault: &Path) -> Result<bool, KnowledgeError> {
+    pub(super) fn write_received(&mut self, vault: &Path) -> Result<bool, KnowledgeError> {
         let task = self
             .db
             .query_row(
@@ -339,19 +368,38 @@ impl KnowledgeStore {
             )?;
             index_task(&transaction, &task)?;
         }
-        let organize = self.organize && result["status"] == "processed";
-        let written = validate_result(&result).and_then(|()| {
-            if organize {
-                navigation::link(&transaction, vault, &task, &mut result)?;
-                task.result = serde_json::to_string(&result)?;
+        let organize =
+            self.organize && (result["status"] == "processed" || result["local_archive"] == true);
+        if organize {
+            navigation::link(&transaction, vault, &task, &mut result)?;
+        }
+        let folder =
+            super::filing::route(&transaction, vault, &task, &mut result, &self.vault_config)?;
+        if task.note_path.is_empty() && self.vault_config.preset == crate::LayoutPreset::Existing {
+            let mut saved: Value = serde_json::from_str(&task.result)?;
+            for key in ["category", "remembered", "needs_filing"] {
+                if let Some(value) = result.get(key) {
+                    saved[key] = value.clone();
+                }
             }
-            write_note(
+            transaction.execute(
+                "UPDATE tasks SET result=? WHERE id=?",
+                params![saved.to_string(), task.id],
+            )?;
+        }
+        if self.vault_config.options.link_history {
+            navigation::link_history(vault, &task, &mut result, &self.vault_config);
+        }
+        task.result = serde_json::to_string(&result)?;
+        let written = validate_result(&result).and_then(|()| {
+            write_note_with_config(
                 vault,
                 &task,
                 result["title"].as_str().unwrap_or_default(),
                 result["summary"].as_str().unwrap_or_default(),
                 &string_items(&result["points"]),
-                &note_folder(&task, &result),
+                &folder,
+                &self.vault_config,
             )
         });
         let (state, mut error, path, hash) = match written {
@@ -370,7 +418,7 @@ impl KnowledgeStore {
             ),
             Ok(NoteWriteResult::Conflict) => (
                 "conflict",
-                "笔记已在 Obsidian 中修改".into(),
+                "笔记已在外部修改".into(),
                 current.note_path,
                 current.note_hash,
             ),
@@ -382,10 +430,17 @@ impl KnowledgeStore {
             ),
         };
         if organize
-            && state == "done"
-            && let Err(reason) = navigation::record(&transaction, vault, &task, &path, &result)
+            && (state == "done" || (state == "source_only" && result["local_archive"] == true))
+            && let Err(reason) = navigation::record(
+                &transaction,
+                vault,
+                &task,
+                &path,
+                &result,
+                self.vault_config.index_path(),
+            )
         {
-            tracing::warn!(%reason, "could not update Obsidian navigation");
+            tracing::warn!(%reason, "could not update knowledge navigation");
             error = "笔记已保存，索引有手动修改或无法写入".into();
         }
         transaction.execute(
@@ -438,37 +493,10 @@ fn string_items(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn note_folder(task: &KnowledgeTask, result: &Value) -> String {
-    if task.interview_mode {
-        return INTERVIEW_FOLDER.into();
-    }
-    let processed = result["status"] == "processed";
-    if result["index_only"] == true || result["organized"] == true {
-        if let Some(
-            category @ ("技术开发" | "AI与工具" | "学习与方法" | "商业与经济" | "生活与兴趣"
-            | "其他资料"),
-        ) = result["category"].as_str()
-            && processed
-        {
-            return format!("05 Resources/{category}");
-        }
-        if result["read_state"] == "unavailable" {
-            return "00 Inbox收件箱/待解析".into();
-        }
-        return "00 Inbox收件箱/待补充".into();
-    }
-    if processed {
-        "05 Resources/灵动岛收集"
-    } else {
-        "00 Inbox收件箱/灵动岛待处理"
-    }
-    .into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CaptureOptions, tests::TempDir};
+    use crate::{CaptureOptions, INTERVIEW_FOLDER, tests::TempDir};
     use std::fs;
 
     fn receive_interview(temp: &TempDir, source: &str, result: Value) -> (KnowledgeStore, String) {

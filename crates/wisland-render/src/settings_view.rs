@@ -71,7 +71,7 @@ const CATEGORY_INFO: [(&str, &str); 13] = [
     ),
     ("剪贴板保留条数与主页快捷应用启动器。", "剪贴板 启动器 应用"),
     (
-        "Obsidian 知识库目录、服务器连接、SSH 隧道与自动整理。",
+        "选择保存位置和归档方式。默认仅在本机收集。",
         "知识库 obsidian ssh 服务器 上传",
     ),
     (
@@ -118,6 +118,7 @@ pub struct SettingRowView {
 pub struct SettingsViewState {
     pub mica: bool,
     pub modal: bool,
+    pub knowledge_advanced: bool,
     pub category_idx: usize,
     pub rows: Vec<SettingRowView>,
     pub row_offset: usize,
@@ -143,6 +144,7 @@ impl Default for SettingsViewState {
         Self {
             mica: false,
             modal: false,
+            knowledge_advanced: false,
             category_idx: 0,
             rows: Vec::new(),
             row_offset: 0,

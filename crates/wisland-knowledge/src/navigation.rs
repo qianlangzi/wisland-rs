@@ -3,14 +3,27 @@ use super::*;
 use rusqlite::{Connection, params};
 use std::collections::BTreeSet;
 
-const INDEX: &str = "10 Knowledge Hub/Wisland 索引.md";
+const DEFAULT_INDEX: &str = "10 Knowledge Hub/Wisland 索引.md";
 
-pub(super) fn append_link(content: &mut String) {
-    section(
-        content,
-        "知识导航",
-        &format!("[[{}]]", wiki_path(INDEX).unwrap()),
-    );
+pub(super) fn append_link(
+    content: &mut String,
+    index_path: &str,
+    note_path: &str,
+    is_obsidian: bool,
+) {
+    let idx = if index_path.is_empty() {
+        DEFAULT_INDEX
+    } else {
+        index_path
+    };
+    if is_obsidian {
+        if let Some(wiki) = wiki_path(idx) {
+            section(content, "知识导航", &format!("[[{wiki}]]"));
+        }
+    } else {
+        let rel = relative_md_link(note_path, idx);
+        section(content, "知识导航", &format!("[知识总索引]({rel})"));
+    }
 }
 
 fn topic(task: &KnowledgeTask, result: &Value) -> String {
@@ -39,7 +52,9 @@ fn keywords(task: &KnowledgeTask, result: &Value) -> BTreeSet<String> {
         )
         .chain([field(result, "topic")])
         .map(|s| fold(s.trim()))
-        .filter(|s| s.chars().count() >= 2 && !matches!(s.as_str(), "其他资料" | "面试"))
+        .filter(|s| {
+            s.chars().count() >= 2 && !matches!(s.as_str(), "其他资料" | "面试" | "本地收集")
+        })
         .collect()
 }
 
@@ -56,7 +71,7 @@ pub(crate) fn link(
         return Ok(());
     }
     let mut stmt=db.prepare("SELECT e.path,e.keywords FROM vault_entries e JOIN tasks t ON t.id=e.id
-        WHERE e.vault=? AND e.id!=? AND t.disposition='active' AND t.state='done' ORDER BY t.created DESC LIMIT 1500")?;
+        WHERE e.vault=? AND e.id!=? AND t.disposition='active' AND (t.state='done' OR (t.state='source_only' AND t.sent=0)) ORDER BY t.created DESC LIMIT 1500")?;
     let rows = stmt.query_map(params![root.to_string_lossy(), task.id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
@@ -92,8 +107,15 @@ pub(crate) fn record(
     task: &KnowledgeTask,
     path: &str,
     result: &Value,
+    index_path: &str,
 ) -> Result<(), KnowledgeError> {
     let root = fs::canonicalize(vault)?;
+    let is_obsidian = crate::vault::is_obsidian_vault(&root);
+    let idx_rel = if index_path.is_empty() {
+        DEFAULT_INDEX
+    } else {
+        index_path
+    };
     let key = root.to_string_lossy();
     db.execute(
         "INSERT OR REPLACE INTO vault_entries(vault,id,path,topic,keywords) VALUES(?,?,?,?,?)",
@@ -122,9 +144,18 @@ pub(crate) fn record(
             body.push_str(&format!("\n## {heading}\n\n"));
             group = heading
         }
-        body.push_str(&format!("- [[{link}]]\n"));
+        if is_obsidian {
+            body.push_str(&format!("- [[{link}]]\n"));
+        } else {
+            let label = Path::new(&relative)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(link);
+            let rel = relative_md_link(idx_rel, &relative);
+            body.push_str(&format!("- [{label}]({rel})\n"));
+        }
     }
-    let target = vault_path(&root, INDEX)?;
+    let target = vault_path(&root, idx_rel)?;
     let mut original = None;
     if let Some(file) = optional_file(&target)? {
         let mut text = String::new();
@@ -138,13 +169,13 @@ pub(crate) fn record(
         }
         original = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
     }
-    let (stage, mut out) = StagedFile::new(&make_parent(&root, INDEX)?)?;
+    let (stage, mut out) = StagedFile::new(&make_parent(&root, idx_rel)?)?;
     writeln!(out, "{}", signature(&body))?;
     out.write_all(body.as_bytes())?;
     out.sync_all()?;
     drop(out);
     if original.is_some() {
-        if optional_file(&vault_path(&root, INDEX)?)?
+        if optional_file(&vault_path(&root, idx_rel)?)?
             .map(hash_reader)
             .transpose()?
             != original
@@ -163,4 +194,63 @@ fn signature(body: &str) -> String {
         "<!-- wisland-index-v1 {:x} -->",
         Sha256::digest(body.as_bytes())
     )
+}
+
+/// Opt-in matching on local filenames only. Do not read note contents or
+/// include any of these paths in the next prompt.
+pub(crate) fn link_history(
+    root: &Path,
+    task: &KnowledgeTask,
+    result: &mut Value,
+    config: &VaultConfig,
+) {
+    let mut terms = keywords(task, result);
+    let title = field(result, "title").trim();
+    if title.chars().count() >= 2 {
+        terms.insert(fold(title));
+    }
+    if terms.is_empty() {
+        return;
+    }
+    let mut links = result["related_notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut budget = 1500usize;
+    for folder in config.selected_folders(root) {
+        if budget == 0 || links.len() >= 5 {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(root.join(&folder)) else {
+            continue;
+        };
+        for entry in entries.take(budget).flatten() {
+            budget -= 1;
+            if links.len() >= 5 {
+                break;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(stem) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let path = format!("{folder}/{name}");
+            if name.starts_with('.')
+                || path == task.note_path
+                || path == config.options.template
+                || path == config.index_path()
+                || !entry.file_type().is_ok_and(|t| t.is_file())
+                || wiki_path(&path).is_none()
+                || links.iter().any(|v| v["path"] == path)
+            {
+                continue;
+            }
+            let key = fold(stem);
+            if terms.iter().any(|word| key.contains(word)) {
+                links.push(json!({"path":path,"reason":"本机笔记标题匹配"}));
+            }
+        }
+    }
+    result["related_notes"] = json!(links);
 }

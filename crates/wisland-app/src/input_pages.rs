@@ -18,7 +18,7 @@ use crate::config_sync::{
 use crate::frame_loop::AppState;
 use crate::home_state;
 use crate::input::page_content_height;
-use crate::input_inline::open_knowledge_in_obsidian;
+use crate::input_inline::open_knowledge_material;
 use crate::knowledge_capture;
 use crate::weather_ui;
 use crate::workers::{AsyncMsg, MediaCommand, spawn_translation};
@@ -235,6 +235,11 @@ impl<'a> AppState<'a> {
             view_text(self.window.hwnd(), "个股研究报告", report);
         } else if let Some(action) = zones.hit_control(logical, &self.expanded.m4) {
             self.handle_control_action(action);
+        } else if zones.knowledge_banner_btn.is_some_and(|r| {
+            logical.x >= r.x && logical.x <= r.x + r.w && logical.y >= r.y && logical.y <= r.y + r.h
+        }) {
+            self.settings_request = Some("knowledge");
+            self.dirty = true;
         } else if let Some(filter) = zones.hit_knowledge_filter(logical) {
             self.expanded.knowledge_filter = filter.to_owned();
             self.expanded.knowledge_offset = 0;
@@ -254,7 +259,7 @@ impl<'a> AppState<'a> {
                 self.expanded.knowledge_search_select_all = false;
                 self.window.set_text_focus(false);
             }
-            open_knowledge_in_obsidian(&self.config, &task);
+            open_knowledge_material(&self.config, &task);
             self.dirty = true;
         } else if let Some(target) = zones.hit_clipboard_target(logical) {
             self.handle_clipboard_target(target, now);

@@ -410,6 +410,15 @@ impl SettingsPanel {
                             .hit_row_action(logical)
                             .filter(|key| zones.hit_row_action(start) == Some(*key))
                         {
+                            if key == "!knowledge_advanced" {
+                                self.view.knowledge_advanced = !self.view.knowledge_advanced;
+                                self.view.status.clear();
+                                if !self.view.knowledge_advanced {
+                                    self.view.row_offset = 0;
+                                }
+                                self.sync(config);
+                                continue;
+                            }
                             if key == "!knowledge_health" {
                                 return Some(PanelAction::CheckConnection);
                             }
@@ -579,6 +588,39 @@ mod tests {
             WinEvent::MouseDown { button: MouseButton::Left, logical: pt, screen: pt },
             WinEvent::MouseUp { button: MouseButton::Left, logical: pt, screen: pt },
         ]
+    }
+
+    #[test]
+    fn knowledge_disclosure_expands_and_collapses_without_saving() {
+        let cfg = Config::default();
+        let idx = SETTINGS_CATEGORIES
+            .iter()
+            .position(|c| c.0 == "knowledge")
+            .unwrap();
+        let mut panel = panel(&cfg, idx);
+        let theme = ThemeState::new(ThemeMode::Dark);
+        for expanded in [true, false] {
+            let pt = layout_settings_hit_zones(panel.bounds(), &panel.view)
+                .control_rect("!knowledge_advanced")
+                .unwrap()
+                .center();
+            assert!(
+                panel
+                    .handle_events(click(pt), &cfg, Path::new(""), theme.palette())
+                    .is_none()
+            );
+            assert_eq!(panel.view.knowledge_advanced, expanded);
+            assert_eq!(
+                panel
+                    .view
+                    .rows
+                    .iter()
+                    .any(|row| row.key == "knowledge.template"),
+                expanded
+            );
+            assert!(!panel.draft.modified());
+            panel.render(theme.palette());
+        }
     }
 
     #[test]

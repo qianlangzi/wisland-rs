@@ -14,6 +14,7 @@ use wisland_win32::{
     pick_open_files, prompt_list, prompt_secret, prompt_text,
 };
 
+use crate::knowledge_config::{self, KnowledgeMode};
 use crate::typography;
 
 use crate::{
@@ -264,36 +265,141 @@ const LAUNCHER: &[Field] = &[
     ("clipboard.max", "剪贴板保留条数", Integer(1, 100)),
     ("launcher", "启动器条目", Action),
 ];
-const KNOWLEDGE: &[Field] = &[
-    ("knowledge.vault", "Obsidian 知识库", Text),
-    (
+const KNOWLEDGE_MODES: &[(&str, &str)] = &[
+    ("local_only", "仅本地收集（无需 AI）"),
+    ("direct", "直连 AI 模型"),
+    ("server", "远程服务器（HTTPS 直连）"),
+    ("ssh", "远程服务器（SSH 隧道）"),
+];
+const KNOWLEDGE_LAYOUTS: &[(&str, &str)] = &[
+    ("simple", "使用独立目录"),
+    ("existing", "沿用我的分类"),
+    ("inbox", "统一放入收件箱"),
+    ("para", "经典 PARA"),
+    ("flat", "平铺到根目录"),
+];
+const KNOWLEDGE_PROFILES: &[(&str, &str)] = &[
+    ("general", "通用（不限定专业领域）"),
+    ("para", "经典 PARA 分类"),
+    ("dev", "软件开发与工程"),
+    ("academic", "学术科研与论文"),
+    ("business", "商业分析与金融"),
+    ("custom", "自定义（按下方分类与说明）"),
+];
+const MINERU_MODES: &[(&str, &str)] = &[
+    ("off", "关闭（使用内置文本解析）"),
+    ("cloud", "MinerU 官方云端 API v4"),
+    ("self_hosted", "自建 MinerU HTTP 服务"),
+];
+
+fn knowledge_fields(config: &Config) -> Vec<Field> {
+    let mode = knowledge_config::mode(config);
+    let mineru_mode = config
+        .get_str("knowledge.mineru_mode")
+        .unwrap_or("off")
+        .trim()
+        .to_ascii_lowercase();
+    let mut rows: Vec<Field> = vec![
+        ("knowledge.vault", "保存位置", Action),
+        ("knowledge.layout", "归档方式", Action),
+    ];
+    let existing = config.get_str("knowledge.layout") == Some("existing");
+    if existing {
+        rows.push(("knowledge.folders", "允许分类的目录", Action));
+    }
+    rows.push(("knowledge.mode", "整理方式", Choice(KNOWLEDGE_MODES)));
+    match mode {
+        KnowledgeMode::Local => {
+            rows.push(("knowledge.local_archive", "自动生成本地 Markdown", Bool));
+        }
+        KnowledgeMode::Direct => {
+            rows.push(("!knowledge_llm_preset", "模型服务", Action));
+            rows.push(("knowledge.llm_model", "模型名称", Text));
+            rows.push(("knowledge.llm_key", "API Key", Secret));
+            rows.push(("!knowledge_health", "测试模型连接", Action));
+        }
+        KnowledgeMode::Server => {
+            rows.push(("knowledge.server_url", "知识 API 地址", Text));
+            rows.push(("knowledge.token", "访问令牌", Secret));
+            rows.push(("!knowledge_health", "检查服务器连接", Action));
+        }
+        KnowledgeMode::Ssh => {
+            rows.push(("knowledge.ssh_host", "SSH 主机", Text));
+            rows.push(("knowledge.ssh_user", "SSH 用户", Text));
+            rows.push(("knowledge.ssh_port", "SSH 端口", Integer(1, 65535)));
+            rows.push((
+                "knowledge.ssh_remote_port",
+                "远端 API 端口",
+                Integer(1, 65535),
+            ));
+            rows.push((
+                "knowledge.ssh_local_port",
+                "本地转发端口",
+                Integer(1, 65535),
+            ));
+            rows.push(("knowledge.ssh_key", "SSH 私钥文件", Action));
+            rows.push(("knowledge.token", "访问令牌", Secret));
+            rows.push(("!knowledge_health", "检查服务器连接", Action));
+        }
+    }
+    rows.push(("!knowledge_preview", "保存预览", Action));
+    rows.push(("!knowledge_advanced", "高级设置", Action));
+    if mode == KnowledgeMode::Local {
+        rows.push(("!knowledge_health", "检查输出目录状态", Action));
+    }
+    if matches!(
+        config.get_str("knowledge.layout"),
+        Some("existing" | "inbox" | "simple")
+    ) {
+        rows.push(("knowledge.inbox", "收件箱位置", Action));
+    }
+    rows.push(("knowledge.attachments", "附件目录", Action));
+    rows.push(("knowledge.template", "笔记模板", Action));
+    rows.push(("knowledge.organizer_enabled", "自动关联与总索引", Bool));
+    if config.get_bool("knowledge.organizer_enabled") != Some(false) {
+        rows.push(("knowledge.index", "索引目录", Action));
+    }
+    if existing {
+        rows.push(("knowledge.link_history", "关联已有笔记", Bool));
+        rows.push(("knowledge.remember", "记住手动分类", Bool));
+        rows.push(("!knowledge_forget", "清除本库分类记忆", Action));
+    }
+    if mode == KnowledgeMode::Direct {
+        rows.push(("knowledge.llm_base", "模型 API 地址", Text));
+        rows.push(("knowledge.speech_model", "语音转写模型（可选）", Text));
+        rows.push((
+            "knowledge.mineru_mode",
+            "文档解析（MinerU）",
+            Choice(MINERU_MODES),
+        ));
+        if mineru_mode == "cloud" {
+            rows.push(("knowledge.mineru_token", "MinerU Token", Secret));
+        } else if mineru_mode == "self_hosted" {
+            rows.push(("knowledge.mineru_api_url", "MinerU 服务地址", Text));
+            rows.push(("knowledge.mineru_token", "MinerU Token（可选）", Secret));
+        }
+    }
+    if mode != KnowledgeMode::Local {
+        rows.push(("knowledge.profile", "领域预设", Choice(KNOWLEDGE_PROFILES)));
+        if !existing && config.get_str("knowledge.layout") != Some("inbox") {
+            rows.push(("knowledge.categories", "自定义分类目录", List));
+        }
+        rows.push(("knowledge.custom_prompt", "整理偏好说明", Text));
+        rows.push(("knowledge.interview_mode", "面试拆题模式", Bool));
+        rows.push(("knowledge.auto_upload", "自动提交新材料", Bool));
+        rows.push((
+            "knowledge.upload_delay_s",
+            "上传延迟（秒）",
+            Integer(0, 600),
+        ));
+    }
+    rows.push((
         "knowledge.max_upload_mb",
         "采集上限（MiB）",
         Integer(1, 2048),
-    ),
-    ("knowledge.server_url", "知识 API 地址", Text),
-    ("knowledge.token", "访问令牌", Secret),
-    ("!knowledge_health", "检查服务器连接", Action),
-    ("knowledge.ssh_enabled", "沿用 SSH 隧道", Bool),
-    ("knowledge.ssh_host", "SSH 主机", Text),
-    ("knowledge.ssh_user", "SSH 用户", Text),
-    ("knowledge.ssh_port", "SSH 端口", Integer(1, 65535)),
-    ("knowledge.ssh_remote_port", "远端 API 端口", Integer(1, 65535)),
-    (
-        "knowledge.ssh_local_port",
-        "本地转发端口",
-        Integer(1, 65535),
-    ),
-    ("knowledge.ssh_key", "SSH 私钥路径", Text),
-    ("knowledge.auto_upload", "自动上传新材料", Bool),
-    (
-        "knowledge.upload_delay_s",
-        "上传延迟（秒）",
-        Integer(0, 600),
-    ),
-    ("knowledge.interview_mode", "面试模式", Bool),
-    ("knowledge.organizer_enabled", "自动关联与索引", Bool),
-];
+    ));
+    rows
+}
 const TRANSLATE: &[Field] = &[
     (
         "translate.engine",
@@ -357,7 +463,7 @@ impl Draft {
     }
 }
 
-fn fields(category: &str, _config: &Config) -> Vec<Field> {
+fn fields(category: &str, config: &Config) -> Vec<Field> {
     match category {
         "look" => LOOK.to_vec(),
         "hotkeys" => HOTKEYS
@@ -370,7 +476,7 @@ fn fields(category: &str, _config: &Config) -> Vec<Field> {
         "weather" => WEATHER.to_vec(),
         "translate" => TRANSLATE.to_vec(),
         "launcher" => LAUNCHER.to_vec(),
-        "knowledge" => KNOWLEDGE.to_vec(),
+        "knowledge" => knowledge_fields(config),
         "system" => SYSTEM.to_vec(),
         "advanced" => ADVANCED.to_vec(),
         _ => Vec::new(),
@@ -449,7 +555,7 @@ pub fn save_inline(
         _ => return Err("此设置项使用选择器".into()),
     };
     if draft.config.get(key) != Some(&entry) {
-        draft.config.set(key, entry);
+        knowledge_config::set_field(&mut draft.config, key, entry);
         if key == "weather.city" {
             draft.config.set("weather.lat", Value::Null);
             draft.config.set("weather.lon", Value::Null);
@@ -561,13 +667,29 @@ fn build_category_rows(
         return out;
     }
     let mut group = "";
-    let mut out: Vec<(SettingRowView, String)> = fields(selected, cfg)
+    let mut visible = fields(selected, cfg);
+    if selected == "knowledge"
+        && !view.knowledge_advanced
+        && view.search.trim().is_empty()
+        && let Some(i) = visible
+            .iter()
+            .position(|(key, _, _)| *key == "!knowledge_advanced")
+    {
+        visible.truncate(i + 1);
+    }
+    let mut out: Vec<(SettingRowView, String)> = visible
         .into_iter()
         .map(|(key, label, input)| {
             if let Some(title) = section_heading(key) {
                 group = title;
             }
-            let value = if key == "!check_update"
+            let value = if key == "!knowledge_advanced" {
+                if view.knowledge_advanced {
+                    "收起".into()
+                } else {
+                    "展开".into()
+                }
+            } else if key == "!check_update"
                 && let Some(label) = &view.update_action_label
             {
                 label.clone()
@@ -576,7 +698,23 @@ fn build_category_rows(
             };
             let mut item = row(key, label, value, true);
             item.group = group.to_owned();
-            item.description = description(key).to_owned();
+            item.description = match key {
+                "!knowledge_preview" => crate::knowledge_setup::preview(cfg)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                "knowledge.folders" if knowledge_config::mode(cfg) == KnowledgeMode::Local => {
+                    "默认先放收件箱，右键可移入选定目录。".into()
+                }
+                "knowledge.layout" if cfg.get_str(key) == Some("simple") => {
+                    "新材料放在 Wisland 内，保留原有目录。".into()
+                }
+                "knowledge.layout" if cfg.get_str(key) == Some("inbox") => {
+                    "所有新笔记集中保存，留给你手动整理。".into()
+                }
+                _ => description(key).to_owned(),
+            };
             item.control = match input {
                 Bool => SettingControl::Toggle(if key == "system.autostart" {
                     wisland_win32::is_autostart_enabled()
@@ -690,9 +828,13 @@ fn section_heading(key: &str) -> Option<&'static str> {
         "learn.deck" => "单词本与 Anki",
         "clipboard.max" => "剪贴板",
         "launcher" => "启动器",
-        "knowledge.vault" => "本地知识库",
-        "knowledge.server_url" => "服务器连接",
-        "knowledge.auto_upload" => "上传与整理",
+        "knowledge.vault" => "知识库",
+        "knowledge.attachments" => "文件与关联",
+        "knowledge.server_url" => "远程服务器（HTTPS）",
+        "knowledge.ssh_host" => "远程服务器连接（SSH）",
+        "knowledge.mineru_mode" => "文档解析（MinerU）",
+        "knowledge.profile" => "整理偏好",
+        "knowledge.organizer_enabled" => "整理与收集",
         "clash.config_dir" => "Clash Verge",
         "brightness.twinkle" => "亮度",
         "!open" => "配置文件",
@@ -754,18 +896,68 @@ fn description(key: &str) -> &'static str {
         "translate.smart_flip" => "源语言为自动检测时，输入中文自动翻英语，输入外文自动翻中文。",
         "clipboard.max" => "置顶记录不计入保留条数。",
         "launcher" => "添加应用、快捷方式或文件到主页启动器。",
-        "knowledge.vault" => "选择包含 .obsidian 的仓库根目录。",
-        "knowledge.server_url" => "本机可填 http://127.0.0.1:18768，云端请用 HTTPS。直连时关闭 SSH。",
-        "knowledge.ssh_enabled" => "没有域名时可开启，使用 SSH 转发 API，忽略直连地址。",
-        "knowledge.ssh_remote_port" => "远端回环地址的端口。原服务 8766，Rust 并行部署 8767。",
-        "knowledge.interview_mode" => "打开后新材料按面试题拆分。日常资料收集请关闭。",
-        "knowledge.organizer_enabled" => "新笔记按共同主题关联，导航写入 10 Knowledge Hub/Wisland 索引.md。",
-        "system.autostart" => "随 Windows 登录自动在后台启动 Wisland（写入当前用户启动项，无需管理员权限）。",
-        "system.hardware_capsules" => "插拔电源、低电量、外设连接及大写锁定切换时在灵动岛弹出胶囊提醒。",
-        "updates.github_repo" => "与官方镜像并行检查。自定义仓库只用 GitHub，两项均留空可关闭检查。",
+        "knowledge.mode" => "默认仅在本机收集，可选直连模型或自建服务。",
+        "knowledge.vault" => "选择 Obsidian 仓库根目录或普通文件夹。",
+        "knowledge.layout" => "展开高级设置后，还可选择经典 PARA 或平铺。",
+        "knowledge.folders" => "勾选的目录名随任务提交。未勾选的目录不参与分类。",
+        "knowledge.inbox" => "接收未分类的新笔记。可指定仓库内的子目录。",
+        "knowledge.attachments" => "保存原始材料，支持使用仓库已有的附件目录。",
+        "knowledge.index" => "选择生成总索引的子目录，已有手动编辑会受保护。",
+        "knowledge.template" => "仓库内 .md 文件，支持 {{title}}、{{summary}} 等占位符。",
+        "knowledge.link_history" => "仅在本机匹配已选目录中的文件名，不读取旧笔记正文。",
+        "knowledge.remember" => "右键移动后，下一次按首个标签优先归入相同目录。",
+        "!knowledge_forget" => "只清除标签对应关系，保留全部笔记。",
+        "!knowledge_advanced" => "附件、模板、整理偏好、解析和提交选项。",
+        "knowledge.local_archive" => {
+            "未启用 AI 时，自动把拖入的文件、截图或文字生成基础 Markdown 笔记存入输出目录。"
+        }
+        "!knowledge_llm_preset" => {
+            "一键填入 DeepSeek、硅基流动、OpenAI 或本机 Ollama 的常用接口地址和默认模型。"
+        }
+        "knowledge.llm_base" => "兼容 OpenAI /chat/completions 的 API 基址（非本机请使用 HTTPS）。",
+        "knowledge.llm_model" => {
+            "如 deepseek-chat、gpt-4o-mini 或本机 Ollama 模型名；截图需支持视觉输入。"
+        }
+        "knowledge.llm_key" => {
+            "切换模型地址会清空原密钥。云端密钥保存在本机 config.json，本机 Ollama 可留空。"
+        }
+        "knowledge.speech_model" => "留空跳过音频转写；如需转写录音，填同一接口支持的语音模型名。",
+        "knowledge.mineru_mode" => {
+            "启用后会将支持的文档和图片原件发送给所选 MinerU 服务。失败时回退本地解析。"
+        }
+        "knowledge.mineru_api_url" => {
+            "自建 MinerU HTTP 服务基址（如 http://127.0.0.1:8000，自动调用 /file_parse）。"
+        }
+        "knowledge.mineru_token" => "MinerU 官方云端 v4 必填；自建服务仅在启用鉴权时填写。",
+        "knowledge.server_url" => "云端知识服务地址（请使用 HTTPS）。",
+        "knowledge.token" => "与服务端环境变量 KNOWLEDGE_TOKEN 一致的访问令牌。",
+        "knowledge.ssh_remote_port" => {
+            "远端回环地址的端口。Rust 知识服务默认 8767，旧版 Python 服务为 8766。"
+        }
+        "knowledge.ssh_key" => "点击选择用于 SSH 免密转发的私钥文件。",
+        "knowledge.profile" => "调整 AI 提炼内容的侧重点和默认分类。",
+        "knowledge.categories" => "每行一个目录名，最多 24 个。留空时使用领域预设。",
+        "knowledge.custom_prompt" => {
+            "可选的一句话长期偏好，例如「重点记录公式推导」「要点用英文输出」。"
+        }
+        "knowledge.interview_mode" => {
+            "开启后新材料按面试题拆分，每题独立成篇；日常资料收集请关闭。"
+        }
+        "knowledge.organizer_enabled" => "关联 Wisland 收集的同主题笔记，并维护总索引。",
+        "system.autostart" => {
+            "随 Windows 登录自动在后台启动 Wisland（写入当前用户启动项，无需管理员权限）。"
+        }
+        "system.hardware_capsules" => {
+            "插拔电源、低电量、外设连接及大写锁定切换时在灵动岛弹出胶囊提醒。"
+        }
+        "updates.github_repo" => {
+            "与官方镜像并行检查。自定义仓库只用 GitHub，两项均留空可关闭检查。"
+        }
         "updates.mirror_url" => "可填官方 IP 地址或签名相同的 HTTPS 镜像。留空只用 GitHub。",
-        "knowledge.auto_upload" => "新材料先保存在本机，随后按上传延迟入队。",
-        "!knowledge_health" => "使用当前表单的地址和令牌检查服务状态。",
+        "knowledge.auto_upload" => "新材料先存本机，等待上传延迟后自动提交整理。",
+        "!knowledge_health" => {
+            "直连模式会发送一条简短测试消息，可能产生少量费用。其他模式检查目录或服务状态。"
+        }
         "!diagnostics" => "导出含版本、脱敏配置与最近日志的诊断报告，并打开 logs 目录。",
         "!replay_onboarding" => "重新显示 3 步首次启动欢迎引导卡片。",
         "!import" => "从本地 JSON 配置文件导入并立即生效。",
@@ -815,6 +1007,96 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
         ("translate.target_language", _) => {
             language_label(raw.as_str().unwrap_or("zh-CN"))
         }
+        ("knowledge.mode", _) => {
+            let m = knowledge_config::mode(config).as_str();
+            KNOWLEDGE_MODES
+                .iter()
+                .find(|(k, _)| *k == m)
+                .map_or(m, |(_, l)| *l)
+                .into()
+        }
+        ("knowledge.layout", _) => {
+            let vault = knowledge_config::vault_dir(config);
+            let preset = wisland_knowledge::LayoutPreset::from_config(
+                config.get_str(key).unwrap_or_default(),
+                vault.as_deref(),
+            );
+            KNOWLEDGE_LAYOUTS
+                .iter()
+                .find(|(k, _)| *k == preset.as_str())
+                .map_or("简洁模式", |(_, l)| *l)
+                .into()
+        }
+        ("knowledge.profile", _) => {
+            let p = raw.as_str().filter(|s| !s.is_empty()).unwrap_or("general");
+            KNOWLEDGE_PROFILES
+                .iter()
+                .find(|(k, _)| *k == p)
+                .map_or(p, |(_, l)| *l)
+                .into()
+        }
+        ("knowledge.mineru_mode", _) => {
+            let m = raw.as_str().filter(|s| !s.is_empty()).unwrap_or("off");
+            MINERU_MODES
+                .iter()
+                .find(|(k, _)| *k == m)
+                .map_or(m, |(_, l)| *l)
+                .into()
+        }
+        ("knowledge.vault", _) => raw
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                let path = PathBuf::from(wisland_win32::expand_env_vars(s));
+                if wisland_knowledge::is_obsidian_vault(&path) {
+                    format!("{s}  (Obsidian)")
+                } else if path.is_dir() {
+                    format!("{s}  (普通目录)")
+                } else {
+                    s.to_owned()
+                }
+            })
+            .unwrap_or_else(|| "点击选择文件夹…".into()),
+        ("knowledge.ssh_key", _) => raw
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("点击选择私钥…")
+            .into(),
+        ("knowledge.folders", _) => match raw.as_array().map_or(0, Vec::len) {
+            0 => "选择目录…".into(),
+            n => format!("已选 {n} 个"),
+        },
+        (
+            "knowledge.inbox" | "knowledge.attachments" | "knowledge.index" | "knowledge.template",
+            _,
+        ) => {
+            let dir = knowledge_config::vault_dir(config);
+            let cfg = knowledge_config::vault_config(config, dir.as_deref());
+            match key {
+                "knowledge.inbox" => cfg.inbox_folder().into(),
+                "knowledge.attachments" => cfg.attachment_folder().into(),
+                "knowledge.index" => cfg.index_path().into(),
+                _ => raw
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("默认模板")
+                    .into(),
+            }
+        }
+        ("!knowledge_forget", _) => "清除…".into(),
+        ("!knowledge_preview", _) => "查看路径".into(),
+        ("!knowledge_llm_preset", _) => match config
+            .get_str("knowledge.llm_base")
+            .unwrap_or_default()
+            .trim_end_matches('/')
+        {
+            "https://api.deepseek.com" => "DeepSeek",
+            "https://api.siliconflow.cn/v1" => "硅基流动",
+            "https://api.openai.com/v1" => "OpenAI",
+            "http://127.0.0.1:11434/v1" => "本机 Ollama",
+            _ => "自定义服务",
+        }
+        .into(),
         ("weather.cities" | "launcher" | "mail.imap", _) | (_, List | Toggles(_)) => {
             match raw.as_array().map_or(0, Vec::len) {
                 0 => "未添加".into(),
@@ -993,6 +1275,49 @@ pub fn edit(
                 cfg.set(key, json!(color.to_hex()));
             }
         }
+        "knowledge.vault"
+        | "knowledge.layout"
+        | "knowledge.folders"
+        | "knowledge.attachments"
+        | "knowledge.inbox"
+        | "knowledge.index"
+        | "knowledge.template"
+        | "!knowledge_preview"
+        | "!knowledge_forget" => {
+            crate::knowledge_setup::edit(owner, cfg, key, view.knowledge_advanced)?;
+        }
+        "knowledge.ssh_key" => {
+            if let Some(file) = wisland_win32::pick_open_file(owner.hwnd(), "选择 SSH 私钥文件")
+            {
+                cfg.set(key, json!(file));
+            }
+        }
+        "!knowledge_llm_preset" => {
+            let presets: &[(&str, &str, &str)] = &[
+                (
+                    "DeepSeek 官方（推荐）",
+                    "https://api.deepseek.com",
+                    "deepseek-chat",
+                ),
+                (
+                    "硅基流动（SiliconFlow）",
+                    "https://api.siliconflow.cn/v1",
+                    "Qwen/Qwen2.5-72B-Instruct",
+                ),
+                ("OpenAI 官方", "https://api.openai.com/v1", "gpt-4o-mini"),
+                (
+                    "本机 Ollama（免 Key）",
+                    "http://127.0.0.1:11434/v1",
+                    "qwen2.5:7b",
+                ),
+            ];
+            let labels: Vec<String> = presets.iter().map(|(l, _, _)| (*l).to_owned()).collect();
+            if let Some(idx) = choose(owner, &labels) {
+                let (_, base, model) = presets[idx];
+                knowledge_config::set_field(cfg, "knowledge.llm_base", json!(base));
+                cfg.set("knowledge.llm_model", json!(model));
+            }
+        }
         "island.pet_pack" => choose_pet_pack(owner, cfg),
         "!pet_pack_manage" => manage_pet_packs(owner, cfg)?,
         "island.compact_cycle_durations" => edit_compact_cycle_durations(owner, cfg)?,
@@ -1028,7 +1353,8 @@ pub fn edit(
                 return Ok(());
             };
             if let Some(value) = field_value(owner, cfg, key, label, input)? {
-                cfg.set(key, value);
+                if !crate::knowledge_setup::allow_change(owner,key,&value,cfg){return Ok(());}
+                knowledge_config::set_field(cfg, key, value);
                 if key == "island.expand_mode" {
                     cfg.set("island.pinned", json!(cfg.get_str(key) == Some("always")));
                 }
@@ -1203,23 +1529,7 @@ pub fn apply(
             };
             res.map_err(|error| format!("设置保存失败：{error}"))
         };
-        let connects = |config: &Config| {
-            config
-                .get_str("knowledge.token")
-                .is_some_and(|token| !token.trim().is_empty())
-                && (config.get_bool("knowledge.ssh_enabled") == Some(true)
-                    || config
-                        .get_str("knowledge.server_url")
-                        .is_some_and(|value| !value.trim().is_empty()))
-        };
-        if connects(&next)
-            && (!connects(config)
-                || crate::knowledge_capture::endpoint(config) != crate::knowledge_capture::endpoint(&next)
-                || config.get("knowledge.ssh_enabled") != next.get("knowledge.ssh_enabled")
-                || (next.get_bool("knowledge.ssh_enabled") == Some(true)
-                    && ["knowledge.ssh_remote_port", "knowledge.ssh_host", "knowledge.ssh_port"]
-                        .iter().any(|key| config.get(key) != next.get(key))))
-        {
+        if knowledge_config::destination_changed(config, &next) {
             // The UI queue may never have been opened, or may have been evicted.
             // Changing servers must still hold pending uploads before saving.
             let temporary;
@@ -1283,21 +1593,57 @@ fn validate(config: &Config, previous: &Config) -> Result<(), String> {
         }
     }
     if config.get("knowledge") != previous.get("knowledge") {
-        if let Some(url) = config
-            .get_str("knowledge.server_url")
-            .filter(|v| !v.trim().is_empty())
+        let mode = knowledge_config::mode(config);
+        if mode != KnowledgeMode::Local {
+            let categories =
+                crate::config_sync::extract_string_list(config, "knowledge.categories");
+            if categories.len() > wisland_knowledge::vault::MAX_CATEGORIES
+                || categories
+                    .iter()
+                    .any(|item| wisland_knowledge::vault::sanitize_category(item).is_none())
+            {
+                return Err(
+                    "最多填写 24 个分类，每个目录名不超过 32 字，且不能包含路径或保留字符".into(),
+                );
+            }
+            if config
+                .get_str("knowledge.custom_prompt")
+                .is_some_and(|s| s.chars().count() > 400)
+            {
+                return Err("整理偏好说明最多 400 字".into());
+            }
+        }
+        if mode == KnowledgeMode::Server
+            && let Some(url) = config
+                .get_str("knowledge.server_url")
+                .filter(|v| !v.trim().is_empty())
         {
             wisland_knowledge::client::validate_server_url(url)
                 .map_err(|error| error.to_string())?;
         }
+        if mode == KnowledgeMode::Direct {
+            if let Some(url) = config
+                .get_str("knowledge.llm_base")
+                .filter(|v| !v.trim().is_empty())
+            {
+                wisland_knowledge::client::validate_server_url(url)
+                    .map_err(|error| error.to_string())?;
+            }
+            if config.get_str("knowledge.mineru_mode") == Some("self_hosted")
+                && let Some(url) = config
+                    .get_str("knowledge.mineru_api_url")
+                    .filter(|v| !v.trim().is_empty())
+            {
+                wisland_knowledge::client::validate_server_url(url)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         if let Some(vault) = config
             .get_str("knowledge.vault")
             .filter(|v| !v.trim().is_empty())
-            && !PathBuf::from(wisland_win32::expand_env_vars(vault))
-                .join(".obsidian")
-                .is_dir()
+            && !PathBuf::from(wisland_win32::expand_env_vars(vault)).is_dir()
         {
-            return Err("请选择包含 .obsidian 的仓库目录".into());
+            return Err("输出目录不存在，请重新选择文件夹".into());
         }
     }
     Ok(())
@@ -1820,5 +2166,62 @@ mod tests {
         view.search = "检查更新".into();
         sync(None, &cfg, &mut view);
         assert!(view.rows.iter().any(|r| r.key == "!check_update"));
+    }
+
+    #[test]
+    fn knowledge_fields_collapse_by_mode_and_accept_plain_directories() {
+        let cat_idx = SETTINGS_CATEGORIES
+            .iter()
+            .position(|c| c.0 == "knowledge")
+            .unwrap();
+        let keys_for = |cfg: &Config| {
+            let mut view = SettingsViewState {
+                category_idx: cat_idx,
+                knowledge_advanced: true,
+                ..Default::default()
+            };
+            sync(None, cfg, &mut view);
+            view.rows.into_iter().map(|r| r.key).collect::<Vec<_>>()
+        };
+
+        let mut cfg = Config::default();
+        let mut view = SettingsViewState {
+            category_idx: cat_idx,
+            ..Default::default()
+        };
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.len() <= 7);
+        assert!(!view.rows.iter().any(|r| r.key == "knowledge.template"));
+        assert!(view.rows.iter().any(|r| r.key == "!knowledge_preview"));
+        view.search = "笔记模板".into();
+        sync(None, &cfg, &mut view);
+        assert!(view.rows.iter().any(|r| r.key == "knowledge.template"));
+        let local_keys = keys_for(&cfg);
+        assert!(local_keys.contains(&"knowledge.local_archive".to_owned()));
+        assert!(!local_keys.contains(&"knowledge.llm_base".to_owned()));
+        assert!(!local_keys.contains(&"knowledge.ssh_host".to_owned()));
+
+        cfg.set("knowledge.mode", json!("direct"));
+        cfg.set("knowledge.mineru_mode", json!("self_hosted"));
+        let direct_keys = keys_for(&cfg);
+        assert!(direct_keys.contains(&"!knowledge_llm_preset".to_owned()));
+        assert!(direct_keys.contains(&"knowledge.mineru_api_url".to_owned()));
+        assert!(!direct_keys.contains(&"knowledge.server_url".to_owned()));
+
+        cfg.set("knowledge.mineru_mode", json!("cloud"));
+        let cloud_keys = keys_for(&cfg);
+        assert!(!cloud_keys.contains(&"knowledge.mineru_api_url".to_owned()));
+        assert!(cloud_keys.contains(&"knowledge.mineru_token".to_owned()));
+
+        let mut legacy_ssh = Config::default();
+        knowledge_config::set_field(&mut legacy_ssh, "knowledge.mode", json!("ssh"));
+        assert_eq!(knowledge_config::mode(&legacy_ssh), KnowledgeMode::Ssh);
+        assert_eq!(legacy_ssh.get_bool("knowledge.ssh_enabled"), Some(true));
+        assert!(keys_for(&legacy_ssh).contains(&"knowledge.ssh_host".to_owned()));
+
+        let prev = Config::default();
+        let mut plain = prev.clone();
+        plain.set("knowledge.vault", json!("."));
+        assert!(validate(&plain, &prev).is_ok());
     }
 }

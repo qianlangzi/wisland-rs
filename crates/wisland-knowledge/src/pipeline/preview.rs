@@ -1,11 +1,13 @@
-use crate::Job;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use quick_xml::{Reader, events::Event};
 use std::{
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
     path::Path,
     time::Duration,
 };
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use quick_xml::{Reader, events::Event};
+
+use super::{PipelineJob, mineru::MinerUConfig};
 
 #[derive(Default)]
 pub struct Preview {
@@ -16,7 +18,7 @@ pub struct Preview {
     pub url: Option<String>,
 }
 
-pub async fn read(job: Job) -> (Job, Preview) {
+pub async fn read(job: PipelineJob, mineru: &MinerUConfig) -> (PipelineJob, Preview) {
     if job.kind == "url" {
         let mut p = Preview::default();
         if let Ok(url) = reqwest::Url::parse(String::from_utf8_lossy(&job.source).trim())
@@ -36,15 +38,29 @@ pub async fn read(job: Job) -> (Job, Preview) {
         let p = media(&job).await.unwrap_or_default();
         return (job, p);
     }
+    if mineru.supports(&job.kind, &job.name)
+        && let Some(markdown) = mineru.parse_to_markdown(&job.name, &job.source).await
+    {
+        let p = Preview {
+            text: markdown,
+            label: "MinerU 版面解析 Markdown 预览".into(),
+            ..Default::default()
+        };
+        return (job, p);
+    }
     tokio::task::spawn_blocking(move || {
-        let p = local(&job).unwrap_or_default();
+        // A malformed document must not terminate the desktop queue worker.
+        let p = std::panic::catch_unwind(|| local(&job))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         (job, p)
     })
     .await
     .expect("preview worker failed")
 }
 
-fn local(job: &Job) -> Option<Preview> {
+fn local(job: &PipelineJob) -> Option<Preview> {
     let ext = Path::new(&job.name)
         .extension()
         .and_then(|e| e.to_str())
@@ -226,14 +242,15 @@ async fn webpage(url: reqwest::Url) -> Option<String> {
     Some(out.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-async fn media(job: &Job) -> Option<Preview> {
+async fn media(job: &PipelineJob) -> Option<Preview> {
     use std::process::Stdio;
     let temp = tempfile::tempdir().ok()?;
     let input = temp.path().join("input");
-    std::fs::File::create(&input)
-        .ok()?
-        .write_all(&job.source)
-        .ok()?;
+    use tokio::io::AsyncWriteExt;
+    let mut input_file = tokio::fs::File::create(&input).await.ok()?;
+    input_file.write_all(&job.source).await.ok()?;
+    input_file.flush().await.ok()?;
+    drop(input_file);
     let mut cmd = tokio::process::Command::new(
         std::env::var_os("KNOWLEDGE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
     );
@@ -278,14 +295,14 @@ async fn media(job: &Job) -> Option<Preview> {
     }
     if job.kind == "video" {
         for n in 1..=5 {
-            if let Ok(frame) = std::fs::read(temp.path().join(format!("frame{n}.jpg"))) {
+            if let Ok(frame) = tokio::fs::read(temp.path().join(format!("frame{n}.jpg"))).await {
                 p.images
                     .push(format!("data:image/jpeg;base64,{}", STANDARD.encode(frame)))
             }
         }
         p.label = format!("录屏前 60 秒内的 {} 张抽帧，未转写音轨", p.images.len());
     } else {
-        p.audio = std::fs::read(temp.path().join("clip.wav")).ok();
+        p.audio = tokio::fs::read(temp.path().join("clip.wav")).await.ok();
         p.label = "前 90 秒以内的音频转写预览".into();
     }
     Some(p)

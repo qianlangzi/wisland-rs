@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::Digest;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
@@ -62,6 +62,8 @@ pub struct HealthResponse {
     pub default_mode: String,
     #[serde(default)]
     pub processing_modes: Vec<String>,
+    #[serde(default)]
+    pub mineru_enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,7 +162,19 @@ impl KnowledgeHttpClient {
     }
 
     pub async fn upload(&self, task: &KnowledgeTask) -> Result<String, KnowledgeError> {
-        let request = self.upload_request(task).await?;
+        self.upload_with_context(task, &[], "", "").await
+    }
+
+    pub async fn upload_with_context(
+        &self,
+        task: &KnowledgeTask,
+        categories: &[String],
+        profile: &str,
+        custom_prompt: &str,
+    ) -> Result<String, KnowledgeError> {
+        let request = self
+            .upload_request(task, categories, profile, custom_prompt)
+            .await?;
         if task.kind != "text"
             && task
                 .edited_body
@@ -182,7 +196,13 @@ impl KnowledgeHttpClient {
         Ok(format!("{}/v1/tasks/{id}", self.base))
     }
 
-    async fn upload_request(&self, task: &KnowledgeTask) -> Result<RequestBuilder, KnowledgeError> {
+    async fn upload_request(
+        &self,
+        task: &KnowledgeTask,
+        categories: &[String],
+        profile: &str,
+        custom_prompt: &str,
+    ) -> Result<RequestBuilder, KnowledgeError> {
         // Stream the immutable queue copy with the same digest and fixed length
         // as the original v1 protocol, including across retries.
         let (body, size, digest) =
@@ -203,27 +223,7 @@ impl KnowledgeHttpClient {
         if size > 256 * 1024 * 1024 {
             return Err(KnowledgeError::InvalidInput("source exceeds 256 MiB"));
         }
-        let instructions = if task.interview_mode {
-            format!("{}\n{}", crate::INTERVIEW_PROMPT, task.instructions)
-                .chars()
-                .take(1000)
-                .collect()
-        } else {
-            task.instructions.clone()
-        };
-        let mut metadata = json!({"tags": task.user_tags, "instructions": instructions, "version": task.metadata_version});
-        if let Some(notes) = task
-            .edited_body
-            .as_ref()
-            .filter(|body| task.kind != "text" && !body.is_empty())
-        {
-            if notes.chars().count() > 6000 {
-                return Err(KnowledgeError::InvalidInput(
-                    "source notes exceed 6,000 characters",
-                ));
-            }
-            metadata["notes"] = json!(notes);
-        }
+        let metadata = crate::pipeline::metadata(task, categories, profile, custom_prompt)?;
         let metadata = serde_json::to_vec(&metadata)?;
         if metadata.len() > 24_000 {
             return Err(KnowledgeError::InvalidInput(
@@ -331,7 +331,7 @@ mod tests {
                     remaining -= n;
                 }
                 assert_eq!(format!("{:x}", hash.finalize()), digest);
-                let data = json!({"id":id}).to_string();
+                let data = serde_json::json!({"id":id}).to_string();
                 let message = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
                     data.len()
@@ -357,7 +357,12 @@ mod tests {
             .enqueue_text("hello", Some("名字.txt"), &[], "")
             .unwrap();
         let client = KnowledgeHttpClient::new("http://localhost:8766", "token").unwrap();
-        let request = client.upload_request(&task).await.unwrap().build().unwrap();
+        let request = client
+            .upload_request(&task, &[], "", "")
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
         assert_eq!(request.url().path(), format!("/v1/tasks/{}", task.id));
         let query: std::collections::HashMap<_, _> = request.url().query_pairs().collect();
         assert_eq!(query["kind"], "text");
@@ -376,7 +381,7 @@ mod tests {
         let mut edited = task.clone();
         edited.edited_body = Some("你好".to_owned());
         let changed = client
-            .upload_request(&edited)
+            .upload_request(&edited, &[], "", "")
             .await
             .unwrap()
             .build()
@@ -393,7 +398,7 @@ mod tests {
             .unwrap()
             .set_len(256 * 1024 * 1024 + 1)
             .unwrap();
-        assert!(client.upload_request(&task).await.is_err());
+        assert!(client.upload_request(&task, &[], "", "").await.is_err());
         assert!(client.task_url("../health").is_err());
         for (bytes, base64) in [(b"f".as_slice(), "Zg=="), (b"fo", "Zm8="), (b"foo", "Zm9v")] {
             assert_eq!(encode_metadata(bytes), base64);

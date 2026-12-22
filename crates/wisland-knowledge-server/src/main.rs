@@ -1,7 +1,4 @@
-mod model;
-mod preview;
 mod queue;
-mod taxonomy;
 #[cfg(test)]
 mod tests;
 
@@ -22,11 +19,15 @@ use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use uuid::Uuid;
+use wisland_knowledge::pipeline::{
+    PipelineJob,
+    model::{Failure, LlmModel},
+};
 
 struct Service {
     database: PathBuf,
     token: String,
-    model: model::Model,
+    model: LlmModel,
     wake: Notify,
 }
 type Shared = Arc<Service>;
@@ -48,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(PathBuf::from)
             .unwrap_or_else(|| "data/knowledge-api.sqlite3".into()),
         token,
-        model: model::Model::from_env()?,
+        model: LlmModel::from_env()?,
         wake: Notify::new(),
     });
     let listener = tokio::net::TcpListener::bind(
@@ -87,7 +88,8 @@ async fn health(State(s): State<Shared>) -> Reply {
     .await?;
     Ok(Json(json!({
         "status":"ok", "api_version":4, "source_with_notes":true,
-        "default_mode":"index","processing_modes":["index","deep"],"engine":"rust"
+        "default_mode":"index","processing_modes":["index","deep"],"engine":"rust",
+        "mineru_enabled": s.model.mineru.is_enabled()
     })))
 }
 
@@ -136,9 +138,9 @@ impl Service {
             db.busy_timeout(Duration::from_secs(5))?;
             f(db)
         })
-            .await
-            .map_err(|_| INTERNAL)?
-            .map_err(|_| INTERNAL)
+        .await
+        .map_err(|_| INTERNAL)?
+        .map_err(|_| INTERNAL)
     }
 }
 
@@ -289,15 +291,6 @@ async fn command(State(s): State<Shared>, Path((id, action)): Path<(String, Stri
     Ok(Json(reply))
 }
 
-struct Job {
-    id: String,
-    kind: String,
-    name: String,
-    meta: Value,
-    source: Vec<u8>,
-    deep: bool,
-}
-
 async fn worker(s: Shared) {
     let mut maintenance = tokio::time::Instant::now();
     loop {
@@ -314,9 +307,35 @@ async fn worker(s: Shared) {
         };
         let key = job.id.clone();
         let controller = s.clone();
-        let outcome = tokio::spawn(async move { controller.model.process(job, &controller).await })
-            .await
-            .unwrap_or(Err(model::Failure::Permanent("解析异常，请核对原件")));
+        let outcome = tokio::spawn(async move {
+            let check_id = job.id.clone();
+            let svc = controller.clone();
+            controller
+                .model
+                .process(job, move || {
+                    let check_id = check_id.clone();
+                    let svc = svc.clone();
+                    async move {
+                        let active: bool = svc
+                            .query(move |db| {
+                                db.query_row(
+                                    "SELECT state='processing' FROM jobs WHERE id=?",
+                                    [check_id],
+                                    |r| r.get(0),
+                                )
+                            })
+                            .await
+                            .map_err(|_| Failure::Transient("无法确认任务状态"))?;
+                        if !active {
+                            return Err(Failure::Permanent("任务已取消"));
+                        }
+                        Ok(())
+                    }
+                })
+                .await
+        })
+        .await
+        .unwrap_or(Err(Failure::Permanent("解析异常，请核对原件")));
         let outcome = outcome.map(|v| v.to_string());
         loop {
             let id = key.clone();

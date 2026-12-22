@@ -68,6 +68,7 @@ macro_rules! task_states {
 task_states! {
     Queued => "queued", "待上传";
     Uploading => "uploading", "正在上传";
+    LocalProcessing => "local_processing", "本机 AI 整理中";
     Remote => "remote", "云端处理中";
     Received => "received", "待写入";
     Done => "done", "已入库";

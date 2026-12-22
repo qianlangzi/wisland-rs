@@ -21,7 +21,8 @@ use wisland_win32::{
 use crate::frame_loop::AppState;
 use crate::home_state;
 use crate::input::page_content_height;
-use crate::knowledge_capture::{self, sync_queue};
+use crate::knowledge_capture::sync_queue;
+use crate::knowledge_config::{self, KnowledgeMode};
 use crate::notifications;
 use crate::placement::Placement;
 use crate::settings_input;
@@ -125,7 +126,7 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
             let state = t.state;
             let tone = match state {
                 TaskState::Done => CardTone::Success,
-                TaskState::Remote | TaskState::Received => CardTone::Accent,
+                TaskState::Remote | TaskState::LocalProcessing | TaskState::Received => CardTone::Accent,
                 TaskState::Failed | TaskState::Conflict => CardTone::Danger,
                 _ => CardTone::Neutral,
             };
@@ -157,6 +158,10 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
                     "待云端取消"
                 } else if t.disposition == "local" {
                     "已保存在本机"
+                } else if t.needs_filing && matches!(state,TaskState::Done|TaskState::SourceOnly) {
+                    "待分类"
+                } else if state == TaskState::Queued {
+                    "待处理"
                 } else {
                     state.label()
                 }
@@ -168,24 +173,96 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
         .collect();
 }
 
-async fn check_knowledge_health(config: &Config) -> String {
-    let address = knowledge_capture::endpoint(config);
-    let token = config.get_str("knowledge.token").unwrap_or_default().trim();
-    if address.is_empty() || token.is_empty() {
-        return "请填写服务器地址和访问令牌".into();
-    }
-    let Ok(client) = wisland_knowledge::client::KnowledgeHttpClient::new(&address, token) else {
-        return "服务器地址无效".into();
-    };
-    match tokio::time::timeout(Duration::from_secs(10), client.health()).await {
-        Ok(Ok(health)) if matches!(health.api_version, 3 | 4) => {
-            let mode = if config.get_bool("knowledge.ssh_enabled") == Some(true) { "SSH" } else { "直连" };
-            let vault = PathBuf::from(expand_env_vars(config.get_str("knowledge.vault").unwrap_or_default()));
-            let status = if vault.join(".obsidian").is_dir() { "已找到仓库" } else { "请选择 Obsidian 仓库" };
-            format!("{mode} · API v{} · {status}", health.api_version)
+pub(crate) fn sync_knowledge_hint(config: &Config, expanded: &mut ExpandedRenderState) {
+    let vault = knowledge_config::vault_dir(config);
+    let vault_ok = vault.as_deref().is_some_and(|p| p.is_dir());
+    expanded.knowledge_is_obsidian = vault
+        .as_deref()
+        .is_some_and(wisland_knowledge::is_obsidian_vault);
+    let mode = knowledge_config::mode(config);
+    let local_archive = config.get_bool("knowledge.local_archive").unwrap_or(true);
+    // Deliberately choosing capture-only is a complete setup.
+    let hint = if mode == KnowledgeMode::Local && !local_archive {
+        expanded.knowledge_banner=None;
+        return;
+    } else if !vault_ok {
+        match mode {
+            KnowledgeMode::Local => "未选输出目录 · 材料暂存在本机，点此选择 Obsidian 或普通文件夹",
+            _ => "尚未选择输出目录（支持 Obsidian 或任意文件夹），点击完成配置",
         }
-        Ok(Ok(_)) => "服务版本不匹配".into(),
-        _ => "连接失败，请检查地址、令牌和 SSH 隧道".into(),
+    } else if mode == KnowledgeMode::Direct && knowledge_config::build_llm_model(config).is_err() {
+        "请检查模型地址、名称、密钥及 MinerU 配置"
+    } else if matches!(mode, KnowledgeMode::Server | KnowledgeMode::Ssh)
+        && (knowledge_config::endpoint(config).is_empty()
+            || config
+                .get_str("knowledge.token")
+                .unwrap_or_default()
+                .trim()
+                .is_empty())
+    {
+        "远程知识服务尚未填写地址或访问令牌"
+    } else {
+        expanded.knowledge_banner = None;
+        return;
+    };
+    expanded.knowledge_banner = Some((hint.to_owned(), "去设置".to_owned()));
+}
+
+async fn check_knowledge_health(config: &Config) -> String {
+    let vault = knowledge_config::vault_dir(config);
+    let vault_status = match vault.as_deref() {
+        Some(path) if wisland_knowledge::is_obsidian_vault(path) => "Obsidian 仓库",
+        Some(path) if path.is_dir() => "普通 Markdown 文件夹",
+        Some(_) => "输出目录不存在",
+        None => "未选择输出目录",
+    };
+    match knowledge_config::mode(config) {
+        KnowledgeMode::Local => {
+            let archive = if config.get_bool("knowledge.local_archive").unwrap_or(true) {
+                "自动本地归档"
+            } else {
+                "仅本机暂存"
+            };
+            format!("仅本地收集 · {archive} · {vault_status}")
+        }
+        KnowledgeMode::Direct => match knowledge_config::build_llm_model(config) {
+            Ok(model) => match model.check_connection().await {
+                Ok(msg) => format!("{msg} · {vault_status}"),
+                Err(err) => err,
+            },
+            Err(err) => err,
+        },
+        mode => {
+            let address = knowledge_config::endpoint(config);
+            let token = config.get_str("knowledge.token").unwrap_or_default().trim();
+            if address.is_empty() || token.is_empty() {
+                return "请填写服务器地址和访问令牌".into();
+            }
+            let Ok(client) = wisland_knowledge::client::KnowledgeHttpClient::new(&address, token)
+            else {
+                return "服务器地址无效".into();
+            };
+            match tokio::time::timeout(Duration::from_secs(10), client.health()).await {
+                Ok(Ok(health)) if matches!(health.api_version, 3 | 4) => {
+                    let label = if mode == KnowledgeMode::Ssh {
+                        "SSH"
+                    } else {
+                        "直连"
+                    };
+                    let mineru = if health.mineru_enabled {
+                        " · MinerU 已启用"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{label} · API v{}{mineru} · {vault_status}",
+                        health.api_version
+                    )
+                }
+                Ok(Ok(_)) => "服务版本不匹配".into(),
+                _ => "连接失败，请检查地址、令牌和 SSH 隧道".into(),
+            }
+        }
     }
 }
 
@@ -1035,6 +1112,7 @@ impl AppState<'_> {
             let _ = ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
         }
         if changed("knowledge") {
+            sync_knowledge_hint(&self.config, &mut self.expanded);
             self.knowledge_sync.abort();
             let tx = self.tx.clone();
             self.knowledge_sync = self.rt.spawn(sync_queue(
@@ -1107,5 +1185,21 @@ impl AppState<'_> {
         self.dirty = true;
     }
 
+    }
+}
+
+#[cfg(test)]
+mod knowledge_hint_tests {
+    use super::*;
+
+    #[test]
+    fn intentional_capture_only_never_prompts_for_a_folder() {
+        let mut cfg = Config::default();
+        let mut view = ExpandedRenderState::default();
+        sync_knowledge_hint(&cfg, &mut view);
+        assert!(view.knowledge_banner.is_some());
+        cfg.set("knowledge.local_archive", false.into());
+        sync_knowledge_hint(&cfg, &mut view);
+        assert!(view.knowledge_banner.is_none());
     }
 }

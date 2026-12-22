@@ -319,7 +319,27 @@
     "body_chars": 120
   },
   "knowledge": {
+    "mode": "local_only",
     "vault": "",
+    "layout": "simple",
+    "inbox": "",
+    "attachments": "",
+    "index": "",
+    "template": "",
+    "folders": [],
+    "link_history": false,
+    "remember": false,
+    "local_archive": true,
+    "profile": "general",
+    "categories": [],
+    "custom_prompt": "",
+    "llm_base": "https://api.deepseek.com",
+    "llm_model": "deepseek-chat",
+    "llm_key": "",
+    "speech_model": "",
+    "mineru_mode": "off",
+    "mineru_api_url": "",
+    "mineru_token": "",
     "server_url": "",
     "token": "",
     "max_upload_mb": 256,
@@ -332,7 +352,7 @@
     "ssh_user": "",
     "ssh_port": 22,
     "ssh_local_port": 18767,
-    "ssh_remote_port": 8766,
+    "ssh_remote_port": 8767,
     "ssh_key": ""
   }
 }

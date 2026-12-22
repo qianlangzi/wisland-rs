@@ -14,8 +14,9 @@ use uuid::Uuid;
 pub(crate) mod navigation;
 
 use crate::{
-    INTERVIEW_FOLDER, KnowledgeError, KnowledgeTask,
+    KnowledgeError, KnowledgeTask,
     files::{StagedFile, fold, hash_reader, safe_name},
+    vault::{VaultConfig, is_obsidian_vault},
     wire_json,
 };
 
@@ -36,12 +37,35 @@ pub fn write_note(
     points: &[String],
     folder: &str,
 ) -> Result<NoteWriteResult, KnowledgeError> {
+    write_note_with_config(
+        vault_dir,
+        task,
+        title,
+        summary,
+        points,
+        folder,
+        &VaultConfig::default(),
+    )
+}
+
+pub fn write_note_with_config(
+    vault_dir: &Path,
+    task: &KnowledgeTask,
+    title: &str,
+    summary: &str,
+    points: &[String],
+    folder: &str,
+    vault_cfg: &VaultConfig,
+) -> Result<NoteWriteResult, KnowledgeError> {
     let root = fs::canonicalize(vault_dir)?;
-    if !root.join(".obsidian").is_dir() {
+    if !root.is_dir() {
         return Err(KnowledgeError::InvalidInput(
-            "select an Obsidian vault containing .obsidian",
+            "select an existing knowledge directory",
         ));
     }
+    let is_obsidian = is_obsidian_vault(&root);
+    let index_path = vault_cfg.index_path();
+    let attachment_folder = vault_cfg.attachment_folder();
     if task.disposition != "active" {
         return Err(KnowledgeError::InvalidInput(
             "only active tasks can write notes",
@@ -95,13 +119,19 @@ pub fn write_note(
             let source_hash = hash_reader(File::open(&task.path)?)?;
             choose_path(
                 &root,
-                "05 Resources/Attachments",
+                attachment_folder,
                 &safe_name(&format!("{title}-原始材料"), 32),
                 &suffix,
                 &HashSet::new(),
                 |candidate| Ok(hash_reader(File::open(candidate)?)? == source_hash),
             )?
         }
+    };
+    let targets = NoteLinks {
+        attachment: &attachment,
+        note_path: &note_path,
+        index_path,
+        is_obsidian,
     };
     let mut siblings = Vec::new();
     let content = if task.interview_mode && result["status"] == "processed" {
@@ -118,11 +148,20 @@ pub fn write_note(
             let key = format!("{}:{question}", task.id);
             let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes()).to_string();
             let name = safe_name(&question.replace('?', "？"), 100);
-            let path = capture_path(&root, INTERVIEW_FOLDER, &name, &id, &reserved)?;
+            let path = capture_path(&root, folder, &name, &id, &reserved)?;
             reserved.insert(fold(&path));
             if optional_file(&vault_path(&root, &path)?)?.is_none() {
-                let body =
-                    render_question(task, &result, &id, question, &attachment, [&note_path[..]])?;
+                let body = render_question(
+                    task,
+                    &result,
+                    &id,
+                    question,
+                    NoteLinks {
+                        note_path: &path,
+                        ..targets
+                    },
+                    [&note_path[..]],
+                )?;
                 siblings.push((path.clone(), body));
             }
             related.push(path);
@@ -134,9 +173,22 @@ pub fn write_note(
                 .flatten()
                 .filter_map(|item| item["path"].as_str()),
         );
-        render_question(task, &result, &task.id, title, &attachment, links)?
+        render_question(task, &result, &task.id, title, targets, links)?
     } else {
-        render_note(task, title, summary, points, &attachment, &result)?
+        let template = if vault_cfg.options.template.is_empty() {
+            None
+        } else {
+            Some(crate::template::read(&root, &vault_cfg.options.template)?)
+        };
+        render_note(
+            task,
+            title,
+            summary,
+            points,
+            targets,
+            &result,
+            template.as_deref(),
+        )?
     };
     let checksum = format!("{:x}", Sha256::digest(content.as_bytes()));
     if let Some(existing) = &existing_hash
@@ -202,7 +254,7 @@ fn make_parent(root: &Path, relative: &str) -> Result<PathBuf, KnowledgeError> {
     Ok(directory.to_owned())
 }
 
-fn vault_path(root: &Path, relative: &str) -> Result<PathBuf, KnowledgeError> {
+pub(crate) fn vault_path(root: &Path, relative: &str) -> Result<PathBuf, KnowledgeError> {
     let relative = Path::new(relative);
     let unsafe_path = || KnowledgeError::UnsafePath(relative.to_owned());
     let mut target = root.to_owned();
@@ -313,12 +365,64 @@ fn field<'a>(result: &'a Value, key: &str) -> &'a str {
     result[key].as_str().unwrap_or_default()
 }
 
+#[derive(Clone, Copy)]
+struct NoteLinks<'a> {
+    attachment: &'a str,
+    note_path: &'a str,
+    index_path: &'a str,
+    is_obsidian: bool,
+}
+
+impl NoteLinks<'_> {
+    fn attachment_link(self, image: bool) -> String {
+        let prefix = if image { "!" } else { "" };
+        let path = self.attachment;
+        if self.is_obsidian {
+            format!("{prefix}[[{path}]]")
+        } else {
+            let label = Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("原始材料");
+            format!(
+                "{prefix}[{label}]({})",
+                relative_md_link(self.note_path, path)
+            )
+        }
+    }
+    fn note(self, stem: &str, title: &str) -> String {
+        if self.is_obsidian {
+            if title.is_empty() {
+                format!("[[{stem}]]")
+            } else {
+                format!("[[{stem}|{title}]]")
+            }
+        } else {
+            let label = if title.is_empty() {
+                Path::new(stem)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(stem)
+            } else {
+                title
+            };
+            format!(
+                "[{label}]({})",
+                relative_md_link(self.note_path, &format!("{stem}.md"))
+            )
+        }
+    }
+    fn append_index(self, content: &mut String) {
+        navigation::append_link(content, self.index_path, self.note_path, self.is_obsidian);
+    }
+}
+
 fn render_question<'a>(
     task: &KnowledgeTask,
     result: &Value,
     id: &str,
     title: &str,
-    attachment: &str,
+    targets: NoteLinks<'_>,
     links: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, KnowledgeError> {
     let mut tags = vec!["面试"];
@@ -348,15 +452,15 @@ fn render_question<'a>(
         .into_iter()
         .filter_map(wiki_path)
         .filter(|link| seen.insert(*link))
-        .map(|link| format!("- [[{link}]]"))
+        .map(|link| format!("- {}", targets.note(link, "")))
         .collect::<Vec<_>>()
         .join("\n");
     section(&mut content, "相关题目与资料", &related);
     if result["wisland_index"] == true {
-        navigation::append_link(&mut content);
+        targets.append_index(&mut content);
     }
-    let prefix = if task.kind == "image" { "!" } else { "" };
-    content.push_str(&format!("## 原始材料\n\n{prefix}[[{attachment}]]\n"));
+    let link = targets.attachment_link(task.kind == "image");
+    content.push_str(&format!("## 原始材料\n\n{link}\n"));
     let source = field(result, "source_url");
     if !source.is_empty() {
         content.push_str(&format!("\n来源：<{source}>\n"));
@@ -369,8 +473,9 @@ fn render_note(
     title: &str,
     summary: &str,
     points: &[String],
-    attachment: &str,
+    targets: NoteLinks<'_>,
     result: &Value,
+    template: Option<&str>,
 ) -> Result<String, KnowledgeError> {
     let created = Local
         .timestamp_opt(task.created.floor() as i64, 0)
@@ -398,10 +503,7 @@ fn render_note(
         })
         .filter(|tag| seen.insert(tag.clone()))
         .collect();
-    let link = format!(
-        "{}[[{attachment}]]",
-        if task.kind == "image" { "!" } else { "" }
-    );
+    let link = targets.attachment_link(task.kind == "image");
     let source = field(result, "source_url");
     let index_only = result["index_only"].as_bool().unwrap_or(false);
     let mut content = String::from("---\n");
@@ -424,7 +526,10 @@ fn render_note(
     ] {
         content.push_str(&format!("{key}: {}\n", wire_json::to_string(&value)?));
     }
-    let heading = if index_only {
+    let local_archive = result["local_archive"] == true;
+    let heading = if local_archive {
+        "本地归档，未调用 AI。"
+    } else if index_only {
         "AI 资料索引，原件保留；阅读范围见下。"
     } else {
         "AI 整理草稿，请结合原始材料核对。"
@@ -450,10 +555,12 @@ fn render_note(
             "> 标签或说明在上传后更新，本次 AI 结果未使用这些新修改；可在知识页重新整理。\n\n",
         );
     }
-    append_references(&mut content, result);
+    let links_start = content.len();
+    append_references(&mut content, result, targets);
     if result["wisland_index"] == true {
-        navigation::append_link(&mut content);
+        targets.append_index(&mut content);
     }
+    let links_end = content.len();
     section(
         &mut content,
         "摘要",
@@ -472,9 +579,12 @@ fn render_note(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    section(&mut content, "关键点", &bullets);
+    if !local_archive {
+        section(&mut content, "关键点", &bullets);
+    }
+    let mut original = String::new();
     if !index_only {
-        let mut original = field(result, "original").to_owned();
+        original = field(result, "original").to_owned();
         if task.kind == "text" || (task.kind == "url" && original.is_empty()) {
             original =
                 if let Some(edited) = task.edited_body.as_ref().filter(|_| task.kind == "text") {
@@ -525,6 +635,28 @@ fn render_note(
     if !field(result, "warning").is_empty() {
         content.push_str(&format!("## 处理说明\n\n{}\n", field(result, "warning")));
     }
+    if let Some(template) = template {
+        let mut notes = task.instructions.clone();
+        if (index_only || task.kind != "text")
+            && let Some(edited) = &task.edited_body
+        {
+            section(&mut notes, "我补充的正文", edited);
+        }
+        let fields = [
+            ("{{title}}", title),
+            ("{{date}}", &created[..10]),
+            ("{{summary}}", summary),
+            ("{{tags}}", &wire_json::to_string(&tags)?),
+            ("{{points}}", bullets.as_str()),
+            ("{{attachment}}", link.as_str()),
+            ("{{links}}", &content[links_start..links_end]),
+            ("{{category}}", field(result, "category")),
+            ("{{notes}}", &notes),
+            ("{{original}}", &original),
+            ("{{source_url}}", source),
+        ];
+        return crate::template::render(template, &task.id, &fields);
+    }
     Ok(content)
 }
 
@@ -539,19 +671,48 @@ fn wiki_path(path: &str) -> Option<&str> {
         .then(|| path.strip_suffix(".md").unwrap_or(path))
 }
 
-fn append_references(content: &mut String, result: &Value) {
+pub(crate) fn relative_md_link(from_file: &str, target: &str) -> String {
+    let from_norm = from_file.replace('\\', "/");
+    let from_dir: Vec<&str> = from_norm
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.split('/').filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let target_norm = target.replace('\\', "/");
+    let to_parts: Vec<&str> = target_norm.split('/').filter(|s| !s.is_empty()).collect();
+    let common = from_dir
+        .iter()
+        .zip(to_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts = Vec::new();
+    for _ in common..from_dir.len() {
+        parts.push("..".to_owned());
+    }
+    for seg in &to_parts[common..] {
+        parts.push(
+            seg.replace('%', "%25")
+                .replace(' ', "%20")
+                .replace('(', "%28")
+                .replace(')', "%29")
+                .replace('#', "%23"),
+        );
+    }
+    parts.join("/")
+}
+
+fn append_references(content: &mut String, result: &Value, targets: NoteLinks<'_>) {
     let sources = result["source_notes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(wiki_path)
-        .map(|path| format!("- [[{path}]]"))
+        .map(|path| format!("- {}", targets.note(path, "")))
         .collect::<Vec<_>>()
         .join("\n");
     section(content, "原始收集记录", &sources);
     if let Some(topic) = wiki_path(field(result, "topic_note")) {
-        section(content, "所属专题", &format!("[[{topic}]]"));
+        section(content, "所属专题", &targets.note(topic, ""));
     }
     let reviews = result["review_notes"]
         .as_array()
@@ -573,12 +734,11 @@ fn append_references(content: &mut String, result: &Value) {
                 .replace(']', "）")
                 .replace('|', "／")
                 .replace(['\n', '\r'], " ");
-            let label = if title.is_empty() {
-                String::new()
-            } else {
-                format!("|{title}")
-            };
-            Some(format!("- [[{path}{label}]]：{}", field(item, "reason")))
+            Some(format!(
+                "- {}：{}",
+                targets.note(path, &title),
+                field(item, "reason")
+            ))
         })
         .collect::<Vec<_>>()
         .join("\n");

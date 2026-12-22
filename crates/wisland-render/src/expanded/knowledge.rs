@@ -88,11 +88,23 @@ pub(super) fn layout_knowledge(
     }
 
     // Exact Clipboard-page grid geometry & proportions (margin 22/26, gap 20/18, ratio 0.82)
+    let banner_h = if state.knowledge_banner.is_some() {
+        zones.knowledge_banner_btn = Some(RectF {
+            x: content.x + content.w - 86.0,
+            y: content.y + 42.0,
+            w: 64.0,
+            h: 22.0,
+        });
+        40.0
+    } else {
+        zones.knowledge_banner_btn = None;
+        0.0
+    };
     let viewport = RectF {
         x: content.x,
-        y: content.y + 36.0,
+        y: content.y + 36.0 + banner_h,
         w: content.w,
-        h: (content.h - 36.0).max(0.0),
+        h: (content.h - 36.0 - banner_h).max(0.0),
     };
     zones.knowledge_viewport = Some(viewport);
 
@@ -167,7 +179,7 @@ pub(super) fn paint_knowledge_page(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
     images: &HomeImages,
-    _content: RectF,
+    content: RectF,
     zones: &ExpandedHitZones,
     palette: &Palette,
     state: &ExpandedRenderState,
@@ -341,6 +353,60 @@ pub(super) fn paint_knowledge_page(
         return;
     };
 
+    if let Some((msg, btn_label)) = &state.knowledge_banner {
+        let banner_r = RectF {
+            x: content.x + 2.0,
+            y: content.y + 36.0,
+            w: (content.w - 4.0).max(120.0),
+            h: 34.0,
+        };
+        fill_rounded(ctx, banner_r, 12.0, d2d_color(palette.card, 0.90 * alpha));
+        stroke_rr(
+            ctx,
+            banner_r,
+            12.0,
+            d2d_color(palette.on, 0.28 * alpha),
+            1.0,
+        );
+        draw_text_aligned(
+            ctx,
+            &formats.label_sm,
+            msg,
+            RectF {
+                x: banner_r.x + 12.0,
+                y: banner_r.y,
+                w: (banner_r.w - 92.0).max(60.0),
+                h: banner_r.h,
+            },
+            text2,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        if let Some(btn_r) = zones.knowledge_banner_btn {
+            let hov = state.hover_pos.is_some_and(|p| contains(btn_r, p));
+            fill_rounded(
+                ctx,
+                btn_r,
+                11.0,
+                d2d_color(
+                    if hov { palette.on } else { palette.track },
+                    (if hov { 0.92 } else { 1.0 }) * alpha,
+                ),
+            );
+            draw_text_aligned(
+                ctx,
+                &formats.label_sm,
+                btn_label,
+                btn_r,
+                if hov {
+                    d2d_color(Rgba::rgb(0xffffff), alpha)
+                } else {
+                    text1
+                },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+
     if state.knowledge_cards.is_empty() {
         draw_text_aligned(
             ctx,
@@ -491,7 +557,15 @@ pub(super) fn paint_knowledge_page(
             draw_text_aligned(
                 ctx,
                 &formats.label_sm,
-                if hovered { "↗ Obsidian" } else { &card.state_label },
+                if hovered {
+                    if state.knowledge_is_obsidian {
+                        "↗ Obsidian"
+                    } else {
+                        "↗ 打开"
+                    }
+                } else {
+                    &card.state_label
+                },
                 RectF {
                     x: r.x + r.w - 78.0,
                     y: r.y + r.h - 34.0,

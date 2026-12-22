@@ -57,7 +57,8 @@ pub use system::{
 };
 pub use duration_dialog::prompt_duration;
 pub use text_dialog::{
-    pick_open_file, pick_open_files, prompt_list, prompt_secret, prompt_text, view_text,
+    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_list, prompt_secret, prompt_text,
+    view_text,
 };
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
