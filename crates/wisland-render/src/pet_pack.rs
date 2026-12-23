@@ -8,12 +8,13 @@
 //!
 //! The built-in `"classic"` vector expressions remain the zero-asset default preset.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -29,6 +30,11 @@ use wisland_core::shape::RectF;
 use crate::compact::TextFormats;
 use crate::d2d::make_linear_gradient;
 use crate::home_view::PetFace;
+
+// A colon cannot occur in a local Windows folder name. Local packs named
+// "侧眸" keep their own identity and remain editable.
+pub const BUILTIN_GAZE_ID: &str = "builtin:gaze";
+const BUILTIN_GAZE: &[u8] = include_bytes!("../../../assets/pet_packs/gaze/gaze.wisp");
 
 const WISP_MAGIC: &[u8; 8] = b"WISGAZE1";
 const WISP_W: usize = 384;
@@ -51,7 +57,12 @@ pub enum PetFitMode {
 
 impl PetFitMode {
     pub fn parse(raw: Option<&str>) -> Self {
-        match raw.unwrap_or("stretch").trim().to_ascii_lowercase().as_str() {
+        match raw
+            .unwrap_or("stretch")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "cover" => Self::Cover,
             "contain" => Self::Contain,
             _ => Self::Stretch,
@@ -81,8 +92,13 @@ pub struct PetPackInfo {
 }
 
 enum LoadedPack {
-    Wisp { bytes: Vec<u8>, count: usize },
-    Images { paths: Vec<PathBuf> },
+    Wisp {
+        bytes: Cow<'static, [u8]>,
+        count: usize,
+    },
+    Images {
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl LoadedPack {
@@ -243,9 +259,20 @@ fn find_folder_wisp(dir: &Path) -> Option<(PathBuf, usize)> {
     None
 }
 
-/// Discovers all valid local expression packs in `data/pet_packs/`.
+/// The embedded pack is always available, including on a fresh installation.
 pub fn list_packs() -> Vec<PetPackInfo> {
-    list_packs_in(&pet_packs_dir())
+    let mut packs = list_packs_in(&pet_packs_dir());
+    if let Some(frame_count) = validate_wisp_bytes(BUILTIN_GAZE) {
+        packs.insert(
+            0,
+            PetPackInfo {
+                id: BUILTIN_GAZE_ID.to_owned(),
+                frame_count,
+                kind: PetPackKind::Wisp,
+            },
+        );
+    }
+    packs
 }
 
 pub fn list_packs_in(dir: &Path) -> Vec<PetPackInfo> {
@@ -306,7 +333,7 @@ pub fn list_packs_in(dir: &Path) -> Vec<PetPackInfo> {
             });
         }
     }
-    packs.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    packs.sort_by_key(|pack| pack.id.to_lowercase());
     packs
 }
 
@@ -318,7 +345,7 @@ fn is_safe_pack_id(pack_id: &str) -> bool {
         && !pack_id.contains(':')
 }
 
-/// Loads the requested pack from `data/pet_packs/` into active memory.
+/// Loads either an embedded preset or a user pack.
 /// Returns `(frame_count, generation)`. `frame_count == 0` selects the classic vector preset.
 pub fn load_active_pack(pack_id: &str) -> (usize, u64) {
     load_active_pack_from(&pet_packs_dir(), pack_id)
@@ -326,40 +353,40 @@ pub fn load_active_pack(pack_id: &str) -> (usize, u64) {
 
 pub fn load_active_pack_from(dir: &Path, pack_id: &str) -> (usize, u64) {
     let trimmed = pack_id.trim();
-    let loaded = if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("classic")
-        || !is_safe_pack_id(trimmed)
-    {
+    let loaded = if trimmed == BUILTIN_GAZE_ID {
+        load_wisp(Cow::Borrowed(BUILTIN_GAZE))
+    } else if trimmed.eq_ignore_ascii_case("classic") || !is_safe_pack_id(trimmed) {
         None
     } else {
-        let folder = dir.join(trimmed);
-        if folder.is_dir() {
-            if let Some((wisp_path, _)) = find_folder_wisp(&folder) {
-                fs::read(&wisp_path).ok().and_then(|bytes| {
-                    let count = validate_wisp_bytes(&bytes)?;
-                    Some(LoadedPack::Wisp { bytes, count })
-                })
-            } else {
-                let paths = collect_folder_images(&folder);
-                (!paths.is_empty()).then_some(LoadedPack::Images { paths })
-            }
-        } else {
-            let wisp_file = dir.join(format!("{trimmed}.wisp"));
-            if wisp_file.is_file() {
-                fs::read(&wisp_file).ok().and_then(|bytes| {
-                    let count = validate_wisp_bytes(&bytes)?;
-                    Some(LoadedPack::Wisp { bytes, count })
-                })
-            } else {
-                None
-            }
-        }
+        load_local_pack(dir, trimmed)
     };
     let count = loaded.as_ref().map_or(0, LoadedPack::frame_count);
     let mut guard = ACTIVE.write().unwrap_or_else(|e| e.into_inner());
     guard.generation = guard.generation.wrapping_add(1).max(1);
     guard.pack = loaded;
     (count, guard.generation)
+}
+
+fn load_wisp(bytes: Cow<'static, [u8]>) -> Option<LoadedPack> {
+    let count = validate_wisp_bytes(&bytes)?;
+    Some(LoadedPack::Wisp { bytes, count })
+}
+
+fn load_local_pack(dir: &Path, id: &str) -> Option<LoadedPack> {
+    let folder = dir.join(id);
+    let file = if folder.is_dir() {
+        if let Some((path, _)) = find_folder_wisp(&folder) {
+            path
+        } else {
+            let paths = collect_folder_images(&folder);
+            return (!paths.is_empty()).then_some(LoadedPack::Images { paths });
+        }
+    } else {
+        let path = dir.join(format!("{id}.wisp"));
+        inspect_wisp_file(&path)?;
+        path
+    };
+    load_wisp(Cow::Owned(fs::read(file).ok()?))
 }
 
 fn wisp_layers(bytes: &[u8], count: usize, index: usize) -> (&[u8], &[u8]) {
@@ -371,7 +398,7 @@ fn render_wisp(bytes: &[u8], count: usize, index: usize, gaze: (f32, f32), out: 
     let (base, tex) = wisp_layers(bytes, count, index);
     out.clear();
     out.extend_from_slice(base);
-    for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let cover = tex[i * 4 + 3];
         if cover == 0 {
             continue;
@@ -438,9 +465,10 @@ fn resolve_bitmap(
         LoadedPack::Wisp { bytes, count } => {
             let frame = frame % *count;
             CACHE.with_borrow_mut(|slot| {
-                if let Some(cache) = slot.as_mut().filter(|c| {
-                    c.owner == owner && c.generation == generation && c.is_wisp
-                }) {
+                if let Some(cache) = slot
+                    .as_mut()
+                    .filter(|c| c.owner == owner && c.generation == generation && c.is_wisp)
+                {
                     if cache.frame != frame || cache.q_look != q_look {
                         render_wisp(bytes, *count, frame, look, &mut cache.pixels);
                         unsafe {
@@ -481,10 +509,7 @@ fn resolve_bitmap(
             let frame = frame % paths.len();
             CACHE.with_borrow_mut(|slot| {
                 if let Some(cache) = slot.as_ref().filter(|c| {
-                    c.owner == owner
-                        && c.generation == generation
-                        && !c.is_wisp
-                        && c.frame == frame
+                    c.owner == owner && c.generation == generation && !c.is_wisp && c.frame == frame
                 }) {
                     return Some((cache.bitmap.clone(), false));
                 }
@@ -806,15 +831,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn built_in_gaze_is_available_without_local_data_and_tracks_the_cursor() {
+        let packs = list_packs();
+        assert_eq!(packs[0].id, BUILTIN_GAZE_ID);
+        assert_eq!(packs[0].frame_count, 10);
+        assert!(!is_safe_pack_id(BUILTIN_GAZE_ID));
+        let missing = std::env::temp_dir().join(format!("wisland_no_packs_{}", std::process::id()));
+        assert_eq!(load_active_pack_from(&missing, BUILTIN_GAZE_ID).0, 10);
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for frame in 0..10 {
+            render_wisp(BUILTIN_GAZE, 10, frame, (-1.0, 0.0), &mut left);
+            render_wisp(BUILTIN_GAZE, 10, frame, (1.0, 0.0), &mut right);
+            assert_eq!(left.len(), WISP_PLANE);
+            assert!(left != right, "frame {frame} has no gaze response");
+        }
+    }
+
+    #[test]
     fn natural_sorting_orders_numbered_images_intuitively() {
         let mut names = ["10.png", "2.png", "1.png", "face_12.png", "face_3.png"];
         names.sort_by_key(|n| natural_key(n));
-        assert_eq!(names, ["1.png", "2.png", "10.png", "face_3.png", "face_12.png"]);
+        assert_eq!(
+            names,
+            ["1.png", "2.png", "10.png", "face_3.png", "face_12.png"]
+        );
     }
 
     #[test]
     fn list_and_load_image_folder_and_reject_unsafe_ids() {
-        let dir = std::env::temp_dir().join(format!("wisland_pet_pack_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wisland_pet_pack_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let pack_dir = dir.join("cute_cats");
         fs::create_dir_all(&pack_dir).unwrap();
@@ -840,11 +886,19 @@ mod tests {
 
     #[test]
     fn stretch_fills_full_compact_capsule_bounds() {
-        let bounds = RectF { x: 10.0, y: 0.0, w: 150.0, h: 34.0 };
+        let bounds = RectF {
+            x: 10.0,
+            y: 0.0,
+            w: 150.0,
+            h: 34.0,
+        };
         let (clip, dest, src) = compute_rects(
             PetFitMode::Stretch,
             bounds,
-            D2D_SIZE_F { width: 384.0, height: 210.0 },
+            D2D_SIZE_F {
+                width: 384.0,
+                height: 210.0,
+            },
             0.0,
             (0.0, 0.0),
             true,

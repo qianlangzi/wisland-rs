@@ -873,7 +873,7 @@ fn description(key: &str) -> &'static str {
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",
-        "island.pet_pack" => "收起态和主页共用。可在内置原版表情和本地自定义表情包之间随时切换。",
+        "island.pet_pack" => "收起态和主页共用。可选内置原版表情、侧眸追视包或本地自定义表情包。",
         "island.pet_fit" => "自定义表情图片在灵动岛胶囊和主页卡片里的显示方式，默认拉伸铺满。",
         "island.pet_cycle_s" => "多图表情包默认每 10 秒切换一张，点击也会立即换下一张；填 0 仅手动切换。",
         "!pet_pack_manage" => "直接选图片制作新表情包、追加图片、导入 .wisp 追视包，或打开目录手动替换。",
@@ -1809,6 +1809,18 @@ fn edit_mail(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String> {
     Ok(())
 }
 
+fn pack_description(info: &wisland_render::pet_pack::PetPackInfo) -> String {
+    use wisland_render::pet_pack::{BUILTIN_GAZE_ID, PetPackKind};
+    if info.id == BUILTIN_GAZE_ID {
+        return format!("侧眸（内置追视包 · {} 张）", info.frame_count);
+    }
+    let kind = match info.kind {
+        PetPackKind::Wisp => " · 追视包",
+        PetPackKind::Images => "",
+    };
+    format!("{}（{} 张{kind}）", info.id, info.frame_count)
+}
+
 fn pet_pack_label(selected: &str) -> String {
     let trimmed = selected.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("classic") {
@@ -1816,11 +1828,7 @@ fn pet_pack_label(selected: &str) -> String {
     }
     let packs = wisland_render::pet_pack::list_packs();
     if let Some(info) = packs.iter().find(|p| p.id == trimmed) {
-        let kind = match info.kind {
-            wisland_render::pet_pack::PetPackKind::Wisp => " · 追视包",
-            wisland_render::pet_pack::PetPackKind::Images => "",
-        };
-        format!("{}（{} 张{kind}）", info.id, info.frame_count)
+        pack_description(info)
     } else {
         format!("{trimmed}（未找到，将使用原版）")
     }
@@ -1840,11 +1848,7 @@ fn choose_pet_pack(owner: &IslandWindow, cfg: &mut Config) {
     )];
     for info in packs {
         let mark = if current == info.id { "✓" } else { "○" };
-        let kind = match info.kind {
-            wisland_render::pet_pack::PetPackKind::Wisp => " · 追视包",
-            wisland_render::pet_pack::PetPackKind::Images => "",
-        };
-        labels.push(format!("{mark}  {}（{} 张{kind}）", info.id, info.frame_count));
+        labels.push(format!("{mark}  {}", pack_description(&info)));
         ids.push(info.id);
     }
     if let Some(index) = choose(owner, &labels) {
@@ -2086,6 +2090,14 @@ fn edit_compact_cycle_durations(owner: &IslandWindow, cfg: &mut Config) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_gaze_preset_cannot_be_overwritten_by_local_imports() {
+        let id = wisland_render::pet_pack::BUILTIN_GAZE_ID;
+        assert_eq!(pet_pack_label(id), "侧眸（内置追视包 · 10 张）");
+        assert!(validate_pack_name(id).is_err());
+        assert!(validate_pack_name("侧眸").is_ok());
+    }
 
     #[test]
     fn all_categories_are_populated_and_the_presets_are_selectable() {
