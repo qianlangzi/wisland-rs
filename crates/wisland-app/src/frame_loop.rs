@@ -652,6 +652,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) resume_until: Option<Instant>,
     pub(crate) flash_processes: BTreeMap<String, ToastApp>,
     pub(crate) last_flash_by_kind: BTreeMap<String, Instant>,
+    pub(crate) notify_deduper: notifications::NotificationDeduper,
     pub(crate) pet: home_state::PetController,
     pub(crate) pomodoro: home_state::PomodoroTimer,
     pub(crate) monitor_sampler: wisland_win32::SystemMonitorSampler,

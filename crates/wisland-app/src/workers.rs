@@ -572,12 +572,17 @@ pub(crate) fn spawn_notifications(
                 visible_popups = cur_popups;
                 first_scan = false;
                 let now_p = Instant::now();
+                for n in &notes {
+                    if n.id != 0 && n.kind != "dsh" {
+                        popup_last.insert(n.kind.clone(), now_p);
+                    }
+                }
                 notes.retain(|n| {
                     if n.id != 0 || n.kind == "dsh" {
                         return true;
                     }
                     let deduped = popup_last.get(&n.kind).is_some_and(|prev| {
-                        now_p.duration_since(*prev) < Duration::from_millis(1500)
+                        now_p.duration_since(*prev) < Duration::from_secs(8)
                     });
                     if !deduped {
                         popup_last.insert(n.kind.clone(), now_p);
@@ -1559,13 +1564,12 @@ impl AppState<'_> {
                     }
                 }
                 AsyncMsg::Notifications(notes) => {
-                    if !notes.is_empty() {
-                        self.pet.surprise(now);
-                    }
+                    let mut any_shown = false;
                     for mut note in notes {
                         if !self.message_kinds.contains(&note.kind) {
                             continue;
                         }
+                        let is_fallback = note.id == 0 && note.kind != "dsh";
                         if !self.body_preview.contains(&note.kind) && note.kind != "dsh" {
                             note.body.clear();
                         }
@@ -1582,12 +1586,26 @@ impl AppState<'_> {
                             }
                             .into();
                         }
-                        if let Some((_, _, count)) = self
-                            .expanded
-                            .m4
-                            .msg_counts
-                            .iter_mut()
-                            .find(|(kind, _, _)| kind == &note.kind)
+                        let action = self.notify_deduper.classify(
+                            &note.kind,
+                            is_fallback,
+                            &title,
+                            &note.body,
+                            now,
+                        );
+                        if action == crate::notifications::NotificationAction::Skip {
+                            continue;
+                        }
+                        any_shown = true;
+                        let upgraded =
+                            action == crate::notifications::NotificationAction::UpgradeFallback;
+                        if !upgraded
+                            && let Some((_, _, count)) = self
+                                .expanded
+                                .m4
+                                .msg_counts
+                                .iter_mut()
+                                .find(|(kind, _, _)| kind == &note.kind)
                         {
                             *count = count.saturating_add(1);
                         }
@@ -1603,26 +1621,48 @@ impl AppState<'_> {
                             progress: None,
                         });
                         if let Some(popups) = &mut self.desktop_popups {
-                            popups.show(
-                                &self.renderer,
-                                wisland_render::PopupItem::new(
-                                    note.kind.clone(),
+                            let updated = upgraded
+                                && popups.upgrade_latest(
+                                    &note.kind,
                                     title.clone(),
                                     note.body.clone(),
-                                ),
-                                now,
-                            );
+                                    now,
+                                );
+                            if !updated {
+                                popups.show(
+                                    &self.renderer,
+                                    wisland_render::PopupItem::new(
+                                        note.kind.clone(),
+                                        title.clone(),
+                                        note.body.clone(),
+                                    ),
+                                    now,
+                                );
+                            }
                         }
-                        self.expanded.m4.msg_history.insert(
-                            0,
-                            MessageHistoryRow {
-                                kind: note.kind.clone(),
-                                title,
-                                body: note.body,
-                                time_label: Local::now().format("%H:%M").to_string(),
-                            },
-                        );
-                        self.expanded.m4.msg_history.truncate(20);
+                        if upgraded
+                            && let Some(row) = self
+                                .expanded
+                                .m4
+                                .msg_history
+                                .iter_mut()
+                                .find(|row| row.kind == note.kind)
+                        {
+                            row.title = title;
+                            row.body = note.body;
+                            row.time_label = Local::now().format("%H:%M").to_string();
+                        } else {
+                            self.expanded.m4.msg_history.insert(
+                                0,
+                                MessageHistoryRow {
+                                    kind: note.kind.clone(),
+                                    title,
+                                    body: note.body,
+                                    time_label: Local::now().format("%H:%M").to_string(),
+                                },
+                            );
+                            self.expanded.m4.msg_history.truncate(20);
+                        }
                         if !self.compact.badges.contains(&note.kind) {
                             self.compact.badges.push(note.kind.clone());
                         }
@@ -1641,6 +1681,9 @@ impl AppState<'_> {
                         );
                         self.activity_until = Some(now + Duration::from_secs(4));
                         self.dirty = true;
+                    }
+                    if any_shown {
+                        self.pet.surprise(now);
                     }
                 }
                 AsyncMsg::Clash(snap) => {

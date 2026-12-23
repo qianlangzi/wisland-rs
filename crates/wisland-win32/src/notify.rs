@@ -160,6 +160,9 @@ impl WpnDbPoller {
             _ => &[],
         };
         let (sender, body) = parse_toast_xml(&String::from_utf8_lossy(payload));
+        if sender.is_empty() && body.is_empty() {
+            return None;
+        }
         Some(NotificationItem {
             id,
             kind: app.kind.clone(),
@@ -473,12 +476,19 @@ pub fn is_shell_flash_candidate(hwnd: isize) -> bool {
     }
     let h = HWND(hwnd as *mut _);
     unsafe {
-        if !IsWindow(h).as_bool() || GetForegroundWindow() == h {
+        let fg = GetForegroundWindow();
+        if !IsWindow(h).as_bool() || fg == h {
             return false;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         if (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
             return false;
+        }
+        if !fg.0.is_null() {
+            let fg_exe = exe_name_of_hwnd(fg.0 as isize);
+            if !fg_exe.is_empty() && fg_exe == exe_name_of_hwnd(hwnd) {
+                return false;
+            }
         }
     }
     true
@@ -497,7 +507,14 @@ pub fn scan_notify_popups() -> Vec<(isize, String)> {
     };
 
     const POPUP_EXES: &[&str] = &["feishu.exe", "lark.exe", "dingtalk.exe"];
-    let mut found: Vec<(isize, String)> = Vec::new();
+    struct ScanCtx {
+        fg_exe: String,
+        found: Vec<(isize, String)>,
+    }
+    let mut ctx = ScanCtx {
+        fg_exe: foreground_exe_name(),
+        found: Vec::new(),
+    };
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
@@ -536,8 +553,9 @@ pub fn scan_notify_popups() -> Vec<(isize, String)> {
             {
                 return BOOL(1);
             }
+            let ctx = &mut *(lparam.0 as *mut ScanCtx);
             let exe = exe_name_of_hwnd(hwnd.0 as isize);
-            if !POPUP_EXES.contains(&exe.as_str()) {
+            if !POPUP_EXES.contains(&exe.as_str()) || exe == ctx.fg_exe {
                 return BOOL(1);
             }
             if exe == "feishu.exe" || exe == "lark.exe" {
@@ -553,16 +571,15 @@ pub fn scan_notify_popups() -> Vec<(isize, String)> {
                     return BOOL(1);
                 }
             }
-            let out = &mut *(lparam.0 as *mut Vec<(isize, String)>);
-            out.push((hwnd.0 as isize, exe));
+            ctx.found.push((hwnd.0 as isize, exe));
             BOOL(1)
         }
     }
 
     unsafe {
-        let _ = EnumWindows(Some(enum_cb), LPARAM((&mut found as *mut Vec<_>) as isize));
+        let _ = EnumWindows(Some(enum_cb), LPARAM((&mut ctx as *mut ScanCtx) as isize));
     }
-    found
+    ctx.found
 }
 
 /// Executables that spawn a separate login window instead of focusing an existing
@@ -939,7 +956,8 @@ mod tests {
         writer.execute_batch("INSERT INTO Notification VALUES
             (2, 10, 116444736020000000, 'Toast', '<toast><text>Alice</text><text>Hello &amp; welcome</text></toast>'),
             (3, 11, 116444736030000000, 'toast', '<text>unknown app</text>'),
-            (4, 10, 116444736040000000, 'tile', '<text>not a toast</text>');")?;
+            (4, 10, 116444736040000000, 'tile', '<text>not a toast</text>'),
+            (5, 10, 116444736050000000, 'toast', '<toast></toast>');")?;
         assert_eq!(
             poller.poll(),
             vec![NotificationItem {
@@ -952,8 +970,8 @@ mod tests {
                 timestamp: 2.0,
             }]
         );
-        assert_eq!(poller.last_id, Some(4));
-        assert_eq!(poller.last_order, Some(116444736040000000));
+        assert_eq!(poller.last_id, Some(5));
+        assert_eq!(poller.last_order, Some(116444736050000000));
         assert!(poller.poll().is_empty());
         Ok(())
     }

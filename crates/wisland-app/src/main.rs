@@ -640,6 +640,7 @@ fn main() {
     let resume_until: Option<Instant> = None;
     let flash_processes = extract_flash_processes(&config);
     let last_flash_by_kind: BTreeMap<String, Instant> = BTreeMap::new();
+    let notify_deduper = notifications::NotificationDeduper::default();
     let mut pet = home_state::PetController::new(Instant::now());
     pet.configure(&config);
     let pomodoro = home_state::PomodoroTimer::default();
@@ -816,6 +817,7 @@ fn main() {
         resume_until,
         flash_processes,
         last_flash_by_kind,
+        notify_deduper,
         pet,
         pomodoro,
         monitor_sampler,

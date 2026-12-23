@@ -50,6 +50,67 @@ impl Activations {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotificationAction {
+    Show,
+    UpgradeFallback,
+    Skip,
+}
+
+#[derive(Default)]
+pub(crate) struct NotificationDeduper {
+    last_any: std::collections::BTreeMap<String, Instant>,
+    last_fallback: std::collections::BTreeMap<String, Instant>,
+    last_rich: std::collections::BTreeMap<String, (String, String, Instant)>,
+}
+
+impl NotificationDeduper {
+    const FALLBACK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(8);
+    const UPGRADE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+    const DUPLICATE_TOAST_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+    pub(crate) fn classify(
+        &mut self,
+        kind: &str,
+        is_fallback: bool,
+        title: &str,
+        body: &str,
+        now: Instant,
+    ) -> NotificationAction {
+        if is_fallback {
+            if self
+                .last_any
+                .get(kind)
+                .is_some_and(|prev| now.saturating_duration_since(*prev) < Self::FALLBACK_COOLDOWN)
+            {
+                return NotificationAction::Skip;
+            }
+            self.last_any.insert(kind.to_owned(), now);
+            self.last_fallback.insert(kind.to_owned(), now);
+            return NotificationAction::Show;
+        }
+        if self.last_rich.get(kind).is_some_and(|(t, b, prev)| {
+            t == title
+                && b == body
+                && now.saturating_duration_since(*prev) < Self::DUPLICATE_TOAST_WINDOW
+        }) {
+            return NotificationAction::Skip;
+        }
+        let upgraded = self
+            .last_fallback
+            .remove(kind)
+            .is_some_and(|prev| now.saturating_duration_since(prev) < Self::UPGRADE_WINDOW);
+        self.last_any.insert(kind.to_owned(), now);
+        self.last_rich
+            .insert(kind.to_owned(), (title.to_owned(), body.to_owned(), now));
+        if upgraded {
+            NotificationAction::UpgradeFallback
+        } else {
+            NotificationAction::Show
+        }
+    }
+}
+
 pub struct DesktopPopups {
     windows: Vec<DesktopPopup>,
     position: PopupPosition,
@@ -140,6 +201,28 @@ impl DesktopPopups {
             }
             Err(error) => tracing::warn!(%error, "could not open notification popup"),
         }
+    }
+
+    pub fn upgrade_latest(
+        &mut self,
+        kind: &str,
+        title: String,
+        body: String,
+        now: Instant,
+    ) -> bool {
+        let Some(popup) = self
+            .windows
+            .iter_mut()
+            .find(|p| !p.exiting && p.item.kind == kind)
+        else {
+            return false;
+        };
+        popup.item.title = title;
+        popup.item.body = body;
+        popup.hold_elapsed = 0.0;
+        popup.last_tick = now;
+        popup.dirty = true;
+        true
     }
 
     /// Advances all popup animations and events. Returns `true` when any popup is
@@ -328,5 +411,40 @@ mod tests {
             rx.blocking_recv(),
             Some(crate::AsyncMsg::ActivationDone(_, false))
         ));
+    }
+
+    #[test]
+    fn deduper_suppresses_cross_source_duplicates_and_upgrades_fallbacks() {
+        let mut deduper = NotificationDeduper::default();
+        let t0 = Instant::now();
+        // Flash arrives first, then popup scanner fires 800ms later -> suppressed.
+        assert_eq!(
+            deduper.classify("feishu", true, "飞书", "新消息", t0),
+            NotificationAction::Show
+        );
+        assert_eq!(
+            deduper.classify("feishu", true, "飞书", "新消息", t0 + Duration::from_millis(800)),
+            NotificationAction::Skip
+        );
+        // Real toast arrives 1.2s after flash -> upgrades existing fallback instead of doubling.
+        assert_eq!(
+            deduper.classify("feishu", false, "Alice", "Hi", t0 + Duration::from_millis(1200)),
+            NotificationAction::UpgradeFallback
+        );
+        // Duplicate identical toast within 3s -> suppressed.
+        assert_eq!(
+            deduper.classify("feishu", false, "Alice", "Hi", t0 + Duration::from_millis(2000)),
+            NotificationAction::Skip
+        );
+        // Distinct second message -> shown normally.
+        assert_eq!(
+            deduper.classify("feishu", false, "Alice", "Second", t0 + Duration::from_millis(2100)),
+            NotificationAction::Show
+        );
+        // Trailing flash/popup after a real toast -> suppressed within 8s.
+        assert_eq!(
+            deduper.classify("feishu", true, "飞书", "新消息", t0 + Duration::from_millis(4000)),
+            NotificationAction::Skip
+        );
     }
 }
