@@ -55,9 +55,11 @@ pub use system::{
     nearest_free_center, query_brightness, query_foreground_state, query_power_status,
     query_radios, set_bluetooth_enabled, set_brightness, set_wifi_enabled, wait_for_process_exit,
 };
+pub mod private_data;
+pub use text_dialog::view_text_until;
 pub use duration_dialog::prompt_duration;
 pub use text_dialog::{
-    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_list, prompt_secret, prompt_text,
+    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_fields, prompt_list, prompt_secret, prompt_text,
     view_text,
 };
 pub use tray::{TrayIcon, TrayMenuItem};

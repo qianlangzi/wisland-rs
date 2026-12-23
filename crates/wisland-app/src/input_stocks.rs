@@ -14,6 +14,14 @@ use crate::workers::{AsyncMsg, query_fund, spawn_stocks, start_research};
 impl<'a> AppState<'a> {
     pub(crate) fn handle_stocks_action(&mut self, action: StocksAction) {
         match action {
+            StocksAction::Reveal => self.toggle_investment_privacy(),
+            StocksAction::PlanPage(next) => {
+                let m = &mut self.expanded.m4;
+                m.investments.turn(m.stock_subtab, next);
+            }
+            StocksAction::PlanRow(i) => self.open_plan_row(i),
+            StocksAction::PlanTool if self.expanded.m4.stock_subtab == 1 => self.refresh_investments(),
+            StocksAction::PlanTool => self.open_original_ledger(),
             StocksAction::Subtab(sub) => {
                 self.expanded.m4.stock_subtab = sub;
             }
@@ -126,10 +134,11 @@ impl<'a> AppState<'a> {
     fn handle_stocks_action_button(&mut self) {
         match self.expanded.m4.stock_subtab {
             0 => self.prompt_add_watchlist_stock(),
+            1 if self.expanded.m4.investments.lookup => self.expanded.m4.investments.lookup = false,
             1 => self.prompt_query_fund(),
-            2 if valid_code(&self.fund_code) => self.prompt_edit_fund_ledger(),
+            2 => self.edit_plan(None),
             3 if valid_code(&self.fund_code) => self.prompt_fund_simulation(),
-            2 | 3 => {
+            3 => {
                 self.expanded.m4.stock_details[self.expanded.m4.stock_subtab - 1] =
                     vec!["请先在「基金盯盘」查询基金".into()];
             }
@@ -199,12 +208,13 @@ impl<'a> AppState<'a> {
             return;
         }
         self.fund_request_id += 1;
+        self.expanded.m4.investments.lookup = true;
         self.expanded.m4.fund_watch.status = format!("正在查询 {query}…");
         self.expanded.m4.stock_details[0] = vec![format!("正在查询 {query}…")];
         query_fund(&self.rt, self.fund_request_id, query, &self.tx);
     }
 
-    fn prompt_edit_fund_ledger(&mut self) {
+    pub(crate) fn prompt_edit_fund_ledger(&mut self) {
         let result = funds::read_ledger(&self.ledger_path).and_then(|ledger| {
             let entries = ledger.get(&self.fund_code).map_or(&[][..], Vec::as_slice);
             let caption = format!(

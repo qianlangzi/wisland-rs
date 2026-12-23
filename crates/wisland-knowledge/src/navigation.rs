@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{Connection, params};
 use std::collections::BTreeSet;
 
-const DEFAULT_INDEX: &str = "10 Knowledge Hub/Wisland 索引.md";
+use crate::vault::PARA_INDEX as DEFAULT_INDEX;
 
 pub(super) fn append_link(
     content: &mut String,

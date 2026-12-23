@@ -11,6 +11,8 @@ use crate::compact::{TextFormats, d2d_color};
 use crate::expanded::ExpandedRenderState;
 
 use super::M4PagesData;
+mod portfolio;
+pub use portfolio::{InvestmentRow, Investments, PortfolioSummary};
 use super::primitives::{draw_txt, fill_rr, is_hovered, sliding_rect, stroke_rr};
 
 #[derive(Clone, Debug)]
@@ -39,6 +41,10 @@ pub struct FundWatchView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StocksAction {
+    Reveal,
+    PlanPage(bool),
+    PlanRow(usize),
+    PlanTool,
     Subtab(usize),
     ActionBtn,
     Market(usize),
@@ -60,6 +66,7 @@ pub fn stock_market_key(idx: usize) -> &'static str {
 
 #[derive(Clone, Debug)]
 pub struct StocksLayout {
+    portfolio: Vec<(StocksAction, RectF)>,
     pub subtabs: [RectF; 5],
     pub action_btn: Option<(RectF, &'static str)>,
     pub market_tabs: Option<[RectF; 3]>,
@@ -83,7 +90,10 @@ impl StocksLayout {
             w: sub_w,
             h: 28.0,
         });
-        let action_btn = stock_action(content, data.stock_subtab);
+        let mut action_btn = stock_action(content, data.stock_subtab);
+        if data.stock_subtab == 1 && data.investments.lookup {
+            if let Some((_, label)) = &mut action_btn { *label = "返回盯盘"; }
+        }
         if data.stock_subtab == 4 {
             let has_report = !data.research_running
                 && (!data.research_summary.is_empty() || !data.research_sections.is_empty());
@@ -116,6 +126,7 @@ impl StocksLayout {
                 None
             };
             return Self {
+                portfolio: Vec::new(),
                 subtabs,
                 action_btn,
                 market_tabs: None,
@@ -131,6 +142,7 @@ impl StocksLayout {
         }
         if data.stock_subtab != 0 {
             return Self {
+                portfolio: portfolio::layout(content,data),
                 subtabs,
                 action_btn,
                 market_tabs: None,
@@ -227,6 +239,7 @@ impl StocksLayout {
         }
 
         Self {
+            portfolio: Vec::new(),
             subtabs,
             action_btn,
             market_tabs,
@@ -259,6 +272,9 @@ impl StocksLayout {
             && hit(r)
         {
             return Some(StocksAction::ResearchOpenFull);
+        }
+        for (action, rect) in &self.portfolio {
+            if hit(*rect) {return Some(action.clone());}
         }
         for (i, r) in &self.research_section_tabs {
             if hit(*r) {
@@ -423,6 +439,10 @@ fn paint_stocks_body(
     let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
     let _ = pill_fg;
 
+    if !layout.portfolio.is_empty() {
+        portfolio::paint(ctx, formats, content, palette, state, layout, alpha);
+        return;
+    }
     if state.m4.stock_subtab == 1 {
         paint_fund_watch_tab(ctx, formats, content, palette, state, alpha);
         return;
@@ -1590,7 +1610,7 @@ pub(crate) fn stock_action(content: RectF, tab: usize) -> Option<(RectF, &'stati
     let label = match tab {
         0 => "+ 添加",
         1 => "查基金",
-        2 => "记一笔",
+        2 => "+ 建策略",
         3 => "运行模拟",
         4 => "生成研报",
         _ => return None,

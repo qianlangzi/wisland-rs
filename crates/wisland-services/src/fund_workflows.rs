@@ -182,7 +182,13 @@ pub async fn simulate(code: &str, request: SimulationRequest) -> Result<Simulati
     {
         return Err("请检查基金代码、日期、金额和费率".into());
     }
-    let response = async {
+    let response = history_source(code).await?;
+    let points = parse_nav_history(&response, code, &request)?;
+    compare(&points, &request)
+}
+
+async fn history_source(code: &str) -> Result<String, String> {
+    async {
         client()?
             .get(format!(
                 "https://fund.eastmoney.com/pingzhongdata/{code}.js"
@@ -194,16 +200,10 @@ pub async fn simulate(code: &str, request: SimulationRequest) -> Result<Simulati
             .await
     }
     .await
-    .map_err(|_| "历史净值获取失败，请稍后重试")?;
-    let points = parse_nav_history(&response, code, &request)?;
-    compare(&points, &request)
+    .map_err(|_| "历史净值获取失败，请稍后重试".into())
 }
 
-fn parse_nav_history(
-    source: &str,
-    code: &str,
-    request: &SimulationRequest,
-) -> Result<Vec<(NaiveDate, f64)>, String> {
+fn history_rows(source: &str, code: &str) -> Result<(String, BTreeMap<NaiveDate, Value>), String> {
     // Parse the JSON values assigned by the historical data response.
     let assignment = |key: &str| {
         let (_, tail) = source.split_once(key)?;
@@ -218,19 +218,46 @@ fn parse_nav_history(
     }
     let data = assignment("var Data_netWorthTrend").ok_or("基金暂无历史净值")?;
     let mut rows = BTreeMap::new();
-    for row in data.as_array().ok_or("历史净值格式无效")? {
+    let Value::Array(data) = data else {
+        return Err("历史净值格式无效".into());
+    };
+    for row in data {
         let stamp = row["x"].as_i64().ok_or("历史净值日期无效")?;
         let date = DateTime::from_timestamp_millis(stamp.saturating_add(8 * 3_600_000))
             .ok_or("历史净值日期无效")?
             .date_naive();
-        if (request.start..=request.end).contains(&date) {
-            rows.insert(date, row);
+        if rows.insert(date, row).is_some() {
+            return Err("历史净值日期重复".into());
         }
     }
+    let name = assignment("var fS_name")
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    Ok((name, rows))
+}
+
+pub(crate) async fn raw_history(
+    code: &str,
+) -> Result<(String, BTreeMap<NaiveDate, Value>), String> {
+    if !valid_code(code) {
+        return Err("基金代码无效".into());
+    }
+    history_rows(&history_source(code).await?, code)
+}
+
+fn parse_nav_history(
+    source: &str,
+    code: &str,
+    request: &SimulationRequest,
+) -> Result<Vec<(NaiveDate, f64)>, String> {
+    let (_, rows) = history_rows(source, code)?;
     let mut scale = 1.0;
     let mut previous: Option<f64> = None;
     let mut points = Vec::new();
-    for (date, row) in rows {
+    for (date, row) in rows
+        .into_iter()
+        .filter(|(d, _)| (request.start..=request.end).contains(d))
+    {
         let nav = number(&row["y"])
             .filter(|value| *value > 0.0)
             .ok_or("区间内存在无效净值")?;

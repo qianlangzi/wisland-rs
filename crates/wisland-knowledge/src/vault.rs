@@ -58,6 +58,9 @@ pub fn is_obsidian_vault(dir: &Path) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VaultOptions {
     pub inbox: String,
+    pub resources: String,
+    pub interview_questions: String,
+    pub interview_materials: String,
     pub attachments: String,
     pub index: String,
     pub template: String,
@@ -87,7 +90,34 @@ impl Default for VaultConfig {
     }
 }
 
+pub(crate) const PARA_INDEX: &str = "10 Knowledge Hub/Wisland 索引.md";
+
 impl VaultConfig {
+    pub fn resource_folder(&self) -> &str {
+        if self.options.resources.is_empty() {
+            "05 Resources"
+        } else {
+            &self.options.resources
+        }
+    }
+
+    pub fn interview_folder(&self) -> &str {
+        if self.options.interview_questions.is_empty() {
+            INTERVIEW_FOLDER
+        } else {
+            &self.options.interview_questions
+        }
+    }
+
+    /// Older configurations kept interview sources and extracted questions together.
+    pub fn interview_material_folder(&self) -> &str {
+        if self.options.interview_materials.is_empty() {
+            self.interview_folder()
+        } else {
+            &self.options.interview_materials
+        }
+    }
+
     pub fn inbox_folder(&self) -> &str {
         if !self.options.inbox.is_empty() {
             return &self.options.inbox;
@@ -115,7 +145,7 @@ impl VaultConfig {
             return &self.options.index;
         }
         match self.preset {
-            LayoutPreset::Para => "10 Knowledge Hub/Wisland 索引.md",
+            LayoutPreset::Para => PARA_INDEX,
             LayoutPreset::Flat => "Wisland 索引.md",
             _ => "Wisland/总索引.md",
         }
@@ -167,7 +197,12 @@ impl VaultConfig {
             return self.inbox_folder().into();
         }
         if task.interview_mode && result["local_archive"] != true {
-            return INTERVIEW_FOLDER.into();
+            return if result["status"] == "processed" {
+                self.interview_folder()
+            } else {
+                self.interview_material_folder()
+            }
+            .into();
         }
         let processed = result["status"] == "processed";
         if self.preset == LayoutPreset::Existing {
@@ -187,9 +222,9 @@ impl VaultConfig {
                     if let Some(cat) = cat
                         && (result["index_only"] == true || result["organized"] == true)
                     {
-                        return format!("05 Resources/{cat}");
+                        return format!("{}/{cat}", self.resource_folder());
                     }
-                    return "05 Resources/灵动岛收集".into();
+                    return format!("{}/灵动岛收集", self.resource_folder());
                 }
                 LayoutPreset::Simple => {
                     let folder = cat.unwrap_or_else(|| "其他资料".into());

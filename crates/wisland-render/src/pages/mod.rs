@@ -15,6 +15,7 @@ pub use stocks::{
 
 #[derive(Clone, Debug, Default)]
 pub struct M4PagesData {
+    pub investments: stocks::Investments,
     pub msg_counts: Vec<(String, String, usize)>,
     pub msg_history: Vec<MessageHistoryRow>,
     pub stock_subtab: usize,

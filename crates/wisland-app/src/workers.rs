@@ -80,6 +80,7 @@ pub(crate) fn start_research(
 }
 
 pub(crate) enum AsyncMsg {
+    InvestmentPrice(u64, String, Option<wisland_services::investment_prices::History>),
     Backdrop(backdrop::Viewport, Option<backdrop::Sample>),
     LauncherIcons(u64, Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
     Stocks(
@@ -845,6 +846,9 @@ impl AppState<'_> {
                     self.activity_until = Some(now + Duration::from_secs(5));
                 }
                 self.dirty = true;
+            }
+            AsyncMsg::InvestmentPrice(id, code, result) => {
+                self.receive_investment_price(id, code, result);
             }
             AsyncMsg::StockMinute(req_id, code, points) if req_id == self.minute_request_id => {
                 if self.expanded

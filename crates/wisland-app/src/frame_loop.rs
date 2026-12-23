@@ -485,6 +485,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) weather_wake: Arc<PageWake>,
     pub(crate) ledger_path: PathBuf,
     pub(crate) fund_code: String,
+    pub(crate) portfolio: crate::investments::Portfolio,
     pub(crate) fund_request_id: u64,
     pub(crate) minute_request_id: u64,
     pub(crate) fund_quote: Option<PublishedNav>,
@@ -1011,6 +1012,7 @@ impl AppState<'_> {
     let stocks_active =
         !self.fs_hidden && self.geom.expanded && self.expanded.active_tab == PageKey::Stocks;
     self.stocks_wake.set_visible(stocks_active);
+    self.tick_investments(stocks_active, now);
     self.update_page_resources(now);
     play_zone_hover
     }

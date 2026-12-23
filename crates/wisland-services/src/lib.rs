@@ -4,6 +4,7 @@ use std::time::Duration;
 pub mod dsh;
 pub mod fund_workflows;
 pub mod funds;
+pub mod investment_prices;
 pub mod lyrics;
 pub mod stocks;
 pub mod translate;

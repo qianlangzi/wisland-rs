@@ -97,7 +97,8 @@ struct DialogState {
     hint: String,
     glass: bool,
     initial: Vec<u16>,
-    result_text: Option<String>,
+    fields: Vec<(String, String)>,
+    results: Vec<String>,
     multiline: bool,
     readonly: bool,
     password: bool,
@@ -137,6 +138,31 @@ impl Drop for DialogState {
     }
 }
 
+impl DialogState {
+    fn field_rect(&self, index: usize) -> RECT {
+        let mut frame = self.input_frame;
+        if !self.fields.is_empty() {
+            let s = |n: f32| (n * self.dpi_scale).round() as i32;
+            frame.left += s(166.);
+            frame.top += s(46. * index as f32);
+            frame.bottom = frame.top + s(36.);
+        }
+        frame
+    }
+}
+
+pub fn prompt_fields(
+    owner: isize,
+    title: &str,
+    hint: &str,
+    fields: &[(&str, &str)],
+) -> Option<Vec<String>> {
+    if !(1..=6).contains(&fields.len()) {
+        return None;
+    }
+    show_dialog(owner, title, "", false, false, false, hint, fields, None)
+}
+
 pub fn prompt_text(owner: isize, title: &str, initial: &str, multiline: bool) -> Option<String> {
     let hint = if multiline {
         "按 Enter 换行，按 Ctrl + Enter 确定。"
@@ -172,6 +198,15 @@ pub fn prompt_secret(owner: isize, title: &str) -> Option<String> {
 
 pub fn view_text(owner: isize, title: &str, text: &str) {
     let _ = text_dialog(owner, title, text, true, false, true, "");
+}
+
+pub fn view_text_until(
+    owner: isize,
+    title: &str,
+    text: &str,
+    deadline: Option<std::time::Instant>,
+) {
+    let _ = show_dialog(owner, title, text, true, false, true, "", &[], deadline);
 }
 
 pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
@@ -255,9 +290,8 @@ pub fn pick_open_files(owner: isize, title: &str) -> Vec<String> {
         let wide_title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let _ = dialog.SetTitle(PCWSTR(wide_title.as_ptr()));
         let opts = dialog.GetOptions().unwrap_or_default();
-        let _ = dialog.SetOptions(
-            opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT,
-        );
+        let _ = dialog
+            .SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT);
         if dialog.Show(HWND(owner as *mut _)).is_err() {
             return Vec::new();
         }
@@ -358,6 +392,32 @@ fn text_dialog(
     readonly: bool,
     hint: &str,
 ) -> Option<String> {
+    show_dialog(
+        owner,
+        title,
+        initial,
+        multiline,
+        password,
+        readonly,
+        hint,
+        &[],
+        None,
+    )?
+    .pop()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_dialog(
+    owner: isize,
+    title: &str,
+    initial: &str,
+    multiline: bool,
+    password: bool,
+    readonly: bool,
+    hint: &str,
+    fields: &[(&str, &str)],
+    deadline: Option<std::time::Instant>,
+) -> Option<Vec<String>> {
     ensure_dialog_class();
     let owner_hwnd = HWND(owner as *mut _);
     let dpi = unsafe {
@@ -373,8 +433,16 @@ fn text_dialog(
     let header_h = s(56.0);
     let pad = s(24.0);
     let input_top = header_h + if hint.is_empty() { 0 } else { s(24.0) };
-    let input_h = s(if multiline { 204.0 } else { 36.0 });
-    let win_w = s(if multiline { 520.0 } else { 420.0 });
+    let input_h = s(if multiline {
+        204.0
+    } else {
+        36.0 + 46.0 * fields.len().saturating_sub(1) as f32
+    });
+    let win_w = s(if multiline || !fields.is_empty() {
+        520.0
+    } else {
+        420.0
+    });
     let win_h = input_top + input_h + s(96.0);
     let (x, y) = compute_center_pos(owner_hwnd, win_w, win_h);
 
@@ -420,7 +488,11 @@ fn text_dialog(
         hint: hint.to_string(),
         glass: false,
         initial: initial.encode_utf16().take(MAX_TEXT).chain([0]).collect(),
-        result_text: None,
+        fields: fields
+            .iter()
+            .map(|(label, value)| (label.to_string(), value.to_string()))
+            .collect(),
+        results: Vec::new(),
         multiline,
         readonly,
         password,
@@ -471,6 +543,18 @@ fn text_dialog(
         .ok()?
     };
 
+    // The owner's frame loop is suspended during a modal view. Wake this loop
+    // independently so private calculations cannot outlive the reveal interval.
+    if let Some(end) = deadline {
+        let remaining = end.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero()
+            || unsafe { SetTimer(hwnd, 1, remaining.as_millis().clamp(1, 30_000) as u32, None) }
+                == 0
+        {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return None;
+        }
+    }
     let disable_owner =
         !owner_hwnd.is_invalid() && unsafe { IsWindowEnabled(owner_hwnd).as_bool() };
     unsafe {
@@ -492,11 +576,19 @@ fn text_dialog(
     unsafe {
         while !state.done {
             let ret = GetMessageW(&mut msg, None, 0, 0).0;
-            if ret <= 0 {
+            if ret <= 0 || deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                 break;
             }
             if msg.message == WM_KEYDOWN {
                 let vk = msg.wParam.0 as u16;
+                if vk == 9 && !state.fields.is_empty() {
+                    let reverse = GetKeyState(16) < 0;
+                    if let Ok(next) = GetNextDlgTabItem(hwnd, msg.hwnd, reverse) {
+                        let _ = SetFocus(next);
+                        SendMessageW(next, EM_SETSEL, WPARAM(0), LPARAM(-1));
+                    }
+                    continue;
+                }
                 if vk == VK_ESCAPE.0 {
                     state.done = true;
                     state.accepted = false;
@@ -512,7 +604,7 @@ fn text_dialog(
                 if vk == b'A' as u16 {
                     let ctrl_down = (GetKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0;
                     if ctrl_down && !state.edit_hwnd.is_invalid() {
-                        SendMessageW(state.edit_hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1));
+                        SendMessageW(msg.hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1));
                         continue;
                     }
                 }
@@ -527,7 +619,7 @@ fn text_dialog(
     }
 
     if state.accepted {
-        state.result_text.take()
+        Some(std::mem::take(&mut state.results))
     } else {
         None
     }
@@ -536,9 +628,12 @@ fn text_dialog(
 fn accept_dialog(hwnd: HWND, state: &mut DialogState) {
     unsafe {
         let mut buf = vec![0u16; MAX_TEXT + 1];
-        let len = GetDlgItemTextW(hwnd, EDIT_ID, &mut buf);
-        buf.truncate(len as usize);
-        state.result_text = Some(String::from_utf16_lossy(&buf));
+        for i in 0..state.fields.len().max(1) {
+            let len = GetDlgItemTextW(hwnd, EDIT_ID + i as i32, &mut buf);
+            state
+                .results
+                .push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
         state.accepted = true;
         state.done = true;
     }
@@ -558,10 +653,12 @@ fn city_prompt_accepts_input_above_a_topmost_island() {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
             if let Ok(dialog) = GetWindow(hwnd, GW_ENABLEDPOPUP)
-                && dialog != hwnd && IsWindowVisible(dialog).as_bool()
+                && dialog != hwnd
+                && IsWindowVisible(dialog).as_bool()
                 && let Ok(edit) = GetDlgItem(dialog, EDIT_ID)
             {
-                let above = crate::system::is_above(dialog, hwnd) && !IsWindowEnabled(hwnd).as_bool();
+                let above =
+                    crate::system::is_above(dialog, hwnd) && !IsWindowEnabled(hwnd).as_bool();
                 for ch in "杭州".encode_utf16() {
                     PostMessageW(edit, WM_CHAR, WPARAM(ch as usize), LPARAM(1)).unwrap();
                 }
@@ -653,36 +750,50 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     edit_style |= ES_READONLY as u32;
                 }
                 let hinst = GetModuleHandleW(None).unwrap_or_default();
-                let ex = state.input_frame.left + inset_x;
-                let ey = state.input_frame.top + inset_y;
-                let ew = (state.input_frame.right - state.input_frame.left - inset_x * 2).max(20);
-                let eh = (state.input_frame.bottom - state.input_frame.top - inset_y * 2).max(18);
-                if let Ok(edit) = CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("EDIT"),
-                    PCWSTR(state.initial.as_ptr()),
-                    WINDOW_STYLE(edit_style),
-                    ex,
-                    ey,
-                    ew,
-                    eh,
-                    hwnd,
-                    HMENU(EDIT_ID as *mut _),
-                    hinst,
-                    None,
-                ) {
-                    state.edit_hwnd = edit;
-                    if state.multiline && state.dark {
-                        let _ = SetWindowTheme(edit, w!("DarkMode_Explorer"), None);
+                for i in 0..state.fields.len().max(1) {
+                    let frame = state.field_rect(i);
+                    let ex = frame.left + inset_x;
+                    let ey = frame.top + inset_y;
+                    let ew = (frame.right - frame.left - inset_x * 2).max(20);
+                    let eh = (frame.bottom - frame.top - inset_y * 2).max(18);
+                    let initial: Vec<u16>;
+                    let value = if let Some((_, value)) = state.fields.get(i) {
+                        initial = value.encode_utf16().chain([0]).collect();
+                        initial.as_ptr()
+                    } else {
+                        state.initial.as_ptr()
+                    };
+                    if let Ok(edit) = CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("EDIT"),
+                        PCWSTR(value),
+                        WINDOW_STYLE(edit_style),
+                        ex,
+                        ey,
+                        ew,
+                        eh,
+                        hwnd,
+                        HMENU((EDIT_ID + i as i32) as *mut _),
+                        hinst,
+                        None,
+                    ) {
+                        if i == 0 {
+                            state.edit_hwnd = edit;
+                        }
+                        if state.multiline && state.dark {
+                            let _ = SetWindowTheme(edit, w!("DarkMode_Explorer"), None);
+                        }
+                        SendMessageW(
+                            edit,
+                            WM_SETFONT,
+                            WPARAM(state.body_font.0 as usize),
+                            LPARAM(1),
+                        );
+                        const EM_SETLIMITTEXT: u32 = 0x00C5;
+                        SendMessageW(edit, EM_SETLIMITTEXT, WPARAM(MAX_TEXT), LPARAM(0));
+                    } else {
+                        return LRESULT(-1);
                     }
-                    SendMessageW(
-                        edit,
-                        WM_SETFONT,
-                        WPARAM(state.body_font.0 as usize),
-                        LPARAM(1),
-                    );
-                    const EM_SETLIMITTEXT: u32 = 0x00C5;
-                    SendMessageW(edit, EM_SETLIMITTEXT, WPARAM(MAX_TEXT), LPARAM(0));
                 }
                 LRESULT(0)
             }
@@ -773,26 +884,43 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         );
 
                         // Input rounded surface container
-                        fill_round_rect(
-                            hdc,
-                            state.input_frame,
-                            s(4.0),
-                            pal.surface,
-                            Some(pal.input_border),
-                        );
+                        for i in 0..state.fields.len().max(1) {
+                            let frame = state.field_rect(i);
+                            if let Some((label, _)) = state.fields.get(i) {
+                                let label_rect = RECT {
+                                    left: state.input_frame.left,
+                                    right: frame.left - s(4.),
+                                    ..frame
+                                };
+                                draw_centered_text(
+                                    hdc,
+                                    label_rect,
+                                    label,
+                                    state.body_font,
+                                    pal.text,
+                                    true,
+                                );
+                            }
+                            fill_round_rect(
+                                hdc,
+                                frame,
+                                s(4.0),
+                                pal.surface,
+                                Some(pal.input_border),
+                            );
 
-                        if !state.readonly
-                            && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
-                                == state.edit_hwnd
-                        {
-                            let frame = state.input_frame;
-                            let line = RECT {
-                                left: frame.left + s(2.0),
-                                top: frame.bottom - s(2.0),
-                                right: frame.right - s(2.0),
-                                bottom: frame.bottom,
-                            };
-                            fill_round_rect(hdc, line, s(1.0), pal.btn_primary, None);
+                            if !state.readonly
+                                && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
+                                    == GetDlgItem(hwnd, EDIT_ID + i as i32).unwrap_or_default()
+                            {
+                                let line = RECT {
+                                    left: frame.left + s(2.0),
+                                    top: frame.bottom - s(2.0),
+                                    right: frame.right - s(2.0),
+                                    bottom: frame.bottom,
+                                };
+                                fill_round_rect(hdc, line, s(1.0), pal.btn_primary, None);
+                            }
                         }
 
                         // Footer buttons
@@ -919,6 +1047,53 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn private_dialog_expires_while_owner_loop_is_suspended() {
+        let start = Instant::now();
+        view_text_until(
+            0,
+            "Wisland 定时关闭测试",
+            "测试",
+            Some(start + Duration::from_millis(200)),
+        );
+        assert!(start.elapsed() >= Duration::from_millis(190));
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn native_strategy_fields_roundtrip() {
+        let owner = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let helper = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(hwnd) =
+                    unsafe { FindWindowW(DIALOG_CLASS, w!("Wisland 策略字段测试")) }
+                    && unsafe { IsWindowVisible(hwnd).as_bool() }
+                {
+                    unsafe {
+                        SendMessageW(hwnd, WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = unsafe { PostThreadMessageW(owner, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        });
+        let values = prompt_fields(
+            0,
+            "Wisland 策略字段测试",
+            "仅试算",
+            &[
+                ("每次投入", "10.50"),
+                ("起始日", "2026-01-31"),
+                ("费率", "0.15"),
+                ("截止日", ""),
+            ],
+        );
+        helper.join().unwrap();
+        assert_eq!(values.unwrap(), ["10.50", "2026-01-31", "0.15", ""]);
+    }
 
     #[test]
     fn native_multiline_dialog_returns_unicode_text() {

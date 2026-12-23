@@ -15,6 +15,8 @@ mod input_inline;
 mod input_pages;
 mod input_stocks;
 mod input_tray;
+mod investments;
+mod plans;
 mod knowledge_capture;
 mod knowledge_config;
 mod knowledge_setup;
@@ -457,6 +459,7 @@ fn main() {
         &mut compact,
     );
     let ledger_path = PathBuf::from("data/fund_contributions.json");
+    let portfolio = investments::Portfolio::open(&mut expanded.m4.investments);
     let fund_code = config
         .get_str("stocks.fund_code")
         .unwrap_or_default()
@@ -677,6 +680,7 @@ fn main() {
         weather_worker,
         weather_wake,
         ledger_path,
+        portfolio,
         fund_code,
         fund_request_id,
         minute_request_id,

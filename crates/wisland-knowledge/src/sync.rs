@@ -585,6 +585,75 @@ mod tests {
     }
 
     #[test]
+    fn custom_para_writes_questions_materials_resources_and_index_without_legacy_paths() {
+        let cfg = crate::VaultConfig {
+            options: crate::vault::VaultOptions {
+                resources: "05 参考资料".into(),
+                attachments: "05 参考资料/附件".into(),
+                inbox: "01 收件箱".into(),
+                interview_questions: "03 面试准备/01 面试题目".into(),
+                interview_materials: "03 面试准备/02 复习资料".into(),
+                index: "00 首页导航/Wisland 索引.md".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let temp = TempDir::new();
+        let vault = temp.0.join("vault");
+        let (mut store, id) = receive_interview(
+            &temp,
+            "什么是幂等？\n如何重试？",
+            json!({"status":"processed","points":[format!("【面试题目】{}",json!(["什么是幂等？","如何重试？"]))]}),
+        );
+        store.set_vault_config(cfg.clone());
+        store.set_organizer_enabled(true);
+        assert!(store.write_received(&vault).unwrap());
+        let task = store.get(&id).unwrap().unwrap();
+        assert_eq!(task.note_path, "03 面试准备/01 面试题目/什么是幂等？.md");
+        let sibling =
+            fs::read_to_string(vault.join("03 面试准备/01 面试题目/如何重试？.md")).unwrap();
+        assert!(sibling.contains("[[05 参考资料/附件/"));
+        assert!(sibling.contains("[[00 首页导航/Wisland 索引]]"));
+        assert!(
+            fs::read_to_string(vault.join(cfg.index_path()))
+                .unwrap()
+                .contains("03 面试准备/01 面试题目/什么是幂等？")
+        );
+        let (mut other, other_id) = receive_interview(
+            &temp,
+            "一段背景资料",
+            json!({"status":"processed","title":"资料卡"}),
+        );
+        other.set_vault_config(cfg.clone());
+        assert!(other.write_received(&vault).unwrap());
+        assert_eq!(
+            other.get(&other_id).unwrap().unwrap().note_path,
+            "03 面试准备/02 复习资料/资料卡.md"
+        );
+        let ordinary = store.enqueue_text("工程记录", None, &[], "").unwrap();
+        let data = json!({"status":"processed","index_only":true,"category":"技术开发","title":"工程记录"});
+        assert_eq!(
+            cfg.note_folder(
+                &ordinary,
+                &json!({"status":"source_only","index_only":true}),
+                Some(&vault)
+            ),
+            "01 收件箱"
+        );
+        store.receive_result(&ordinary, data, "").unwrap();
+        assert!(store.write_received(&vault).unwrap());
+        assert!(vault.join("05 参考资料/技术开发/工程记录.md").is_file());
+        for old in [
+            "面试准备",
+            "05 Resources",
+            "10 Knowledge Hub",
+            "00 Inbox收件箱",
+        ] {
+            assert!(!vault.join(old).exists());
+        }
+    }
+
+    #[test]
     fn pending_rust_interview_uses_the_first_question_after_upgrade() {
         let temp = TempDir::new();
         let (mut store, id) =

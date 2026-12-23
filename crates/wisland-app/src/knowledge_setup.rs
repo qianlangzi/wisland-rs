@@ -65,11 +65,11 @@ pub fn preview(config: &Config) -> String {
     } else {
         Vec::new()
     };
-    let folder = if config.get_bool("knowledge.interview_mode") == Some(true)
+    let interview = config.get_bool("knowledge.interview_mode") == Some(true)
         && ai
-        && cfg.preset != LayoutPreset::Inbox
-    {
-        wisland_knowledge::INTERVIEW_FOLDER.to_owned()
+        && cfg.preset != LayoutPreset::Inbox;
+    let folder = if interview {
+        cfg.interview_folder().to_owned()
     } else if !ai {
         inbox.into()
     } else {
@@ -81,7 +81,9 @@ pub fn preview(config: &Config) -> String {
         match cfg.preset {
             LayoutPreset::Existing => first.unwrap_or_else(|| inbox.into()),
             LayoutPreset::Simple => format!("Wisland/{}", first.unwrap_or_default()),
-            LayoutPreset::Para => format!("05 Resources/{}", first.unwrap_or_default()),
+            LayoutPreset::Para => {
+                format!("{}/{}", cfg.resource_folder(), first.unwrap_or_default())
+            }
             LayoutPreset::Inbox | LayoutPreset::Flat => inbox.into(),
         }
     };
@@ -94,6 +96,19 @@ pub fn preview(config: &Config) -> String {
         "笔记示例    {path}示例笔记.md\n附件目录    {}",
         cfg.attachment_folder()
     );
+    if interview {
+        summary.push_str(&format!(
+            "\n未提取出题目    {}",
+            cfg.interview_material_folder()
+        ));
+    }
+    if cfg.preset == LayoutPreset::Para {
+        summary.push_str(&format!(
+            "\n资源根目录    {}\n收件箱        {}",
+            cfg.resource_folder(),
+            cfg.inbox_folder()
+        ));
+    }
     if cfg.preset == LayoutPreset::Existing {
         summary.push_str(&format!(
             "\n待分类        {inbox}\n允许目录    {} 个",
@@ -121,6 +136,9 @@ fn propose(config: &Config, dir: &Path, layout: &str) -> Config {
             "knowledge.attachments",
             "knowledge.index",
             "knowledge.template",
+            "knowledge.resources",
+            "knowledge.interview_questions",
+            "knowledge.interview_materials",
         ] {
             next.set(key, json!(""));
         }
@@ -420,6 +438,29 @@ pub fn allow_change(owner: &IslandWindow, key: &str, value: &Value, config: &Con
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn preview_honors_para_overrides_and_clears_them_for_a_new_vault() {
+        let mut cfg = Config::default();
+        for (key, value) in [
+            ("mode", "ssh"),
+            ("layout", "para"),
+            ("resources", "新资源"),
+            ("inbox", "新收件箱"),
+            ("interview_questions", "面试/原题"),
+            ("interview_materials", "面试/资料"),
+        ] {
+            cfg.set(&format!("knowledge.{key}"), json!(value));
+        }
+        cfg.set("knowledge.interview_mode", json!(true));
+        let text = preview(&cfg);
+        for path in ["面试/原题", "面试/资料", "新资源", "新收件箱"] {
+            assert!(text.contains(path), "{text}");
+        }
+        let next = propose(&cfg, Path::new("other-vault"), "para");
+        assert_eq!(next.get_str("knowledge.resources"), Some(""));
+        assert!(preview(&next).contains(wisland_knowledge::INTERVIEW_FOLDER));
+    }
+
     #[test]
     fn setup_preview_respects_declared_scope_and_does_not_publish() {
         let dir = std::env::temp_dir().join(format!("wisland-setup-{}", uuid::Uuid::new_v4()));

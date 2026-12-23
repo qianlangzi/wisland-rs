@@ -131,6 +131,9 @@ pub fn vault_config(config: &Config, vault: Option<&std::path::Path>) -> VaultCo
     let path = |key| config.get_str(key).unwrap_or_default().trim().to_owned();
     let options = wisland_knowledge::vault::VaultOptions {
         inbox: path("knowledge.inbox"),
+        resources: path("knowledge.resources"),
+        interview_questions: path("knowledge.interview_questions"),
+        interview_materials: path("knowledge.interview_materials"),
         attachments: path("knowledge.attachments"),
         index: path("knowledge.index"),
         template: path("knowledge.template"),

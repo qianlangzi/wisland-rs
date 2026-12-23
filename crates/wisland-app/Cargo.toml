@@ -10,7 +10,7 @@ wisland-win32.workspace = true
 wisland-services.workspace = true
 wisland-knowledge.workspace = true
 wisland-render.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["serde"] }
 regex.workspace = true
 reqwest.workspace = true
 rhai.workspace = true

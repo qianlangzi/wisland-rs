@@ -154,10 +154,25 @@ impl<'a> AppState<'a> {
         }
         let previous_mode = self.geom.mode;
         let animating = self.geom.step(dt);
+        let near_island = cursor.is_some_and(|p| {
+            let r = self.geom.body_rect();
+            let pad = 48.0 * self.scale;
+            p.x >= r.x - pad
+                && p.x <= r.x + r.w + pad
+                && p.y >= r.y - pad
+                && p.y <= r.y + r.h + pad
+        });
+        let hit_island = near_island
+            && cursor.is_some_and(|p| match self.geom.mode {
+                IslandMode::Snapping => accepts_pointer(&self.geom, p),
+                IslandMode::Anchored => self.geom.hit_test(p),
+                IslandMode::Dragging => true,
+            });
         self.window.set_click_through(
-            self.geom.mode == IslandMode::Snapping
+            self.geom.mode != IslandMode::Dragging
                 && self.pointer_press.is_none()
-                && cursor.is_some_and(|p| !accepts_pointer(&self.geom, p)),
+                && cursor.is_some()
+                && !hit_island,
         );
         let final_geometry_frame = self.geometry_in_motion && !animating;
         self.geometry_in_motion = animating;
@@ -377,7 +392,7 @@ impl<'a> AppState<'a> {
                 || self.active_slider.is_some();
             self.pace_after_render(now, interactive, mini_active);
         } else {
-            self.pace_idle(popups_animating, pet_active);
+            self.pace_idle(popups_animating, pet_active, near_island);
         }
     }
 
@@ -487,13 +502,14 @@ impl<'a> AppState<'a> {
         }
     }
 
-    fn pace_idle(&self, popups_animating: bool, pet_active: bool) {
+    fn pace_idle(&self, popups_animating: bool, pet_active: bool, near_island: bool) {
         if popups_animating {
             std::thread::sleep(Duration::from_millis(8));
         } else {
             let wait = if self.hover_enter_at.is_some()
                 || self.hover_leave_at.is_some()
                 || self.pointer_press.is_some()
+                || near_island
             {
                 16
             } else if self.fs_hidden {

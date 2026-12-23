@@ -2,7 +2,6 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
-use wisland_core::config::write_json_atomic;
 use wisland_services::fund_workflows::{PublishedNav, Simulation, SimulationRequest, Strategy};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -17,7 +16,9 @@ pub type Ledger = BTreeMap<String, Vec<Contribution>>;
 
 pub fn read_ledger(path: &Path) -> Result<Ledger, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "定投记录格式无效".into()),
+        Ok(bytes) => crate::plans::decode_private(&bytes)
+            .or_else(|| serde_json::from_slice(&bytes).ok())
+            .ok_or_else(|| "定投记录无法读取或解密".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(_) => Err("无法读取定投记录".into()),
     }
@@ -89,7 +90,7 @@ pub fn replace_entries(
         ledger.insert(code.into(), entries);
     }
     fs::create_dir_all(path.parent().ok_or("定投记录路径无效")?).map_err(|_| "无法创建数据目录")?;
-    write_json_atomic(path, &ledger).map_err(|_| "定投记录保存失败")?;
+    crate::plans::save_private(path, &ledger)?;
     Ok(ledger)
 }
 
@@ -191,7 +192,7 @@ pub fn simulation_lines(code: &str, result: Simulation) -> Vec<String> {
     ]
 }
 
-fn decimal_units(raw: &str, precision: u32) -> Option<u64> {
+pub(crate) fn decimal_units(raw: &str, precision: u32) -> Option<u64> {
     let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
     if whole.is_empty()
         || whole.len() > 12

@@ -349,9 +349,16 @@ fn knowledge_fields(config: &Config) -> Vec<Field> {
     }
     if matches!(
         config.get_str("knowledge.layout"),
-        Some("existing" | "inbox" | "simple")
+        Some("existing" | "inbox" | "simple" | "para")
     ) {
         rows.push(("knowledge.inbox", "收件箱位置", Action));
+    }
+    if config.get_str("knowledge.layout") == Some("para") {
+        rows.push(("knowledge.resources", "资源根目录", Action));
+    }
+    if config.get_str("knowledge.layout") != Some("inbox") {
+        rows.push(("knowledge.interview_questions", "面试题目目录", Action));
+        rows.push(("knowledge.interview_materials", "面试复习资料目录", Action));
     }
     rows.push(("knowledge.attachments", "附件目录", Action));
     rows.push(("knowledge.template", "笔记模板", Action));
@@ -901,6 +908,9 @@ fn description(key: &str) -> &'static str {
         "knowledge.layout" => "展开高级设置后，还可选择经典 PARA 或平铺。",
         "knowledge.folders" => "勾选的目录名随任务提交。未勾选的目录不参与分类。",
         "knowledge.inbox" => "接收未分类的新笔记。可指定仓库内的子目录。",
+        "knowledge.resources" => "经典 PARA 把普通资料按分类保存到这个目录下。",
+        "knowledge.interview_questions" => "开启面试拆题后，主问题和同一份材料中的其他问题都写到这里。",
+        "knowledge.interview_materials" => "没有提取出题目的面试材料存放在这里。默认与题目同目录。",
         "knowledge.attachments" => "保存原始材料，支持使用仓库已有的附件目录。",
         "knowledge.index" => "选择生成总索引的子目录，已有手动编辑会受保护。",
         "knowledge.template" => "仓库内 .md 文件，支持 {{title}}、{{summary}} 等占位符。",
@@ -1067,13 +1077,17 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             n => format!("已选 {n} 个"),
         },
         (
-            "knowledge.inbox" | "knowledge.attachments" | "knowledge.index" | "knowledge.template",
+            "knowledge.inbox" | "knowledge.resources" | "knowledge.interview_questions"
+            | "knowledge.interview_materials" | "knowledge.attachments" | "knowledge.index" | "knowledge.template",
             _,
         ) => {
             let dir = knowledge_config::vault_dir(config);
             let cfg = knowledge_config::vault_config(config, dir.as_deref());
             match key {
                 "knowledge.inbox" => cfg.inbox_folder().into(),
+                "knowledge.resources" => cfg.resource_folder().into(),
+                "knowledge.interview_questions" => cfg.interview_folder().into(),
+                "knowledge.interview_materials" => cfg.interview_material_folder().into(),
                 "knowledge.attachments" => cfg.attachment_folder().into(),
                 "knowledge.index" => cfg.index_path().into(),
                 _ => raw
@@ -1280,6 +1294,9 @@ pub fn edit(
         | "knowledge.folders"
         | "knowledge.attachments"
         | "knowledge.inbox"
+        | "knowledge.resources"
+        | "knowledge.interview_questions"
+        | "knowledge.interview_materials"
         | "knowledge.index"
         | "knowledge.template"
         | "!knowledge_preview"

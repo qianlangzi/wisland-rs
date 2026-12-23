@@ -527,7 +527,6 @@ pub(crate) enum InputRegion {
     #[default]
     Unrestricted,
     Bounded(RectF, f32),
-    Contour(Vec<wisland_core::shape::PathCmd>, f32),
 }
 
 impl InputRegion {
@@ -535,7 +534,7 @@ impl InputRegion {
         // Equal logical bounds can map to a different physical window region.
         match self {
             Self::Bounded(old, scale) => *scale != dpi || needs_region_update(*old, bounds, animating),
-            Self::Unrestricted | Self::Contour(..) => true,
+            Self::Unrestricted => true,
         }
     }
 
@@ -547,21 +546,11 @@ impl InputRegion {
         layered: bool,
         animating: bool,
     ) {
-        // HTTRANSPARENT only searches windows on this thread. Remove the
-        // shadow and transparent corners from the native hit area, including
-        // non-zero shadow pixels on layered windows. Cache the actual path:
-        // a wave or dent may move without changing its bounding rectangle.
-        if geom.mode == wisland_core::state::IslandMode::Anchored {
-            let dpi = window.dpi_scale();
-            if matches!(self, Self::Contour(body, scale) if *scale == dpi && *body == paths.body) {
-                return;
-            }
-            if window.set_compact_region(&paths.body) {
-                *self = Self::Contour(paths.body.clone(), dpi);
-                return;
-            }
-        }
-        // Keep a bounded fallback if the native polygon could not be created.
+        // Never clip the window with a 1-bit polygon SetWindowRgn: Win32 clips
+        // the rendered surface to the HRGN without anti-aliasing, slicing off
+        // smooth Direct2D edges, rim strokes, and outer shadows. Keep a 20 DIP
+        // padded rectangle here and route transparent-margin clicks via dynamic
+        // WS_EX_TRANSPARENT in frame_render.
         if !layered && geom.mode == wisland_core::state::IslandMode::Anchored {
             let bounds = paths.bounds(body_bounds(geom));
             let dpi = window.dpi_scale();
@@ -579,7 +568,7 @@ impl InputRegion {
 }
 
 #[test]
-fn native_region_tracks_the_contour_on_both_renderers() {
+fn native_region_uses_padded_bounds_to_preserve_antialiasing() {
     use wisland_core::shape::PointF;
     for layered in [false, true] {
         let window = if layered {
@@ -589,15 +578,16 @@ fn native_region_tracks_the_contour_on_both_renderers() {
         }.unwrap();
         let mut region = InputRegion::default();
         let mut geom = IslandGeometry::default();
-        for x in [410., 490.] {
-            geom.poke_at(PointF::new(x, 18.), 1.);
-            for _ in 0..120 {
-                geom.step(1. / 60.);
-            }
-            let paths = geom.build_paths();
-            region.sync(&window, &geom, &paths, layered, true);
-            assert!(matches!(&region, InputRegion::Contour(body, dpi)
-                if *body == paths.body && *dpi == window.dpi_scale()));
+        geom.poke_at(PointF::new(450., 18.), 1.);
+        for _ in 0..60 {
+            geom.step(1. / 60.);
+        }
+        let paths = geom.build_paths();
+        region.sync(&window, &geom, &paths, layered, true);
+        if layered {
+            assert!(matches!(region, InputRegion::Unrestricted));
+        } else {
+            assert!(matches!(region, InputRegion::Bounded(_, dpi) if dpi == window.dpi_scale()));
         }
         geom.begin_drag();
         region.sync(&window, &geom, &geom.build_paths(), layered, true);
