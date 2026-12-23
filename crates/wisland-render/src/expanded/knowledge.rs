@@ -10,11 +10,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use wisland_core::shape::RectF;
 use wisland_core::theme::{Glyphs, Rgba};
 
-use crate::paint::PaintContext;
 use crate::compact::d2d_color;
 use crate::d2d::solid_brush;
 use crate::home_images::HomeImages;
 use crate::pages::primitives::{sliding_rect, stroke_rr};
+use crate::paint::PaintContext;
 
 use super::{
     ExpandedHitZones, ExpandedRenderState, contains, draw_aspect_fit_rounded, draw_text_aligned,
@@ -183,15 +183,21 @@ pub(super) fn paint_knowledge_page(
     zones: &ExpandedHitZones,
     state: &ExpandedRenderState,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
     // Segmented filter bar with 165Hz elastic sliding pill
-    if let (Some(&(_, first)), Some(&(_, last))) =
-        (zones.knowledge_filters.first(), zones.knowledge_filters.last())
-    {
+    if let (Some(&(_, first)), Some(&(_, last))) = (
+        zones.knowledge_filters.first(),
+        zones.knowledge_filters.last(),
+    ) {
         let track_r = RectF {
             x: first.x - 2.0,
             y: first.y - 2.0,
@@ -231,7 +237,11 @@ pub(super) fn paint_knowledge_page(
         };
         draw_text_aligned(
             ctx,
-            if active { &formats.nav_bold } else { &formats.body_sub },
+            if active {
+                &formats.nav_bold
+            } else {
+                &formats.body_sub
+            },
             f,
             r,
             fg,
@@ -253,7 +263,11 @@ pub(super) fn paint_knowledge_page(
                 } else {
                     palette.card
                 },
-                (if state.knowledge_search_open { 0.95 } else { 0.88 }) * alpha,
+                (if state.knowledge_search_open {
+                    0.95
+                } else {
+                    0.88
+                }) * alpha,
             ),
         );
         stroke_rr(
@@ -283,7 +297,11 @@ pub(super) fn paint_knowledge_page(
                     w: 20.0,
                     h: sr.h,
                 },
-                if state.knowledge_search_open { text1 } else { text2 },
+                if state.knowledge_search_open {
+                    text1
+                } else {
+                    text2
+                },
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
             let query_rect = RectF {
@@ -494,7 +512,11 @@ pub(super) fn paint_knowledge_page(
             draw_text_aligned(
                 ctx,
                 &formats.label_sm,
-                if hovered { "↗ 打开" } else { &card.state_label },
+                if hovered {
+                    "↗ 打开"
+                } else {
+                    &card.state_label
+                },
                 RectF {
                     x: r.x + r.w - 78.0,
                     y: r.y + r.h - 34.0,

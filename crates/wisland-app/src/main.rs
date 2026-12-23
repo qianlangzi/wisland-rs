@@ -47,8 +47,8 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use config_sync::{
     animation_period, body_bounds, breath_band_px, default_tray_items, extract_flash_processes,
-    extract_string_list, secondary_surface, sync_clipboard_views,
-    sync_message_modules, sync_tabs, use_composition_default, viewport_size,
+    extract_string_list, secondary_surface, sync_clipboard_views, sync_message_modules, sync_tabs,
+    use_composition_default, viewport_size,
 };
 use frame_loop::AppState;
 use input::{
@@ -76,13 +76,17 @@ use wisland_win32::{
     enable_per_monitor_dpi, process_working_set_mb,
 };
 use workers::{
-    AsyncMsg, query_fund, run_media_worker,
-    spawn_notifications, spawn_stocks, PageWake,
+    AsyncMsg, PageWake, query_fund, run_media_worker, spawn_notifications, spawn_stocks,
 };
 
 fn application_dir(exe: &std::path::Path) -> Option<&std::path::Path> {
     let parent = exe.parent()?;
-    Some(parent.ancestors().find(|p| p.join("CUSTOM_BUILD").is_file()).unwrap_or(parent))
+    Some(
+        parent
+            .ancestors()
+            .find(|p| p.join("CUSTOM_BUILD").is_file())
+            .unwrap_or(parent),
+    )
 }
 
 #[test]
@@ -128,8 +132,12 @@ fn main() {
     }
 
     // Shortcuts, Run keys and the updater can all supply different working directories.
-    let Ok(exe) = std::env::current_exe() else { return };
-    let Some(root) = application_dir(&exe) else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(root) = application_dir(&exe) else {
+        return;
+    };
     if let Err(error) = std::env::set_current_dir(root) {
         eprintln!("could not select Wisland application directory: {error}");
         return;
@@ -158,12 +166,19 @@ fn main() {
     let config = match Config::read(&config_path) {
         Ok(config) => config,
         Err(wisland_core::config::ConfigError::Io(e))
-            if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            if e.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Config::default()
+        }
         Err(error) => {
             warn!(%error, "unreadable config, keeping original file");
-            wisland_win32::view_text(0, "无法读取配置", &format!(
-                "已保留原文件，本次暂用默认设置。请修复 config.json 后重新加载配置。\n{error}"
-            ));
+            wisland_win32::view_text(
+                0,
+                "无法读取配置",
+                &format!(
+                    "已保留原文件，本次暂用默认设置。请修复 config.json 后重新加载配置。\n{error}"
+                ),
+            );
             Config::default()
         }
     };
@@ -372,7 +387,13 @@ fn main() {
     let paths = initial_geometry.build_paths();
     let initial_body = body_bounds(&initial_geometry);
     let mut last_input_rgn = config_sync::InputRegion::default();
-    last_input_rgn.sync(&window, &initial_geometry, &paths, renderer.is_layered(), false);
+    last_input_rgn.sync(
+        &window,
+        &initial_geometry,
+        &paths,
+        renderer.is_layered(),
+        false,
+    );
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
         dpi_scale: dpi,
@@ -521,13 +542,9 @@ fn main() {
     let knowledge_dir = PathBuf::from(resources::KNOWLEDGE_DIR);
     let knowledge_sync = {
         let tx = tx.clone();
-        rt.spawn(sync_queue(
-            knowledge_dir,
-            config.clone(),
-            move || {
-                let _ = tx.send(AsyncMsg::KnowledgeChanged);
-            },
-        ))
+        rt.spawn(sync_queue(knowledge_dir, config.clone(), move || {
+            let _ = tx.send(AsyncMsg::KnowledgeChanged);
+        }))
     };
 
     let minimized_for_maximize = false;

@@ -95,10 +95,7 @@ pub enum UiNode {
         align: TextAlign,
     },
     /// Compact rounded pill tag.
-    Badge {
-        text: String,
-        tone: UiTone,
-    },
+    Badge { text: String, tone: UiTone },
     /// Interactive rounded button. Emits [`crate::PluginEvent::Click`] with `id`.
     Button {
         id: String,
@@ -132,13 +129,9 @@ pub enum UiNode {
     /// Subtle horizontal separator line.
     Divider,
     /// Flexible empty space inside a `Row` or `Column`.
-    Spacer {
-        flex: f32,
-    },
+    Spacer { flex: f32 },
     /// Fixed pixel gap.
-    FixedSpace {
-        size: f32,
-    },
+    FixedSpace { size: f32 },
 }
 
 impl UiNode {
@@ -275,10 +268,14 @@ impl UiNode {
     }
 
     pub fn spacer(flex: f32) -> Self {
-        Self::Spacer { flex: flex.max(0.0) }
+        Self::Spacer {
+            flex: flex.max(0.0),
+        }
     }
 
     pub fn space(size: f32) -> Self {
-        Self::FixedSpace { size: size.max(0.0) }
+        Self::FixedSpace {
+            size: size.max(0.0),
+        }
     }
 }

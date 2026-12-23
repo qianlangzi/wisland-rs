@@ -145,7 +145,9 @@ fn split_row(area: RectF, gap: f32, padding: f32, children: &[UiNode]) -> Vec<Re
     for child in children {
         let w = match child {
             UiNode::FixedSpace { size } => *size,
-            UiNode::Spacer { flex } if flex_total > 0.0 => avail * ((*flex).max(0.001) / flex_total),
+            UiNode::Spacer { flex } if flex_total > 0.0 => {
+                avail * ((*flex).max(0.001) / flex_total)
+            }
             _ if flex_total > 0.0 => avail * (1.0 / flex_total),
             _ => 0.0,
         };
@@ -169,7 +171,12 @@ fn inset(r: RectF, pad: f32) -> RectF {
     }
 }
 
-fn card_body_rect(area: RectF, title: &Option<String>, subtitle: &Option<String>, padding: f32) -> RectF {
+fn card_body_rect(
+    area: RectF,
+    title: &Option<String>,
+    subtitle: &Option<String>,
+    padding: f32,
+) -> RectF {
     let inner = inset(area, padding);
     let header_h = match (title.is_some(), subtitle.is_some()) {
         (true, true) => 40.0,
@@ -195,11 +202,7 @@ fn slider_track_rect(area: RectF) -> RectF {
 }
 
 /// Computes interactive hit zones for a plugin's declarative [`PluginView`].
-pub(super) fn layout_plugin_page(
-    content: RectF,
-    view: &PluginView,
-    zones: &mut ExpandedHitZones,
-) {
+pub(super) fn layout_plugin_page(content: RectF, view: &PluginView, zones: &mut ExpandedHitZones) {
     layout_node(&view.root, content, zones);
 }
 
@@ -210,7 +213,10 @@ fn layout_node(node: &UiNode, area: RectF, zones: &mut ExpandedHitZones) {
             padding,
             children,
         } => {
-            for (child, rect) in children.iter().zip(split_column(area, *gap, *padding, children)) {
+            for (child, rect) in children
+                .iter()
+                .zip(split_column(area, *gap, *padding, children))
+            {
                 layout_node(child, rect, zones);
             }
         }
@@ -219,7 +225,10 @@ fn layout_node(node: &UiNode, area: RectF, zones: &mut ExpandedHitZones) {
             padding,
             children,
         } => {
-            for (child, rect) in children.iter().zip(split_row(area, *gap, *padding, children)) {
+            for (child, rect) in children
+                .iter()
+                .zip(split_row(area, *gap, *padding, children))
+            {
                 layout_node(child, rect, zones);
             }
         }
@@ -240,7 +249,9 @@ fn layout_node(node: &UiNode, area: RectF, zones: &mut ExpandedHitZones) {
             zones.plugin_buttons.push((id.clone(), area));
         }
         UiNode::Slider { id, .. } => {
-            zones.plugin_sliders.push((id.clone(), slider_track_rect(area)));
+            zones
+                .plugin_sliders
+                .push((id.clone(), slider_track_rect(area)));
         }
         _ => {}
     }
@@ -297,7 +308,10 @@ fn paint_node(
             padding,
             children,
         } => {
-            for (child, rect) in children.iter().zip(split_column(area, *gap, *padding, children)) {
+            for (child, rect) in children
+                .iter()
+                .zip(split_column(area, *gap, *padding, children))
+            {
                 paint_node(ctx, formats, child, rect, palette, state, alpha);
             }
         }
@@ -306,7 +320,10 @@ fn paint_node(
             padding,
             children,
         } => {
-            for (child, rect) in children.iter().zip(split_row(area, *gap, *padding, children)) {
+            for (child, rect) in children
+                .iter()
+                .zip(split_row(area, *gap, *padding, children))
+            {
                 paint_node(ctx, formats, child, rect, palette, state, alpha);
             }
         }
@@ -428,7 +445,16 @@ fn paint_node(
                 } else {
                     tone_rgba(palette, *tone)
                 };
-                d2d_color(c, if pressed { 0.8 } else if hovered { 0.95 } else { 0.88 } * alpha)
+                d2d_color(
+                    c,
+                    if pressed {
+                        0.8
+                    } else if hovered {
+                        0.95
+                    } else {
+                        0.88
+                    } * alpha,
+                )
             } else if hovered {
                 d2d_color(palette.hover, if pressed { 1.0 } else { 0.9 } * alpha)
             } else {
@@ -693,10 +719,7 @@ mod tests {
             .find(|(id, _)| id == "start")
             .unwrap()
             .1;
-        assert_eq!(
-            zones.hit_plugin_button(start_rect.center()),
-            Some("start")
-        );
+        assert_eq!(zones.hit_plugin_button(start_rect.center()), Some("start"));
 
         let slider_rect = zones.plugin_sliders[0].1;
         let mid = PointF::new(slider_rect.x + slider_rect.w * 0.5, slider_rect.center().y);

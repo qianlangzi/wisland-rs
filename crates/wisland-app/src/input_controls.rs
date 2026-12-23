@@ -31,10 +31,8 @@ impl AppState<'_> {
                         self.expanded.home.muted = false;
                         self.compact.muted = false;
                     }
-                    self.last_vol_key = Some((
-                        self.expanded.volume_pct,
-                        self.expanded.m4.volume_muted,
-                    ));
+                    self.last_vol_key =
+                        Some((self.expanded.volume_pct, self.expanded.m4.volume_muted));
                     self.dirty = true;
                 }
             }

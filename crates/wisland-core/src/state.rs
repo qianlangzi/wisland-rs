@@ -91,7 +91,7 @@ pub struct IslandGeometry {
     pub expanded: bool,
     pub mode: IslandMode,
     pub motion_mode: MotionMode,
-    pub music_wave: Option<(f32,f32)>,
+    pub music_wave: Option<(f32, f32)>,
     // Size constraints only affect the drawn position. Preserve the requested
     // coordinate through overshoot, expansion and return to compact mode.
     along: Spring,
@@ -200,7 +200,11 @@ impl IslandGeometry {
     }
 
     pub fn poke_at(&mut self, point: PointF, strength: f32) {
-        let length = if self.edge.is_horizontal() { self.w.x } else { self.h.x };
+        let length = if self.edge.is_horizontal() {
+            self.w.x
+        } else {
+            self.h.x
+        };
         let delta = self.edge.along(point) - self.edge.along(self.rect().center());
         let offset = (2. * delta / length.max(1.)).clamp(-1., 1.);
         if self.poke.x == 0. {
@@ -212,7 +216,10 @@ impl IslandGeometry {
     }
 
     pub fn poke_to(&mut self, strength: f32) {
-        if self.expanded || self.mode != IslandMode::Anchored || self.motion_mode == MotionMode::Quiet {
+        if self.expanded
+            || self.mode != IslandMode::Anchored
+            || self.motion_mode == MotionMode::Quiet
+        {
             self.poke.snap(0.);
             return;
         }
@@ -233,9 +240,8 @@ impl IslandGeometry {
     }
 
     fn reset_drag_trail(&mut self) {
-        self.drag_trail = (self.motion_mode != MotionMode::Quiet).then(|| {
-            [self.cx.x, self.cy.x].map(|x| Spring::new(x, 900., 0.78, 0.2))
-        });
+        self.drag_trail = (self.motion_mode != MotionMode::Quiet)
+            .then(|| [self.cx.x, self.cy.x].map(|x| Spring::new(x, 900., 0.78, 0.2)));
     }
 
     pub fn drag_to(&mut self, center: PointF) {
@@ -457,8 +463,10 @@ impl IslandGeometry {
     /// pointer doesn't feed the animated bounds back into its own hover target.
     pub fn body_rect(&self) -> RectF {
         let mut body = self.rect();
-        if self.poke.x != 0. && self.mode == IslandMode::Anchored
-            && !self.expanded && self.motion_mode != MotionMode::Quiet
+        if self.poke.x != 0.
+            && self.mode == IslandMode::Anchored
+            && !self.expanded
+            && self.motion_mode != MotionMode::Quiet
         {
             let pressure = self.poke.x.clamp(-0.5, 1.2);
             let along = self.edge.along(body.center());
@@ -512,8 +520,11 @@ impl IslandGeometry {
         let mut radii = [radius; 4];
         let mut neck = None;
         let body_path = if self.mode == IslandMode::Anchored {
-            let wave=self.music_wave.filter(|_|!self.expanded && self.motion_mode!=MotionMode::Quiet && depth>MINI_DEPTH+4.);
-            let poke = (!self.expanded && self.motion_mode != MotionMode::Quiet
+            let wave = self.music_wave.filter(|_| {
+                !self.expanded && self.motion_mode != MotionMode::Quiet && depth > MINI_DEPTH + 4.
+            });
+            let poke = (!self.expanded
+                && self.motion_mode != MotionMode::Quiet
                 && self.poke.x.abs() > 0.002)
                 .then_some((self.poke.x.clamp(-0.5, 1.2), self.poke_offset.x));
             anchored_contour(body, self.edge, fillet, radius, wave, poke)
@@ -541,17 +552,12 @@ impl IslandGeometry {
                 neck = (!path.is_empty()).then_some(path);
             }
             // Avoid squeezing an edge-attached body away from its neck fillet.
-            let separated = self
-                .neck_edge
-                .is_none_or(|edge| self.gap(edge, body) > 4.0);
+            let separated = self.neck_edge.is_none_or(|edge| self.gap(edge, body) > 4.0);
             let (vx, vy) = match &self.drag_trail {
                 Some([x, y]) => (x.v, y.v),
                 None => (self.cx.v, self.cy.v),
             };
-            if separated
-                && self.motion_mode != MotionMode::Quiet
-                && vx.hypot(vy) > 30.0
-            {
+            if separated && self.motion_mode != MotionMode::Quiet && vx.hypot(vy) > 30.0 {
                 let center = body.center();
                 let points = body_points(body, radii, 4.0);
                 let half_extent = body.w.min(body.h) / 2.0 + 12.0;
@@ -608,13 +614,7 @@ impl IslandGeometry {
 
     fn align_anchored(&mut self) {
         let body = self.rect();
-        let along = clamp_along(
-            self.bounds,
-            self.edge,
-            self.along.x,
-            body.w,
-            body.h,
-        );
+        let along = clamp_along(self.bounds, self.edge, self.along.x, body.w, body.h);
         let depth = if self.edge.is_horizontal() {
             body.h
         } else {

@@ -6,18 +6,19 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_BLACK,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
-    DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BLACK,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory,
+    IDWriteTextFormat,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::paint::PaintContext;
 use crate::brand::{BrandIcons, paint_kind_icon};
 use crate::home_view::{PetFace, draw_cover_rounded, paint_pet};
+use crate::paint::PaintContext;
 
 #[path = "side_caption.rs"]
 mod side_caption;
@@ -163,7 +164,11 @@ impl CompactRenderState {
 
     fn pet_badge_width(&self) -> f32 {
         let n = self.badges.len().min(6) as f32;
-        if n == 0. { 0. } else { n * BADGE_ICON + (n - 1.0) * IDLE_ICON_GAP + 14.0 }
+        if n == 0. {
+            0.
+        } else {
+            n * BADGE_ICON + (n - 1.0) * IDLE_ICON_GAP + 14.0
+        }
     }
 
     /// Interactive face zone inside the compact Pet capsule.
@@ -194,14 +199,20 @@ impl CompactRenderState {
     /// Non-expanding hit zone around the capsule play/pause control.
     /// Active for the entire media capsule (playing, paused, or output-only)
     /// so hovering or clicking the control area never triggers island expansion.
-    pub fn in_play_zone(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
+    pub fn in_play_zone(
+        &self,
+        body: RectF,
+        edge: Edge,
+        point: wisland_core::shape::PointF,
+    ) -> bool {
         let depth = if edge.is_horizontal() { body.h } else { body.w };
         if self.mode != CompactViewMode::Media || self.media_title.is_empty() || depth <= 18.0 {
             return false;
         }
         let rect = self.media_play_rect(body, edge);
         let (left, right, top, bottom) = if edge.is_horizontal() {
-            let right = if self.badges.is_empty() && self.timer.is_none() && self.download.is_none() {
+            let right = if self.badges.is_empty() && self.timer.is_none() && self.download.is_none()
+            {
                 (rect.x + rect.w + 8.0).max(body.x + body.w)
             } else {
                 // Stop before the notification badges, timer ring, or download pill to the right of the play button.
@@ -235,7 +246,9 @@ impl CompactRenderState {
         if self.download.is_some() {
             return match self.mode {
                 CompactViewMode::Media | CompactViewMode::Clock | CompactViewMode::Pet => 66.0,
-                CompactViewMode::Monitor | CompactViewMode::Volume | CompactViewMode::Activity => 0.0,
+                CompactViewMode::Monitor | CompactViewMode::Volume | CompactViewMode::Activity => {
+                    0.0
+                }
             };
         }
         0.0
@@ -401,7 +414,9 @@ pub struct SystemFonts(windows::Win32::Graphics::DirectWrite::IDWriteFontCollect
 
 impl SystemFonts {
     pub fn current() -> windows::core::Result<Self> {
-        use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory};
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory,
+        };
         crate::bundled_fonts::ensure_gdi_registered();
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         Self::load(&factory, true)
@@ -420,7 +435,11 @@ impl SystemFonts {
         let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
         let mut index = 0;
         let mut exists = windows::Win32::Foundation::BOOL(0);
-        unsafe { self.0.FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists) }.ok()?;
+        unsafe {
+            self.0
+                .FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists)
+        }
+        .ok()?;
         exists.as_bool().then_some(index)
     }
 
@@ -433,10 +452,15 @@ impl SystemFonts {
             return false;
         };
         unsafe {
-            self.0.GetFontFamily(index)
-                .and_then(|family| family.GetFirstMatchingFont(
-                    DWRITE_FONT_WEIGHT_BLACK, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                ))
+            self.0
+                .GetFontFamily(index)
+                .and_then(|family| {
+                    family.GetFirstMatchingFont(
+                        DWRITE_FONT_WEIGHT_BLACK,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                    )
+                })
                 .is_ok_and(|font| font.GetWeight() == DWRITE_FONT_WEIGHT_BLACK)
         }
     }
@@ -454,31 +478,41 @@ impl TextFormats {
         let fonts = SystemFonts::load(dwrite, false).ok();
         let custom = custom_family.trim();
         let bundled = crate::bundled_fonts::canonical_name(custom);
-        let bundled_collection = bundled
-            .and_then(|_| crate::bundled_fonts::dwrite_collection(dwrite));
+        let bundled_collection =
+            bundled.and_then(|_| crate::bundled_fonts::dwrite_collection(dwrite));
         let resolve = |names: &[&'static str], fallback: &'static str| {
-            names.iter().copied().find(|name| fonts.as_ref().is_some_and(|f| f.contains(name)))
+            names
+                .iter()
+                .copied()
+                .find(|name| fonts.as_ref().is_some_and(|f| f.contains(name)))
                 .unwrap_or(fallback)
         };
         let grouped_black = fonts.as_ref().is_some_and(|f| f.grouped_black(custom));
-        let (ui_family, num_family) = if let Some(name) = bundled.filter(|_| bundled_collection.is_some()) {
-            (name, name)
-        } else if grouped_black {
-            ("Arial", "Arial")
-        } else if fonts.as_ref().is_some_and(|f| f.contains(custom)) {
-            (custom, custom)
-        } else {
-            (
-                resolve(
-                    &["HarmonyOS Sans", "MiSans", "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI"],
-                    "Microsoft YaHei UI",
-                ),
-                resolve(
-                    &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
-                    "Segoe UI",
-                ),
-            )
-        };
+        let (ui_family, num_family) =
+            if let Some(name) = bundled.filter(|_| bundled_collection.is_some()) {
+                (name, name)
+            } else if grouped_black {
+                ("Arial", "Arial")
+            } else if fonts.as_ref().is_some_and(|f| f.contains(custom)) {
+                (custom, custom)
+            } else {
+                (
+                    resolve(
+                        &[
+                            "HarmonyOS Sans",
+                            "MiSans",
+                            "Segoe UI Variable Text",
+                            "Microsoft YaHei UI",
+                            "Segoe UI",
+                        ],
+                        "Microsoft YaHei UI",
+                    ),
+                    resolve(
+                        &["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"],
+                        "Segoe UI",
+                    ),
+                )
+            };
         let icon_family = resolve(
             &["Segoe Fluent Icons", "Segoe MDL2 Assets"],
             "Segoe MDL2 Assets",
@@ -516,19 +550,25 @@ impl TextFormats {
         let clip_body = make(ui_family, 12.5, DWRITE_FONT_WEIGHT_NORMAL)?;
         unsafe {
             let ellipsis = dwrite.CreateEllipsisTrimmingSign(&home_track)?;
-            home_track.SetTrimming(&DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            }, &ellipsis)?;
+            home_track.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                },
+                &ellipsis,
+            )?;
             clip_body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             clip_body.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
             let clip_ellipsis = dwrite.CreateEllipsisTrimmingSign(&clip_body)?;
-            clip_body.SetTrimming(&DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            }, &clip_ellipsis)?;
+            clip_body.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                },
+                &clip_ellipsis,
+            )?;
         }
         Ok(Self {
             gradients: Default::default(),
@@ -540,8 +580,10 @@ impl TextFormats {
             home_track,
             clip_body,
             home_number: make(num_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-            raised_clock: grouped_black || ["华文琥珀", "STHupo", "Arial Black"]
-                .iter().any(|family| family.eq_ignore_ascii_case(ui_family)),
+            raised_clock: grouped_black
+                || ["华文琥珀", "STHupo", "Arial Black"]
+                    .iter()
+                    .any(|family| family.eq_ignore_ascii_case(ui_family)),
             settings_title: make(ui_family, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
             time_bold: make(ui_family, 15.0, DWRITE_FONT_WEIGHT_BOLD)?,
             nav_bold: make(ui_family, 12.5, DWRITE_FONT_WEIGHT_BOLD)?,
@@ -632,7 +674,14 @@ fn draw_clock(
                 right: rect.right + offset,
                 bottom: rect.bottom + offset,
             };
-            draw_text(ctx, font, time, layer, d2d_color(shade, color.a * 0.65), align);
+            draw_text(
+                ctx,
+                font,
+                time,
+                layer,
+                d2d_color(shade, color.a * 0.65),
+                align,
+            );
         }
     }
     draw_text(ctx, font, time, rect, color, align);
@@ -652,7 +701,12 @@ pub fn paint_compact(
     edge: Edge,
     alpha: f32,
 ) {
-    let paint = PaintContext {ctx, formats, palette, alpha};
+    let paint = PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    };
     let progress = state.switch_progress.clamp(0.0, 1.0);
     if let Some(mode) = state.switch_from
         && progress < 1.0
@@ -720,7 +774,12 @@ fn paint_compact_body(
     state: &CompactRenderState,
     edge: Edge,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     if alpha <= 0.01 || body.w < 32.0 || body.h < 22.0 {
         return;
     }
@@ -957,7 +1016,14 @@ fn paint_compact_body(
                 &state.bars,
                 bar_color(state, palette, alpha),
             );
-            paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Top),palette,alpha);
+            paint_play_control(
+                ctx,
+                formats,
+                state,
+                state.media_play_rect(body, Edge::Top),
+                palette,
+                alpha,
+            );
             if let Some(timer) = &state.timer {
                 paint_compact_timer_pill(
                     paint,
@@ -994,8 +1060,16 @@ fn paint_compact_body(
         }
         CompactViewMode::Monitor => {
             let m = &state.monitor;
-            let down = if m.down_text.is_empty() { "↓0K" } else { m.down_text.as_str() };
-            let up = if m.up_text.is_empty() { "↑0K" } else { m.up_text.as_str() };
+            let down = if m.down_text.is_empty() {
+                "↓0K"
+            } else {
+                m.down_text.as_str()
+            };
+            let up = if m.up_text.is_empty() {
+                "↑0K"
+            } else {
+                m.up_text.as_str()
+            };
             let down_col = d2d_color(Rgba::rgb(0x30D158), alpha);
             let up_col = d2d_color(Rgba::rgb(0x64D2FF), alpha);
             let cpu_col = if m.cpu_pct >= 80 {
@@ -1129,9 +1203,9 @@ fn paint_compact_body(
                 }
                 if fill_w > 1.0
                     && let Some(fb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.fill, alpha))
-                    {
-                        ctx.FillRoundedRectangle(&fill, &fb);
-                    }
+                {
+                    ctx.FillRoundedRectangle(&fill, &fb);
+                }
             }
             let pct = if state.muted {
                 "静音".to_string()
@@ -1259,7 +1333,12 @@ fn paint_compact_timer_pill(
     cy: f32,
     show_clock: bool,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     let r = 9.0_f32;
     let cx = x + r + 2.0;
     timer.paint_ring(paint, cx, cy, r);
@@ -1345,7 +1424,12 @@ fn paint_compact_vertical(
     state: &CompactRenderState,
     edge: Edge,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
@@ -1428,13 +1512,28 @@ fn paint_compact_vertical(
                 body
             };
             let radius = if badge_h > 0.0 { 10.0 } else { 0.0 };
-            paint_pet(paint, state.pet_center(body, edge), pet_bounds, radius, state.pet, scale);
+            paint_pet(
+                paint,
+                state.pet_center(body, edge),
+                pet_bounds,
+                radius,
+                state.pet,
+                scale,
+            );
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Monitor => {
             let m = &state.monitor;
-            let down = if m.down_text.is_empty() { "↓0K" } else { m.down_text.as_str() };
-            let up = if m.up_text.is_empty() { "↑0K" } else { m.up_text.as_str() };
+            let down = if m.down_text.is_empty() {
+                "↓0K"
+            } else {
+                m.down_text.as_str()
+            };
+            let up = if m.up_text.is_empty() {
+                "↑0K"
+            } else {
+                m.up_text.as_str()
+            };
             let cpu_s = format!("C{}%", m.cpu_pct);
             let ram_s = format!("R{}%", m.ram_pct);
             let lines = [
@@ -1483,9 +1582,10 @@ fn paint_compact_vertical(
                     radiusY: 7.0,
                 };
                 unsafe {
-                    if let Ok(b) = ctx
-                        .CreateSolidColorBrush(&d2d_color(palette.card, (1.4 * alpha).min(1.0)), None)
-                    {
+                    if let Ok(b) = ctx.CreateSolidColorBrush(
+                        &d2d_color(palette.card, (1.4 * alpha).min(1.0)),
+                        None,
+                    ) {
                         ctx.FillRoundedRectangle(&chip, &b);
                     }
                 }
@@ -1510,7 +1610,14 @@ fn paint_compact_vertical(
                 &state.bars,
                 bar_color(state, palette, alpha),
             );
-            paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Left),palette,alpha);
+            paint_play_control(
+                ctx,
+                formats,
+                state,
+                state.media_play_rect(body, Edge::Left),
+                palette,
+                alpha,
+            );
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Volume => {
@@ -1713,20 +1820,56 @@ fn paint_badges(
 }
 
 fn paint_play_control(
-    ctx:&ID2D1DeviceContext, formats:&TextFormats, state:&CompactRenderState,
-    play:RectF,palette:&Palette,alpha:f32
-){
-    let rect=D2D_RECT_F{left:play.x,top:play.y,right:play.x+play.w,bottom:play.y+play.h};
-    if state.can_play_pause && (state.play_hover || state.play_pressed){
-        let bg=d2d_color(palette.text,if state.play_pressed {0.22*alpha}else{0.12*alpha});
-        unsafe{
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    state: &CompactRenderState,
+    play: RectF,
+    palette: &Palette,
+    alpha: f32,
+) {
+    let rect = D2D_RECT_F {
+        left: play.x,
+        top: play.y,
+        right: play.x + play.w,
+        bottom: play.y + play.h,
+    };
+    if state.can_play_pause && (state.play_hover || state.play_pressed) {
+        let bg = d2d_color(
+            palette.text,
+            if state.play_pressed {
+                0.22 * alpha
+            } else {
+                0.12 * alpha
+            },
+        );
+        unsafe {
             if let Some(brush) = crate::d2d::solid_brush(ctx, &bg) {
-                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT{rect,radiusX:14.,radiusY:14.},&brush);
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: 14.,
+                        radiusY: 14.,
+                    },
+                    &brush,
+                );
             }
         }
     }
-    let glyph=if !state.can_play_pause {Glyphs::VOLUME}else if state.media_playing {Glyphs::PAUSE}else{Glyphs::PLAY};
-    draw_text(ctx,&formats.media_control,&glyph.to_string(),rect,d2d_color(palette.text,alpha),DWRITE_TEXT_ALIGNMENT_CENTER);
+    let glyph = if !state.can_play_pause {
+        Glyphs::VOLUME
+    } else if state.media_playing {
+        Glyphs::PAUSE
+    } else {
+        Glyphs::PLAY
+    };
+    draw_text(
+        ctx,
+        &formats.media_control,
+        &glyph.to_string(),
+        rect,
+        d2d_color(palette.text, alpha),
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    );
 }
 
 fn marquee(elapsed: f32, full: f32) -> f32 {

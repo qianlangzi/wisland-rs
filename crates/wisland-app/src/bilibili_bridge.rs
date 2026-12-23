@@ -210,7 +210,13 @@ async fn handle_connection(
 
     match (method, path) {
         ("OPTIONS", _) => {
-            send_response(&mut stream, "204 No Content", "text/plain; charset=utf-8", "").await
+            send_response(
+                &mut stream,
+                "204 No Content",
+                "text/plain; charset=utf-8",
+                "",
+            )
+            .await
         }
         ("GET", "/") | ("GET", "/index.html") => {
             send_response(
@@ -253,49 +259,47 @@ async fn handle_connection(
             )
             .await
         }
-        ("POST", "/api/subtitles") => {
-            match serde_json::from_slice::<IncomingPayload>(body) {
-                Ok(incoming) => {
-                    let line_count = incoming
-                        .zh_lines
-                        .len()
-                        .max(incoming.orig_lines.len())
-                        .max(incoming.lines.len());
-                    {
-                        let mut s = status.lock().unwrap_or_else(|e| e.into_inner());
-                        s.bvid.clone_from(&incoming.bvid);
-                        s.title.clone_from(&incoming.title);
-                        s.lang.clone_from(&incoming.lang);
-                        s.line_count = line_count;
-                        s.updated_at = Some(Instant::now());
-                    }
-                    let _ = tx.send(AsyncMsg::BilibiliSubtitles(BilibiliPayload {
-                        title: incoming.title,
-                        artist: incoming.artist,
-                        duration_s: incoming.duration,
-                        lines: incoming.lines,
-                        zh_lines: incoming.zh_lines,
-                        orig_lines: incoming.orig_lines,
-                    }));
-                    send_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        r#"{"ok":true}"#,
-                    )
-                    .await
+        ("POST", "/api/subtitles") => match serde_json::from_slice::<IncomingPayload>(body) {
+            Ok(incoming) => {
+                let line_count = incoming
+                    .zh_lines
+                    .len()
+                    .max(incoming.orig_lines.len())
+                    .max(incoming.lines.len());
+                {
+                    let mut s = status.lock().unwrap_or_else(|e| e.into_inner());
+                    s.bvid.clone_from(&incoming.bvid);
+                    s.title.clone_from(&incoming.title);
+                    s.lang.clone_from(&incoming.lang);
+                    s.line_count = line_count;
+                    s.updated_at = Some(Instant::now());
                 }
-                Err(_) => {
-                    send_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json; charset=utf-8",
-                        r#"{"ok":false,"error":"invalid json"}"#,
-                    )
-                    .await
-                }
+                let _ = tx.send(AsyncMsg::BilibiliSubtitles(BilibiliPayload {
+                    title: incoming.title,
+                    artist: incoming.artist,
+                    duration_s: incoming.duration,
+                    lines: incoming.lines,
+                    zh_lines: incoming.zh_lines,
+                    orig_lines: incoming.orig_lines,
+                }));
+                send_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":true}"#,
+                )
+                .await
             }
-        }
+            Err(_) => {
+                send_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"error":"invalid json"}"#,
+                )
+                .await
+            }
+        },
         _ => {
             send_response(
                 &mut stream,
@@ -309,9 +313,7 @@ async fn handle_connection(
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 fn parse_content_length(header: &[u8]) -> usize {
@@ -359,11 +361,7 @@ pub fn merge_bilingual(orig: &[SubtitleCue], zh: &[SubtitleCue]) -> Vec<Subtitle
         let best_zh = zh
             .iter()
             .filter(|z| !z.text.trim().is_empty())
-            .min_by(|a, b| {
-                (a.from - o.from)
-                    .abs()
-                    .total_cmp(&(b.from - o.from).abs())
-            })
+            .min_by(|a, b| (a.from - o.from).abs().total_cmp(&(b.from - o.from).abs()))
             .filter(|z| (z.from - o.from).abs() <= 1.5);
         let text = match best_zh {
             Some(z) if z.text.trim() != o_text => format!("{o_text} · {}", z.text.trim()),
@@ -387,11 +385,7 @@ pub fn subtitles_to_track(mut cues: Vec<SubtitleCue>) -> Option<LyricsTrack> {
     let mut lines = Vec::with_capacity(cues.len() + 8);
     for i in 0..cues.len() {
         let cue = &cues[i];
-        let text = cue
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let text = cue.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
             continue;
         }
@@ -418,9 +412,7 @@ pub fn subtitles_to_track(mut cues: Vec<SubtitleCue>) -> Option<LyricsTrack> {
 pub fn is_bilibili_session(app_id: &str, title: &str) -> bool {
     let app = app_id.to_lowercase();
     let ttl = title.to_lowercase();
-    app.contains("bilibili")
-        || ttl.contains("bilibili")
-        || ttl.contains("哔哩哔哩")
+    app.contains("bilibili") || ttl.contains("bilibili") || ttl.contains("哔哩哔哩")
 }
 
 pub fn normalize_title_match(title: &str) -> String {
@@ -489,10 +481,7 @@ pub fn clean_bilibili_title(raw_title: &str, raw_artist: &str) -> (String, Strin
         }
     }
 
-    (
-        compact.trim().to_string(),
-        raw_artist.trim().to_string(),
-    )
+    (compact.trim().to_string(), raw_artist.trim().to_string())
 }
 
 const BILIBILI_USERSCRIPT: &str = r#"// ==UserScript==
@@ -914,7 +903,10 @@ mod tests {
     #[test]
     fn cleans_noisy_bilibili_song_titles() {
         assert_eq!(
-            clean_bilibili_title("【Hi-Res】周杰伦《晴天》4K 60帧无损音质_哔哩哔哩_bilibili", "音乐搬运"),
+            clean_bilibili_title(
+                "【Hi-Res】周杰伦《晴天》4K 60帧无损音质_哔哩哔哩_bilibili",
+                "音乐搬运"
+            ),
             ("晴天".into(), "周杰伦".into())
         );
         assert_eq!(
@@ -930,8 +922,16 @@ mod tests {
     #[test]
     fn converts_subtitle_cues_with_silence_gaps() {
         let track = subtitles_to_track(vec![
-            SubtitleCue { from: 10.0, to: 12.0, text: "第二句".into() },
-            SubtitleCue { from: 1.0, to: 3.0, text: "第一句\n换行".into() },
+            SubtitleCue {
+                from: 10.0,
+                to: 12.0,
+                text: "第二句".into(),
+            },
+            SubtitleCue {
+                from: 1.0,
+                to: 3.0,
+                text: "第一句\n换行".into(),
+            },
         ])
         .unwrap();
         assert_eq!(track.line_at(1.5).map(|(_, t)| t), Some("第一句 换行"));
@@ -957,19 +957,39 @@ mod tests {
             artist: "Artist".into(),
             duration_s: 120.0,
             lines: vec![],
-            zh_lines: vec![SubtitleCue { from: 2.1, to: 4.0, text: "你好世界".into() }],
-            orig_lines: vec![SubtitleCue { from: 2.0, to: 4.0, text: "Hello world".into() }],
+            zh_lines: vec![SubtitleCue {
+                from: 2.1,
+                to: 4.0,
+                text: "你好世界".into(),
+            }],
+            orig_lines: vec![SubtitleCue {
+                from: 2.0,
+                to: 4.0,
+                text: "Hello world".into(),
+            }],
         };
         assert_eq!(
-            payload.build_track(SubtitleMode::Zh).unwrap().line_at(2.5).map(|(_, t)| t),
+            payload
+                .build_track(SubtitleMode::Zh)
+                .unwrap()
+                .line_at(2.5)
+                .map(|(_, t)| t),
             Some("你好世界")
         );
         assert_eq!(
-            payload.build_track(SubtitleMode::Original).unwrap().line_at(2.5).map(|(_, t)| t),
+            payload
+                .build_track(SubtitleMode::Original)
+                .unwrap()
+                .line_at(2.5)
+                .map(|(_, t)| t),
             Some("Hello world")
         );
         assert_eq!(
-            payload.build_track(SubtitleMode::Bilingual).unwrap().line_at(2.5).map(|(_, t)| t),
+            payload
+                .build_track(SubtitleMode::Bilingual)
+                .unwrap()
+                .line_at(2.5)
+                .map(|(_, t)| t),
             Some("Hello world · 你好世界")
         );
     }

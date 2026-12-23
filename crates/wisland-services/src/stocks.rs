@@ -424,7 +424,8 @@ mod tests {
 
     #[test]
     fn parses_smartbox_search_and_minute_prices() {
-        let raw = r#"v_hint="sh~600519~\u8d35\u5dde\u8305\u53f0~gzmt~GP-A^us~QQQ.OQ~Nasdaq~qqq~ETF";"#;
+        let raw =
+            r#"v_hint="sh~600519~\u8d35\u5dde\u8305\u53f0~gzmt~GP-A^us~QQQ.OQ~Nasdaq~qqq~ETF";"#;
         let hits = parse_smartbox_search(raw);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].code, "sh600519");

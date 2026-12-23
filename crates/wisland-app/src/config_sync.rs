@@ -1,23 +1,3 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use chrono::Local;
-use tracing::warn;
-use wisland_core::config::Config;
-use wisland_core::shape::{Edge, RectF};
-use wisland_core::state::{
-    BREATH_BAND, EXP_W, IslandGeometry, PAD,
-};
-use wisland_knowledge::{KnowledgeStore, TaskState};
-use wisland_render::{
-    CardTone, ClipboardCardView, CompactRenderState, ExpandedRenderState,
-    HomeLayout, KnowledgeCardView, LiquidGlassRenderer, PageKey,
-};
-use wisland_win32::tray::{CMD_AUTOSTART, CMD_CHECK_UPDATE, CMD_EXIT, CMD_OPEN_LOGS, CMD_SETTINGS, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND, CMD_TOGGLE_PASSTHROUGH};
-use wisland_win32::{
-    ClipboardStore, DirectCompositionHost, IslandWindow, ToastApp, TrayMenuItem, expand_env_vars,
-    open_or_focus_app,
-};
 use crate::frame_loop::AppState;
 use crate::home_state;
 use crate::input::page_content_height;
@@ -30,6 +10,28 @@ use crate::settings_panel::{PanelAction, SettingsPanel};
 use crate::translation;
 use crate::weather_ui;
 use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, spawn_notifications};
+use chrono::Local;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tracing::warn;
+use wisland_core::config::Config;
+use wisland_core::shape::{Edge, RectF};
+use wisland_core::state::{BREATH_BAND, EXP_W, IslandGeometry, PAD};
+use wisland_knowledge::{KnowledgeStore, TaskState};
+use wisland_render::{
+    CardTone, ClipboardCardView, CompactRenderState, ExpandedRenderState, HomeLayout,
+    KnowledgeCardView, LiquidGlassRenderer, PageKey,
+};
+use wisland_win32::tray::{
+    CMD_AUTOSTART, CMD_CHECK_UPDATE, CMD_EXIT, CMD_OPEN_LOGS, CMD_SETTINGS, CMD_THEME_AUTO,
+    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_ROUGE, CMD_THEME_SKY, CMD_TOGGLE_EXPAND,
+    CMD_TOGGLE_PASSTHROUGH,
+};
+use wisland_win32::{
+    ClipboardStore, DirectCompositionHost, IslandWindow, ToastApp, TrayMenuItem, expand_env_vars,
+    open_or_focus_app,
+};
 
 pub(crate) fn secondary_surface(
     renderer: &LiquidGlassRenderer,
@@ -106,12 +108,7 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
         _ => None,
     };
     let removed = expanded.knowledge_filter == "回收站";
-    let page = match store.card_list(
-        &expanded.knowledge_query,
-        kind_filter,
-        removed,
-        60,
-    ) {
+    let page = match store.card_list(&expanded.knowledge_query, kind_filter, removed, 60) {
         Ok(tasks) => tasks,
         Err(error) => {
             warn!(%error, "could not query knowledge cards");
@@ -120,17 +117,24 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
     };
     expanded.knowledge_offset = page.offset;
     expanded.knowledge_total = page.total;
-    expanded.knowledge_cards = page.cards
+    expanded.knowledge_cards = page
+        .cards
         .into_iter()
         .map(|t| {
             let state = t.state;
             let tone = match state {
                 TaskState::Done => CardTone::Success,
-                TaskState::Remote | TaskState::LocalProcessing | TaskState::Received => CardTone::Accent,
+                TaskState::Remote | TaskState::LocalProcessing | TaskState::Received => {
+                    CardTone::Accent
+                }
                 TaskState::Failed | TaskState::Conflict => CardTone::Danger,
                 _ => CardTone::Neutral,
             };
-            let preview_src = if !t.error.is_empty() { &t.error } else { &t.preview };
+            let preview_src = if !t.error.is_empty() {
+                &t.error
+            } else {
+                &t.preview
+            };
             let mut tags = t.user_tags;
             for tag in t.ai_tags.into_iter().take(5) {
                 if !tags.contains(&tag) {
@@ -142,8 +146,12 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
                 image_path: (t.kind == "image").then(|| t.path.to_string_lossy().into_owned()),
                 title: if let Some(title) = t.title.filter(|s| !s.trim().is_empty()) {
                     title
-                } else if t.kind == "image" && t.name.split('.').next().is_some_and(|s|
-                    s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                } else if t.kind == "image"
+                    && t.name
+                        .split('.')
+                        .next()
+                        .is_some_and(|s| s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
                     "图片素材".into()
                 } else if t.name.is_empty() {
                     "未命名材料".into()
@@ -151,14 +159,19 @@ pub(crate) fn sync_knowledge_views(store: &KnowledgeStore, expanded: &mut Expand
                     t.name
                 },
                 preview: preview_src.chars().take(140).collect(),
-                kind_label: if t.kind == "image" { "图片".into() } else { t.kind },
+                kind_label: if t.kind == "image" {
+                    "图片".into()
+                } else {
+                    t.kind
+                },
                 state_label: if removed {
                     "右键恢复"
                 } else if t.disposition == "local" && t.cancel_pending {
                     "待云端取消"
                 } else if t.disposition == "local" {
                     "已保存在本机"
-                } else if t.needs_filing && matches!(state,TaskState::Done|TaskState::SourceOnly) {
+                } else if t.needs_filing && matches!(state, TaskState::Done | TaskState::SourceOnly)
+                {
                     "待分类"
                 } else if state == TaskState::Queued {
                     "待处理"
@@ -183,7 +196,7 @@ pub(crate) fn sync_knowledge_hint(config: &Config, expanded: &mut ExpandedRender
     let local_archive = config.get_bool("knowledge.local_archive").unwrap_or(true);
     // Deliberately choosing capture-only is a complete setup.
     let hint = if mode == KnowledgeMode::Local && !local_archive {
-        expanded.knowledge_banner=None;
+        expanded.knowledge_banner = None;
         return;
     } else if !vault_ok {
         match mode {
@@ -284,7 +297,11 @@ pub(crate) fn viewport_size(edge: Edge, scale: f32, large: bool) -> (f32, f32) {
     }
 }
 
-pub(crate) fn save_tab_order(config: &mut Config, config_path: &std::path::Path, visible: &[PageKey]) {
+pub(crate) fn save_tab_order(
+    config: &mut Config,
+    config_path: &std::path::Path,
+    visible: &[PageKey],
+) {
     let mut order: Vec<serde_json::Value> = visible
         .iter()
         .map(|p| serde_json::Value::String(p.as_str().to_owned()))
@@ -402,7 +419,10 @@ pub(crate) fn clear_unread_kind(
     cleared
 }
 
-pub(crate) fn activation_task(config: &Config, kind: &str) -> impl FnOnce() -> bool + Send + 'static {
+pub(crate) fn activation_task(
+    config: &Config,
+    kind: &str,
+) -> impl FnOnce() -> bool + Send + 'static {
     // A worker receives only the launch settings, never the notification text.
     let configured = config
         .get_str(&format!("notify.open.{kind}"))
@@ -417,7 +437,10 @@ pub(crate) fn activation_task(config: &Config, kind: &str) -> impl FnOnce() -> b
         _ => &[],
     };
     let mut hotkey: Option<String> = None;
-    if let Some(map) = config.get("apps.restore_hotkey").and_then(|v| v.as_object()) {
+    if let Some(map) = config
+        .get("apps.restore_hotkey")
+        .and_then(|v| v.as_object())
+    {
         for exe in candidates {
             if let Some(hk) = map.get(*exe).and_then(|v| v.as_str())
                 && !hk.trim().is_empty()
@@ -504,19 +527,40 @@ pub(crate) fn extract_toast_apps(config: &Config) -> BTreeMap<String, ToastApp> 
 // Target a whole number of display refreshes per interaction frame. For
 // example 165 Hz uses two refreshes, while 120 Hz uses one. Idle stays separate.
 pub(crate) fn animation_period(refresh_hz: u32) -> Duration {
-    let hz = if (24..=1000).contains(&refresh_hz) { refresh_hz } else { 60 };
+    let hz = if (24..=1000).contains(&refresh_hz) {
+        refresh_hz
+    } else {
+        60
+    };
     Duration::from_secs_f64(f64::from(hz.div_ceil(120)) / f64::from(hz))
 }
 
 #[cfg(test)]
 pub(crate) fn glint_region(body: RectF, edge: Edge, mini: bool) -> RectF {
-    let mut r = RectF { x: body.x - 18., y: body.y - 18., w: body.w + 36., h: body.h + 36. };
+    let mut r = RectF {
+        x: body.x - 18.,
+        y: body.y - 18.,
+        w: body.w + 36.,
+        h: body.h + 36.,
+    };
     if !mini {
         match edge {
-            Edge::Top => { r.y = body.y + body.h - 14.; r.h = 28.; }
-            Edge::Bottom => { r.y = body.y - 14.; r.h = 28.; }
-            Edge::Left => { r.x = body.x + body.w - 14.; r.w = 28.; }
-            Edge::Right => { r.x = body.x - 14.; r.w = 28.; }
+            Edge::Top => {
+                r.y = body.y + body.h - 14.;
+                r.h = 28.;
+            }
+            Edge::Bottom => {
+                r.y = body.y - 14.;
+                r.h = 28.;
+            }
+            Edge::Left => {
+                r.x = body.x + body.w - 14.;
+                r.w = 28.;
+            }
+            Edge::Right => {
+                r.x = body.x - 14.;
+                r.w = 28.;
+            }
         }
     }
     r
@@ -533,7 +577,9 @@ impl InputRegion {
     fn needs_update(&self, bounds: RectF, dpi: f32, animating: bool) -> bool {
         // Equal logical bounds can map to a different physical window region.
         match self {
-            Self::Bounded(old, scale) => *scale != dpi || needs_region_update(*old, bounds, animating),
+            Self::Bounded(old, scale) => {
+                *scale != dpi || needs_region_update(*old, bounds, animating)
+            }
             Self::Unrestricted => true,
         }
     }
@@ -575,7 +621,8 @@ fn native_region_uses_padded_bounds_to_preserve_antialiasing() {
             IslandWindow::new_layered(900., 680., "region test", false)
         } else {
             IslandWindow::new(900., 680., "region test")
-        }.unwrap();
+        }
+        .unwrap();
         let mut region = InputRegion::default();
         let mut geom = IslandGeometry::default();
         geom.poke_at(PointF::new(450., 18.), 1.);
@@ -597,7 +644,12 @@ fn native_region_uses_padded_bounds_to_preserve_antialiasing() {
 
 #[test]
 fn region_tracks_dpi_even_when_logical_bounds_are_unchanged() {
-    let bounds = RectF { x: 100., y: 0., w: 210., h: 34. };
+    let bounds = RectF {
+        x: 100.,
+        y: 0.,
+        w: 210.,
+        h: 34.,
+    };
     for dpi in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
         let region = InputRegion::Bounded(bounds, dpi);
         assert!(!region.needs_update(bounds, dpi, false));
@@ -615,7 +667,9 @@ pub(crate) fn needs_region_update(old: RectF, next: RectF, moving: bool) -> bool
         next.x + next.w - old.x - old.w,
         next.y + next.h - old.y - old.h,
     ];
-    growth.into_iter().any(|d| d > 10. || (!moving && d.abs() > 3.))
+    growth
+        .into_iter()
+        .any(|d| d > 10. || (!moving && d.abs() > 3.))
 }
 
 pub(crate) fn body_bounds(geom: &IslandGeometry) -> RectF {
@@ -691,483 +745,530 @@ pub(crate) fn default_tray_items() -> Vec<TrayMenuItem> {
     ]
 }
 
-
 impl AppState<'_> {
     pub(crate) fn process_settings_and_weather(&mut self, now: Instant) {
-    if let Some(request) = self.settings_request.take() {
-        let selected = wisland_render::SETTINGS_CATEGORIES
-            .iter()
-            .position(|entry| entry.0 == request);
-        if let Some(panel) = self.settings_panel.as_mut() {
-            panel.raise(selected, &self.config);
-        } else {
-            match SettingsPanel::open(
-                &self.renderer,
-                &self.config,
-                self.placement.work,
-                self.placement.dpi,
-                selected.unwrap_or(self.last_settings_category),
-                self.plugins.metas(),
-            ) {
-                Ok(mut panel) => {
-                    if self.update_installing {
-                        panel.set_update_label(Some("正在更新…".into()), &self.config);
-                    } else if let Some(info) = &self.pending_update {
-                        panel.set_update_label(
-                            Some(format!("立即更新到 {}", info.version)),
-                            &self.config,
-                        );
+        if let Some(request) = self.settings_request.take() {
+            let selected = wisland_render::SETTINGS_CATEGORIES
+                .iter()
+                .position(|entry| entry.0 == request);
+            if let Some(panel) = self.settings_panel.as_mut() {
+                panel.raise(selected, &self.config);
+            } else {
+                match SettingsPanel::open(
+                    &self.renderer,
+                    &self.config,
+                    self.placement.work,
+                    self.placement.dpi,
+                    selected.unwrap_or(self.last_settings_category),
+                    self.plugins.metas(),
+                ) {
+                    Ok(mut panel) => {
+                        if self.update_installing {
+                            panel.set_update_label(Some("正在更新…".into()), &self.config);
+                        } else if let Some(info) = &self.pending_update {
+                            panel.set_update_label(
+                                Some(format!("立即更新到 {}", info.version)),
+                                &self.config,
+                            );
+                        }
+                        self.settings_panel = Some(panel);
                     }
-                    self.settings_panel = Some(panel);
-                }
-                Err(error) => {
-                    warn!(%error,"could not open preferences");
-                    let _ = self.tx.send(AsyncMsg::Captured("设置窗口打开失败".into(), false));
+                    Err(error) => {
+                        warn!(%error,"could not open preferences");
+                        let _ = self
+                            .tx
+                            .send(AsyncMsg::Captured("设置窗口打开失败".into(), false));
+                    }
                 }
             }
         }
-    }
-    let panel_action = self.settings_panel
-        .as_mut()
-        .and_then(|panel| panel.poll(&self.config, &self.config_path, self.theme.palette()));
-    if let Some(action) = panel_action {
-        let panel = self.settings_panel.as_mut().expect("open preferences");
-        match action {
-            PanelAction::Close => {
-                self.last_settings_category = panel.category();
-                self.health_generation += 1;
-                self.settings_panel = None;
-            }
-            PanelAction::Save | PanelAction::SaveAndClose => {
-                match settings_input::apply(
-                    &panel.draft,
-                    &self.config,
-                    &self.config_path,
-                    self.window,
-                    &mut self.hotkeys,
-                    self.knowledge_store.as_ref(),
-                ) {
-                    Ok(next) => {
-                        if next != self.config {
-                            self.apply_previous = Some(std::mem::replace(&mut self.config, next));
-                        }
-                        if matches!(action, PanelAction::SaveAndClose) {
-                            self.last_settings_category = panel.category();
-                            self.health_generation += 1;
-                            self.settings_panel = None;
-                        } else {
-                            panel.saved(&self.config);
-                        }
-                    }
-                    Err(error) => panel.status(error),
+        let panel_action = self
+            .settings_panel
+            .as_mut()
+            .and_then(|panel| panel.poll(&self.config, &self.config_path, self.theme.palette()));
+        if let Some(action) = panel_action {
+            let panel = self.settings_panel.as_mut().expect("open preferences");
+            match action {
+                PanelAction::Close => {
+                    self.last_settings_category = panel.category();
+                    self.health_generation += 1;
+                    self.settings_panel = None;
                 }
-            }
-            PanelAction::CheckConnection => {
-                self.health_generation += 1;
-                panel.status("正在检查连接…".into());
-                let cfg = panel.draft.config.clone();
-                let tx = self.tx.clone();
-                let generation = self.health_generation;
-                self.rt.spawn(async move {
-                    let status = check_knowledge_health(&cfg).await;
-                    let _ = tx.send(AsyncMsg::KnowledgeHealth(generation, status));
-                });
-            }
-            PanelAction::CheckUpdate => {
-                if self.update_installing {
-                    panel.status("正在下载并安装更新，请稍候…".into());
-                } else if self.pending_update.is_some() {
-                    self.start_pending_update(now);
-                } else {
-                    panel.status("正在检查更新…".into());
-                    crate::workers::spawn_update_check(&self.rt, &self.config, &self.tx, self.window.hwnd());
-                }
-            }
-            PanelAction::InstallPlugin => {
-                let owner_hwnd = panel.hwnd();
-                if let Some(selected) =
-                    wisland_win32::pick_open_file(owner_hwnd, "选择插件 manifest.json")
-                {
-                    let now_secs = now.duration_since(self.t_start).as_secs_f64();
-                    let path = PathBuf::from(selected);
-                    match self.plugins.install_external(&path, now_secs, &self.config) {
-                        Ok((meta, effects)) => {
-                            self.expanded.plugin_tabs = self.plugins.tab_infos();
-                            sync_tabs(&self.config, &mut self.expanded);
-                            self.plugins.sync_active_view(&mut self.expanded);
-                            if let Some(panel) = self.settings_panel.as_mut() {
-                                panel.set_plugins(self.plugins.metas(), &self.config);
-                                panel.status(format!(
-                                    "已安装并热加载插件：{} ({})",
-                                    meta.name, meta.id
-                                ));
+                PanelAction::Save | PanelAction::SaveAndClose => {
+                    match settings_input::apply(
+                        &panel.draft,
+                        &self.config,
+                        &self.config_path,
+                        self.window,
+                        &mut self.hotkeys,
+                        self.knowledge_store.as_ref(),
+                    ) {
+                        Ok(next) => {
+                            if next != self.config {
+                                self.apply_previous =
+                                    Some(std::mem::replace(&mut self.config, next));
                             }
-                            self.apply_plugin_effects(effects, now);
-                            self.dirty = true;
-                        }
-                        Err(err) => {
-                            if let Some(panel) = self.settings_panel.as_mut() {
-                                panel.status(format!("安装失败：{err}"));
+                            if matches!(action, PanelAction::SaveAndClose) {
+                                self.last_settings_category = panel.category();
+                                self.health_generation += 1;
+                                self.settings_panel = None;
+                            } else {
+                                panel.saved(&self.config);
                             }
                         }
+                        Err(error) => panel.status(error),
                     }
                 }
-            }
-            PanelAction::UninstallPlugin => {
-                let externals = self.plugins.external_metas();
-                if externals.is_empty() {
-                    panel.status("当前没有已安装的外部插件可卸载".into());
-                } else {
-                    let items: Vec<TrayMenuItem> = externals
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| TrayMenuItem::Command {
-                            id: (i + 1) as u16,
-                            label: format!("卸载 {} ({})", m.name, m.id),
-                        })
-                        .collect();
-                    if let Some(choice) = panel.choose_menu(&items)
-                        && let Some(target) = externals.get(usize::from(choice).saturating_sub(1))
+                PanelAction::CheckConnection => {
+                    self.health_generation += 1;
+                    panel.status("正在检查连接…".into());
+                    let cfg = panel.draft.config.clone();
+                    let tx = self.tx.clone();
+                    let generation = self.health_generation;
+                    self.rt.spawn(async move {
+                        let status = check_knowledge_health(&cfg).await;
+                        let _ = tx.send(AsyncMsg::KnowledgeHealth(generation, status));
+                    });
+                }
+                PanelAction::CheckUpdate => {
+                    if self.update_installing {
+                        panel.status("正在下载并安装更新，请稍候…".into());
+                    } else if self.pending_update.is_some() {
+                        self.start_pending_update(now);
+                    } else {
+                        panel.status("正在检查更新…".into());
+                        crate::workers::spawn_update_check(
+                            &self.rt,
+                            &self.config,
+                            &self.tx,
+                            self.window.hwnd(),
+                        );
+                    }
+                }
+                PanelAction::InstallPlugin => {
+                    let owner_hwnd = panel.hwnd();
+                    if let Some(selected) =
+                        wisland_win32::pick_open_file(owner_hwnd, "选择插件 manifest.json")
                     {
-                        let target_id = target.id;
-                        let target_name = target.name.clone();
-                        match self.plugins.uninstall_external(target_id) {
-                            Ok(()) => {
+                        let now_secs = now.duration_since(self.t_start).as_secs_f64();
+                        let path = PathBuf::from(selected);
+                        match self.plugins.install_external(&path, now_secs, &self.config) {
+                            Ok((meta, effects)) => {
                                 self.expanded.plugin_tabs = self.plugins.tab_infos();
                                 sync_tabs(&self.config, &mut self.expanded);
                                 self.plugins.sync_active_view(&mut self.expanded);
                                 if let Some(panel) = self.settings_panel.as_mut() {
                                     panel.set_plugins(self.plugins.metas(), &self.config);
-                                    panel.status(format!("已卸载外部插件：{target_name}"));
+                                    panel.status(format!(
+                                        "已安装并热加载插件：{} ({})",
+                                        meta.name, meta.id
+                                    ));
                                 }
+                                self.apply_plugin_effects(effects, now);
                                 self.dirty = true;
                             }
                             Err(err) => {
                                 if let Some(panel) = self.settings_panel.as_mut() {
-                                    panel.status(format!("卸载失败：{err}"));
+                                    panel.status(format!("安装失败：{err}"));
                                 }
                             }
                         }
                     }
                 }
-            }
-            PanelAction::ReloadPlugins => {
-                let now_secs = now.duration_since(self.t_start).as_secs_f64();
-                let (count, effects) = self.plugins.reload_external(now_secs, &self.config);
-                self.expanded.plugin_tabs = self.plugins.tab_infos();
-                sync_tabs(&self.config, &mut self.expanded);
-                self.plugins.sync_active_view(&mut self.expanded);
-                if let Some(panel) = self.settings_panel.as_mut() {
-                    panel.set_plugins(self.plugins.metas(), &self.config);
-                    panel.status(format!("已热重载 {count} 个外部插件"));
-                }
-                self.apply_plugin_effects(effects, now);
-                self.dirty = true;
-            }
-        }
-    }
-
-    if let Some(previous) = self.apply_previous.take() {
-        let next = self.config.island();
-        let changed = |key: &str| self.config.get(key) != previous.get(key);
-        if changed("island") {
-            let previous_island = previous.island();
-            if next.edge != previous_island.edge
-                || next.pos != previous_island.pos
-                || next.screen != previous_island.screen
-                || changed("island.screen_name")
-            {
-                let (work, target_dpi) = IslandWindow::monitor_work_rect(
-                    next.screen as usize,
-                    self.config.get_str("island.screen_name").unwrap_or_default(),
-                );
-                self.placement = Placement::new(work, target_dpi);
-                let (width, height) = self.compact.size_hint_for_edge(next.edge);
-                let was_expanded = self.geom.expanded;
-                self.geom = IslandGeometry::new(
-                    work,
-                    next.edge,
-                    next.pos as f32,
-                    width * self.scale,
-                    height * self.scale,
-                );
-                self.geom.set_layout_scale(self.scale);
-                self.geom.set_expanded(was_expanded, page_content_height(&self.expanded) * self.scale);
-                self.pointer_press = None;
-            }
-            self.theme.set_mode(next.theme);
-            self.geom.motion_mode = next.motion;
-            self.window.set_keep_on_top(next.keep_on_top);
-            self.excluded = self.window.set_exclude_from_capture(next.exclude_from_capture)
-                && next.exclude_from_capture;
-            if next.exclude_from_capture != self.isl_cfg.exclude_from_capture {
-                self.backdrop_needs_refresh = true;
-            }
-            self.passthrough = next.passthrough;
-            self.window.set_passthrough(self.passthrough);
-            self.expanded.home.passthrough = self.passthrough;
-            self.expanded.home.pinned = next.expand_mode == "always";
-            self.last_service_poll = now;
-            self.service_events.invalidate(now);
-            if changed("island.avoid_other_islands")
-                && self.config.get_bool("island.avoid_other_islands") == Some(false)
-            {
-                self.placement.adjust_for_blockers(self.window, &mut self.geom, next.pos as f32, false);
-            }
-            if next.font_family != self.isl_cfg.font_family {
-                if let Err(error) = self.renderer.set_font_family(&next.font_family) {
-                    if let Some(settings) = self.settings_panel.as_mut() {
-                        settings.status(format!("字体应用失败：{error}"));
+                PanelAction::UninstallPlugin => {
+                    let externals = self.plugins.external_metas();
+                    if externals.is_empty() {
+                        panel.status("当前没有已安装的外部插件可卸载".into());
+                    } else {
+                        let items: Vec<TrayMenuItem> = externals
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| TrayMenuItem::Command {
+                                id: (i + 1) as u16,
+                                label: format!("卸载 {} ({})", m.name, m.id),
+                            })
+                            .collect();
+                        if let Some(choice) = panel.choose_menu(&items)
+                            && let Some(target) =
+                                externals.get(usize::from(choice).saturating_sub(1))
+                        {
+                            let target_id = target.id;
+                            let target_name = target.name.clone();
+                            match self.plugins.uninstall_external(target_id) {
+                                Ok(()) => {
+                                    self.expanded.plugin_tabs = self.plugins.tab_infos();
+                                    sync_tabs(&self.config, &mut self.expanded);
+                                    self.plugins.sync_active_view(&mut self.expanded);
+                                    if let Some(panel) = self.settings_panel.as_mut() {
+                                        panel.set_plugins(self.plugins.metas(), &self.config);
+                                        panel.status(format!("已卸载外部插件：{target_name}"));
+                                    }
+                                    self.dirty = true;
+                                }
+                                Err(err) => {
+                                    if let Some(panel) = self.settings_panel.as_mut() {
+                                        panel.status(format!("卸载失败：{err}"));
+                                    }
+                                }
+                            }
+                        }
                     }
-                } else {
-                    self.compact.label_width = self.renderer.measure_media_text(&self.compact.media_label);
                 }
-            }
-            if next.expand_mode != self.isl_cfg.expand_mode {
-                self.hover_enter_at = None;
-                self.hover_leave_at = None;
-                if next.expand_mode == "always" || next.expand_mode == "never" {
-                    self.geom.set_expanded(
-                        next.expand_mode == "always",
-                        page_content_height(&self.expanded) * self.scale,
-                    );
-                }
-            }
-            let cycle_changed = changed("island.compact_view")
-                || changed("island.auto_cycle_s")
-                || changed("island.compact_cycle_items")
-                || changed("island.compact_cycle_durations");
-            if cycle_changed {
-                self.compact_cycle = crate::frame_loop::CompactCycleSchedule::from_config(&self.config);
-                self.base_view = self.compact_cycle.initial_view(&next.compact_view);
-                self.wheel_view = None;
-                self.rotation_elapsed = Duration::ZERO;
-            }
-            if changed("island.pet_pack")
-                || changed("island.pet_fit")
-                || changed("island.pet_cycle_s")
-                || changed("island.gaze_cycle_s")
-                || wisland_render::pet_pack::take_dirty()
-            {
-                self.pet.configure(&self.config);
-            }
-            self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);
-            self.collapse_delay_ms = self.config.get_u64("island.collapse_delay_ms").unwrap_or(320);
-            self.hover_expand = self.config.get_bool("island.hover_expand").unwrap_or(true);
-            self.hide_fullscreen = self.config.get_bool("island.hide_fullscreen").unwrap_or(true);
-            if !self.hide_fullscreen {
-                self.fs_hidden = false;
-                self.window.show();
-            }
-            self.compact_on_maximize = self.config
-                .get_bool("island.compact_on_maximize")
-                .unwrap_or(true);
-            if !self.compact_on_maximize {
-                self.minimized_for_maximize = false;
-                self.show_normal_compact = false;
-            }
-            self.blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
-            sync_tabs(&self.config, &mut self.expanded);
-            self.isl_cfg = next;
-        }
-        if changed("updates") && !self.update_installing {
-            self.pending_update = None;
-            if let Some(panel) = self.settings_panel.as_mut() {
-                panel.set_update_label(None, &self.config);
-            }
-        }
-        if changed("media") {
-            self.media_auto_show = self.config.get_bool("media.auto_show").unwrap_or(true);
-            if changed("media.priority") {
-                let _ = self.media_tx.send(MediaCommand::Priority(extract_string_list(
-                    &self.config,
-                    "media.priority",
-                )));
-            }
-            if changed("media.bilibili_subtitle_mode")
-                && self.config.get_bool("media.bilibili_bridge").unwrap_or(true)
-                && let Some(cached) = &self.bilibili_cache
-                && crate::bilibili_bridge::titles_match(&self.compact.media_title, &cached.title)
-            {
-                let mode = crate::bilibili_bridge::SubtitleMode::parse(
-                    self.config.get_str("media.bilibili_subtitle_mode"),
-                );
-                if let Some(track) = cached.build_track(mode) {
-                    self.lyrics_track = Some(std::sync::Arc::new(track));
-                    self.line_index = None;
+                PanelAction::ReloadPlugins => {
+                    let now_secs = now.duration_since(self.t_start).as_secs_f64();
+                    let (count, effects) = self.plugins.reload_external(now_secs, &self.config);
+                    self.expanded.plugin_tabs = self.plugins.tab_infos();
+                    sync_tabs(&self.config, &mut self.expanded);
+                    self.plugins.sync_active_view(&mut self.expanded);
+                    if let Some(panel) = self.settings_panel.as_mut() {
+                        panel.set_plugins(self.plugins.metas(), &self.config);
+                        panel.status(format!("已热重载 {count} 个外部插件"));
+                    }
+                    self.apply_plugin_effects(effects, now);
                     self.dirty = true;
                 }
             }
-            if changed("media.lyrics")
-                || changed("media.online_details")
-                || changed("media.bilibili_bridge")
-                || changed("media.lyrics_sources")
-                || changed("media.lyrics_custom_url")
-            {
-                if changed("media.bilibili_bridge") {
-                    self.bilibili_bridge.abort();
-                    self.bilibili_cache = None;
-                    self.bilibili_bridge = crate::bilibili_bridge::spawn_bilibili_bridge(
-                        &self.rt,
-                        self.config.get_bool("media.bilibili_bridge").unwrap_or(true),
-                        &self.tx,
+        }
+
+        if let Some(previous) = self.apply_previous.take() {
+            let next = self.config.island();
+            let changed = |key: &str| self.config.get(key) != previous.get(key);
+            if changed("island") {
+                let previous_island = previous.island();
+                if next.edge != previous_island.edge
+                    || next.pos != previous_island.pos
+                    || next.screen != previous_island.screen
+                    || changed("island.screen_name")
+                {
+                    let (work, target_dpi) = IslandWindow::monitor_work_rect(
+                        next.screen as usize,
+                        self.config
+                            .get_str("island.screen_name")
+                            .unwrap_or_default(),
+                    );
+                    self.placement = Placement::new(work, target_dpi);
+                    let (width, height) = self.compact.size_hint_for_edge(next.edge);
+                    let was_expanded = self.geom.expanded;
+                    self.geom = IslandGeometry::new(
+                        work,
+                        next.edge,
+                        next.pos as f32,
+                        width * self.scale,
+                        height * self.scale,
+                    );
+                    self.geom.set_layout_scale(self.scale);
+                    self.geom.set_expanded(
+                        was_expanded,
+                        page_content_height(&self.expanded) * self.scale,
+                    );
+                    self.pointer_press = None;
+                }
+                self.theme.set_mode(next.theme);
+                self.geom.motion_mode = next.motion;
+                self.window.set_keep_on_top(next.keep_on_top);
+                self.excluded = self
+                    .window
+                    .set_exclude_from_capture(next.exclude_from_capture)
+                    && next.exclude_from_capture;
+                if next.exclude_from_capture != self.isl_cfg.exclude_from_capture {
+                    self.backdrop_needs_refresh = true;
+                }
+                self.passthrough = next.passthrough;
+                self.window.set_passthrough(self.passthrough);
+                self.expanded.home.passthrough = self.passthrough;
+                self.expanded.home.pinned = next.expand_mode == "always";
+                self.last_service_poll = now;
+                self.service_events.invalidate(now);
+                if changed("island.avoid_other_islands")
+                    && self.config.get_bool("island.avoid_other_islands") == Some(false)
+                {
+                    self.placement.adjust_for_blockers(
+                        self.window,
+                        &mut self.geom,
+                        next.pos as f32,
+                        false,
                     );
                 }
-                if let Some(job) = self.lyrics_job.take() {
-                    job.abort();
+                if next.font_family != self.isl_cfg.font_family {
+                    if let Err(error) = self.renderer.set_font_family(&next.font_family) {
+                        if let Some(settings) = self.settings_panel.as_mut() {
+                            settings.status(format!("字体应用失败：{error}"));
+                        }
+                    } else {
+                        self.compact.label_width =
+                            self.renderer.measure_media_text(&self.compact.media_label);
+                    }
                 }
-                self.lyrics_service = None;
-                if let Some(job) = self.details_job.take() {
-                    job.abort();
+                if next.expand_mode != self.isl_cfg.expand_mode {
+                    self.hover_enter_at = None;
+                    self.hover_leave_at = None;
+                    if next.expand_mode == "always" || next.expand_mode == "never" {
+                        self.geom.set_expanded(
+                            next.expand_mode == "always",
+                            page_content_height(&self.expanded) * self.scale,
+                        );
+                    }
                 }
-                self.track_details = Default::default();
-                self.lyric_generation += 1;
-                self.lyric_key = None;
-                self.lyrics_track = None;
-                self.compact.media_title.clear();
-                self.compact.lyric_line = None;
+                let cycle_changed = changed("island.compact_view")
+                    || changed("island.auto_cycle_s")
+                    || changed("island.compact_cycle_items")
+                    || changed("island.compact_cycle_durations");
+                if cycle_changed {
+                    self.compact_cycle =
+                        crate::frame_loop::CompactCycleSchedule::from_config(&self.config);
+                    self.base_view = self.compact_cycle.initial_view(&next.compact_view);
+                    self.wheel_view = None;
+                    self.rotation_elapsed = Duration::ZERO;
+                }
+                if changed("island.pet_pack")
+                    || changed("island.pet_fit")
+                    || changed("island.pet_cycle_s")
+                    || changed("island.gaze_cycle_s")
+                    || wisland_render::pet_pack::take_dirty()
+                {
+                    self.pet.configure(&self.config);
+                }
+                self.hover_expand_ms = self.config.get_u64("island.hover_expand_ms").unwrap_or(120);
+                self.collapse_delay_ms = self
+                    .config
+                    .get_u64("island.collapse_delay_ms")
+                    .unwrap_or(320);
+                self.hover_expand = self.config.get_bool("island.hover_expand").unwrap_or(true);
+                self.hide_fullscreen = self
+                    .config
+                    .get_bool("island.hide_fullscreen")
+                    .unwrap_or(true);
+                if !self.hide_fullscreen {
+                    self.fs_hidden = false;
+                    self.window.show();
+                }
+                self.compact_on_maximize = self
+                    .config
+                    .get_bool("island.compact_on_maximize")
+                    .unwrap_or(true);
+                if !self.compact_on_maximize {
+                    self.minimized_for_maximize = false;
+                    self.show_normal_compact = false;
+                }
+                self.blur_interval = Duration::from_secs_f64(1.0 / next.blur_fps.max(1) as f64);
+                sync_tabs(&self.config, &mut self.expanded);
+                self.isl_cfg = next;
             }
+            if changed("updates") && !self.update_installing {
+                self.pending_update = None;
+                if let Some(panel) = self.settings_panel.as_mut() {
+                    panel.set_update_label(None, &self.config);
+                }
+            }
+            if changed("media") {
+                self.media_auto_show = self.config.get_bool("media.auto_show").unwrap_or(true);
+                if changed("media.priority") {
+                    let _ = self
+                        .media_tx
+                        .send(MediaCommand::Priority(extract_string_list(
+                            &self.config,
+                            "media.priority",
+                        )));
+                }
+                if changed("media.bilibili_subtitle_mode")
+                    && self
+                        .config
+                        .get_bool("media.bilibili_bridge")
+                        .unwrap_or(true)
+                    && let Some(cached) = &self.bilibili_cache
+                    && crate::bilibili_bridge::titles_match(
+                        &self.compact.media_title,
+                        &cached.title,
+                    )
+                {
+                    let mode = crate::bilibili_bridge::SubtitleMode::parse(
+                        self.config.get_str("media.bilibili_subtitle_mode"),
+                    );
+                    if let Some(track) = cached.build_track(mode) {
+                        self.lyrics_track = Some(std::sync::Arc::new(track));
+                        self.line_index = None;
+                        self.dirty = true;
+                    }
+                }
+                if changed("media.lyrics")
+                    || changed("media.online_details")
+                    || changed("media.bilibili_bridge")
+                    || changed("media.lyrics_sources")
+                    || changed("media.lyrics_custom_url")
+                {
+                    if changed("media.bilibili_bridge") {
+                        self.bilibili_bridge.abort();
+                        self.bilibili_cache = None;
+                        self.bilibili_bridge = crate::bilibili_bridge::spawn_bilibili_bridge(
+                            &self.rt,
+                            self.config
+                                .get_bool("media.bilibili_bridge")
+                                .unwrap_or(true),
+                            &self.tx,
+                        );
+                    }
+                    if let Some(job) = self.lyrics_job.take() {
+                        job.abort();
+                    }
+                    self.lyrics_service = None;
+                    if let Some(job) = self.details_job.take() {
+                        job.abort();
+                    }
+                    self.track_details = Default::default();
+                    self.lyric_generation += 1;
+                    self.lyric_key = None;
+                    self.lyrics_track = None;
+                    self.compact.media_title.clear();
+                    self.compact.lyric_line = None;
+                }
+            }
+            if changed("weather") {
+                self.weather_reset_cache = changed("weather.units") || changed("weather.api_key");
+                self.weather_refresh = true;
+            }
+            if changed("notify") || changed("dsh") {
+                sync_message_modules(
+                    &self.config,
+                    &mut self.expanded,
+                    &mut self.compact,
+                    &mut self.message_kinds,
+                    &mut self.body_preview,
+                );
+                if changed("notify.modules")
+                    || changed("notify.toast_apps")
+                    || changed("notify.flash_processes")
+                    || changed("dsh")
+                {
+                    self.flash_processes = extract_flash_processes(&self.config);
+                    self.notify_worker.abort();
+                    self.notify_worker = spawn_notifications(&self.rt, &self.config, &self.tx);
+                }
+            }
+            if changed("notify.popup")
+                || changed("island.exclude_from_capture")
+                || changed("island.screen_name")
+            {
+                self.desktop_popups = notifications::DesktopPopups::configured(
+                    &self.config,
+                    self.placement.work,
+                    self.placement.dpi,
+                );
+            }
+            if changed("island.onboarding_done")
+                && self.config.get_bool("island.onboarding_done") == Some(false)
+            {
+                self.expanded.onboarding_step = Some(0);
+            }
+            if changed("translate") {
+                translation::sync_view(&self.config, &mut self.expanded.translate);
+            }
+            if changed("launcher") {
+                self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
+                let max_scroll = HomeLayout::new(RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: EXP_W - PAD * 2.0,
+                    h: 240.0,
+                })
+                .max_scroll(self.expanded.home.launcher.len());
+                self.expanded.home.launcher_scroll =
+                    self.expanded.home.launcher_scroll.clamp(0.0, max_scroll);
+                self.launcher_icons_pending = true;
+            }
+            if changed("clipboard.max") {
+                self.clip_max = self.config.get_u64("clipboard.max").unwrap_or(10) as usize;
+            }
+            if changed("clash")
+                && let Some(ctrl_tx) = &self.ctrl_tx
+            {
+                let next_dir = self
+                    .config
+                    .get_str("clash.config_dir")
+                    .map(|dir| PathBuf::from(expand_env_vars(dir)))
+                    .unwrap_or_default();
+                let _ = ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
+            }
+            if changed("knowledge") {
+                sync_knowledge_hint(&self.config, &mut self.expanded);
+                self.knowledge_sync.abort();
+                let tx = self.tx.clone();
+                self.knowledge_sync = self.rt.spawn(sync_queue(
+                    PathBuf::from(crate::resources::KNOWLEDGE_DIR),
+                    self.config.clone(),
+                    move || {
+                        let _ = tx.send(AsyncMsg::KnowledgeChanged);
+                    },
+                ));
+                if let Some(store) = &self.knowledge_store {
+                    sync_knowledge_views(store, &mut self.expanded);
+                }
+            }
+            if changed("stocks") || changed("island.hidden_tabs") {
+                self.expanded.m4.stocks.retain(|row| row.market == "fund");
+                self.restart_stocks();
+            }
+            self.dirty = true;
         }
-        if changed("weather") {
-            self.weather_reset_cache = changed("weather.units") || changed("weather.api_key");
-            self.weather_refresh = true;
-        }
-        if changed("notify") || changed("dsh") {
-            sync_message_modules(
-                &self.config,
+        if self.weather_refresh {
+            self.weather_refresh = false;
+            self.weather_worker.abort();
+            self.weather_generation += 1;
+            let desired = self
+                .weather_pending_selection
+                .take()
+                .or_else(|| self.weather_cities.get(self.weather_selected).cloned());
+            let next_cities = weather_ui::cities(&self.config);
+            let next_data = next_cities
+                .iter()
+                .map(|city| {
+                    if self.weather_reset_cache {
+                        return None;
+                    }
+                    self.weather_cities
+                        .iter()
+                        .position(|previous| weather_ui::same_city(previous, city))
+                        .and_then(|index| self.weather_data[index].clone())
+                })
+                .collect();
+            self.weather_reset_cache = false;
+            self.weather_selected = desired
+                .as_ref()
+                .and_then(|city| {
+                    next_cities
+                        .iter()
+                        .position(|entry| weather_ui::same_city(entry, city))
+                })
+                .unwrap_or(0);
+            self.weather_cities = next_cities;
+            self.weather_data = next_data;
+            weather_ui::sync_views(
+                &self.weather_cities,
+                &self.weather_data,
+                self.weather_selected,
                 &mut self.expanded,
                 &mut self.compact,
-                &mut self.message_kinds,
-                &mut self.body_preview,
             );
-            if changed("notify.modules")
-                || changed("notify.toast_apps")
-                || changed("notify.flash_processes")
-                || changed("dsh")
-            {
-                self.flash_processes = extract_flash_processes(&self.config);
-                self.notify_worker.abort();
-                self.notify_worker = spawn_notifications(&self.rt, &self.config, &self.tx);
-            }
-        }
-        if changed("notify.popup")
-            || changed("island.exclude_from_capture")
-            || changed("island.screen_name")
-        {
-            self.desktop_popups = notifications::DesktopPopups::configured(
-                &self.config,
-                self.placement.work,
-                self.placement.dpi,
-            );
-        }
-        if changed("island.onboarding_done")
-            && self.config.get_bool("island.onboarding_done") == Some(false)
-        {
-            self.expanded.onboarding_step = Some(0);
-        }
-        if changed("translate") {
-            translation::sync_view(&self.config, &mut self.expanded.translate);
-        }
-        if changed("launcher") {
-            self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
-            let max_scroll = HomeLayout::new(RectF {
-                x: 0.0,
-                y: 0.0,
-                w: EXP_W - PAD * 2.0,
-                h: 240.0,
-            })
-            .max_scroll(self.expanded.home.launcher.len());
-            self.expanded.home.launcher_scroll = self.expanded.home.launcher_scroll.clamp(0.0, max_scroll);
-            self.launcher_icons_pending = true;
-        }
-        if changed("clipboard.max") {
-            self.clip_max = self.config.get_u64("clipboard.max").unwrap_or(10) as usize;
-        }
-        if changed("clash") && let Some(ctrl_tx) = &self.ctrl_tx {
-            let next_dir = self.config
-                .get_str("clash.config_dir")
-                .map(|dir| PathBuf::from(expand_env_vars(dir)))
-                .unwrap_or_default();
-            let _ = ctrl_tx.send(ControlCommand::SetConfigDir(next_dir));
-        }
-        if changed("knowledge") {
-            sync_knowledge_hint(&self.config, &mut self.expanded);
-            self.knowledge_sync.abort();
-            let tx = self.tx.clone();
-            self.knowledge_sync = self.rt.spawn(sync_queue(
-                PathBuf::from(crate::resources::KNOWLEDGE_DIR),
+            self.weather_worker = self.rt.spawn(weather_ui::run_weather_worker(
+                self.weather_wake.clone(),
                 self.config.clone(),
-                move || {
-                    let _ = tx.send(AsyncMsg::KnowledgeChanged);
-                },
+                self.weather_cities.clone(),
+                self.weather_generation,
+                self.tx.clone(),
             ));
-            if let Some(store) = &self.knowledge_store {
-                sync_knowledge_views(store, &mut self.expanded);
-            }
+            self.dirty = true;
         }
-        if changed("stocks") || changed("island.hidden_tabs") {
-            self.expanded.m4.stocks.retain(|row| row.market == "fund");
-            self.restart_stocks();
+        if self
+            .weather_status_until
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.weather_status_until = None;
+            self.expanded.m4.weather_status = if self.expanded.m4.weather.temp_text.is_empty() {
+                String::new()
+            } else {
+                self.expanded.m4.weather.error.clone()
+            };
+            self.dirty = true;
         }
-        self.dirty = true;
-    }
-    if self.weather_refresh {
-        self.weather_refresh = false;
-        self.weather_worker.abort();
-        self.weather_generation += 1;
-        let desired = self.weather_pending_selection
-            .take()
-            .or_else(|| self.weather_cities.get(self.weather_selected).cloned());
-        let next_cities = weather_ui::cities(&self.config);
-        let next_data = next_cities
-            .iter()
-            .map(|city| {
-                if self.weather_reset_cache {
-                    return None;
-                }
-                self.weather_cities
-                    .iter()
-                    .position(|previous| weather_ui::same_city(previous, city))
-                    .and_then(|index| self.weather_data[index].clone())
-            })
-            .collect();
-        self.weather_reset_cache = false;
-        self.weather_selected = desired
-            .as_ref()
-            .and_then(|city| {
-                next_cities
-                    .iter()
-                    .position(|entry| weather_ui::same_city(entry, city))
-            })
-            .unwrap_or(0);
-        self.weather_cities = next_cities;
-        self.weather_data = next_data;
-        weather_ui::sync_views(
-            &self.weather_cities,
-            &self.weather_data,
-            self.weather_selected,
-            &mut self.expanded,
-            &mut self.compact,
-        );
-        self.weather_worker = self.rt.spawn(weather_ui::run_weather_worker(
-            self.weather_wake.clone(),
-            self.config.clone(),
-            self.weather_cities.clone(),
-            self.weather_generation,
-            self.tx.clone(),
-        ));
-        self.dirty = true;
-    }
-    if self.weather_status_until.is_some_and(|deadline| now >= deadline) {
-        self.weather_status_until = None;
-        self.expanded.m4.weather_status = if self.expanded.m4.weather.temp_text.is_empty() {
-            String::new()
-        } else {
-            self.expanded.m4.weather.error.clone()
-        };
-        self.dirty = true;
-    }
-
     }
 }
 

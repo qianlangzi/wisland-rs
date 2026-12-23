@@ -15,14 +15,19 @@ pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
             "shift" => modifiers |= 0x4,
             "win" => modifiers |= 0x8,
             token => {
-                if key.is_some() { return None; }
+                if key.is_some() {
+                    return None;
+                }
                 key = Some(match token {
                     "space" => 0x20,
-                    s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() =>
-                        s.as_bytes()[0].to_ascii_uppercase() as u32,
+                    s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
+                        s.as_bytes()[0].to_ascii_uppercase() as u32
+                    }
                     s => {
                         let number = s.strip_prefix('f')?.parse::<u32>().ok()?;
-                        if !(1..=24).contains(&number) { return None; }
+                        if !(1..=24).contains(&number) {
+                            return None;
+                        }
                         0x6f + number
                     }
                 });
@@ -102,7 +107,14 @@ mod tests {
 
     #[test]
     fn rejects_misspellings_extra_keys_and_invalid_function_keys() {
-        for spec in ["Ctrl+Altt+Q", "Ctrl+Shift+A+B", "F25", "Ctrl+F0", "Ctrl++Q", "Alt+中"] {
+        for spec in [
+            "Ctrl+Altt+Q",
+            "Ctrl+Shift+A+B",
+            "F25",
+            "Ctrl+F0",
+            "Ctrl++Q",
+            "Alt+中",
+        ] {
             assert_eq!(parse_hotkey(spec), None, "{spec}");
         }
     }

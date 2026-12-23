@@ -3,10 +3,10 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use wisland_core::shape::RectF;
 
-use crate::paint::PaintContext;
 use crate::compact::d2d_color;
 use crate::pages::fill_circle;
 use crate::pages::primitives::stroke_rr;
+use crate::paint::PaintContext;
 
 use super::{ExpandedHitZones, ExpandedRenderState, contains, draw_text_aligned, fill_rounded};
 
@@ -67,7 +67,12 @@ pub(super) fn paint_onboarding(
     state: &ExpandedRenderState,
     step: u8,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     let idx = (step as usize).min(ONBOARDING_STEPS - 1);
     let (title, body, tip) = SLIDES[idx];
     let card = card_rect(content);

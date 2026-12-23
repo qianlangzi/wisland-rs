@@ -133,7 +133,9 @@ impl PetController {
         // Draw without replacement. At the start of a round the last pick
         // sits at index zero, so exclude it from the first draw.
         let start = usize::from(self.remaining == 0 && self.mood != PetMood::Idle);
-        if self.remaining == 0 { self.remaining = self.choices.len(); }
+        if self.remaining == 0 {
+            self.remaining = self.choices.len();
+        }
         let idx = start + ((self.rng_state >> 32) as usize) % (self.remaining - start);
         self.remaining -= 1;
         self.choices.swap(idx, self.remaining);
@@ -164,8 +166,16 @@ impl PetController {
     }
 
     pub fn step(&mut self, now: Instant, dt: f32, input: PetInput) -> PetFace {
-        let PetInput { look_px, near, pressed, compact, quiet, audio_peak } = input;
-        self.press.to(if pressed && !quiet { 1. } else { 0. }, None, None);
+        let PetInput {
+            look_px,
+            near,
+            pressed,
+            compact,
+            quiet,
+            audio_peak,
+        } = input;
+        self.press
+            .to(if pressed && !quiet { 1. } else { 0. }, None, None);
         self.press.step(dt);
         if let Some(pack) = &mut self.pack {
             let since = *pack.since.get_or_insert(now);
@@ -211,7 +221,8 @@ impl PetController {
 
         let active_mood = if self.surprise_until.is_some_and(|until| now < until) {
             PetMood::Surprise
-        } else if near || holding_tap
+        } else if near
+            || holding_tap
             || (compact && !quiet && self.idle_until.is_some_and(|until| now < until))
         {
             self.mood
@@ -238,8 +249,15 @@ impl PetController {
 
         self.ex.to(tx, None, None);
         self.ey.to(ty, None, None);
-        self.expression
-            .to(if active_mood == PetMood::Idle { 0.0 } else { 1.0 }, None, None);
+        self.expression.to(
+            if active_mood == PetMood::Idle {
+                0.0
+            } else {
+                1.0
+            },
+            None,
+            None,
+        );
 
         let hr = Local::now().hour();
         let sleep_delay = if (6..23).contains(&hr) { 60.0 } else { 15.0 };
@@ -280,8 +298,8 @@ impl PetController {
         };
 
         let beat_amt = self.beat.x.clamp(0.0, 1.0);
-        let bounce = (elapsed * 8.5).sin() * 1.4 * scale * beat_amt
-            - self.tap_bounce.x * 2.2 * scale;
+        let bounce =
+            (elapsed * 8.5).sin() * 1.4 * scale * beat_amt - self.tap_bounce.x * 2.2 * scale;
         let pulse = (elapsed * 7.0).sin();
 
         PetFace {
@@ -388,13 +406,20 @@ impl PlaybackRequest {
     /// Ignore samples already in flight at click time and give the player a bounded
     /// window to acknowledge. Never apply an old request to a different track.
     pub fn reconcile(
-        pending: &mut Option<Self>, same_track: bool, sampled: Instant, reported: bool,
+        pending: &mut Option<Self>,
+        same_track: bool,
+        sampled: Instant,
+        reported: bool,
         cloud_music: bool,
     ) -> bool {
-        let Some(request) = *pending else { return reported };
+        let Some(request) = *pending else {
+            return reported;
+        };
         let grace = if cloud_music { 5000 } else { 900 };
-        if same_track && (sampled < request.at || (reported != request.playing
-            && sampled.duration_since(request.at) < Duration::from_millis(grace)))
+        if same_track
+            && (sampled < request.at
+                || (reported != request.playing
+                    && sampled.duration_since(request.at) < Duration::from_millis(grace)))
         {
             return request.playing;
         }
@@ -433,10 +458,16 @@ impl MediaTimeline {
         // A caption-only player has no absolute clock. Count from first
         // observation, freeze on pause and hand back to the real clock as
         // soon as Windows or the player supplies one.
-        if !media.position_known && media.is_music_player() && media.supports_lyrics()
+        if !media.position_known
+            && media.is_music_player()
+            && media.supports_lyrics()
             && (media.playing || (!changed && self.position_known))
         {
-            self.position_s = if changed { 0. } else { self.current_position(sampled).unwrap_or(0.) };
+            self.position_s = if changed {
+                0.
+            } else {
+                self.current_position(sampled).unwrap_or(0.)
+            };
             self.stamp = sampled;
             self.duration_s = media.duration_s.max(0.);
             self.position_known = true;
@@ -447,7 +478,10 @@ impl MediaTimeline {
             return;
         }
         let mut pos = media.position_s.max(0.);
-        if !changed && !self.estimated && let Some(old) = self.current_position(sampled) {
+        if !changed
+            && !self.estimated
+            && let Some(old) = self.current_position(sampled)
+        {
             let error = pos - old;
             if let Some(seek) = self.seek_at
                 && (sampled < seek
@@ -657,7 +691,10 @@ pub fn launch_home_item(config: &Config, index: usize) -> bool {
     if args.is_empty() {
         launch_app(&path)
     } else {
-        std::process::Command::new(&path).args(&args).spawn().is_ok()
+        std::process::Command::new(&path)
+            .args(&args)
+            .spawn()
+            .is_ok()
     }
 }
 
@@ -670,7 +707,10 @@ mod tests {
         let start = Instant::now();
         let mut pet = PetController::new(start);
         pet.configure_loaded(10, 1, PetFitMode::Stretch, Duration::from_secs(10));
-        let compact = PetInput { compact: true, ..Default::default() };
+        let compact = PetInput {
+            compact: true,
+            ..Default::default()
+        };
         let home = PetInput::default();
         let t = |seconds| start + Duration::from_secs(seconds);
         // The first visible frame starts the timer, even after a long hidden period.
@@ -683,9 +723,19 @@ mod tests {
         assert!(second.visibly_differs(first));
         assert_eq!(pet.step(t(48), 0.016, compact).pack_frame, Some(1));
         for i in 2..=10 {
-            assert_eq!(pet.step(t(29 + 10 * i), 0.016, home).pack_frame, Some(i as usize % 10));
+            assert_eq!(
+                pet.step(t(29 + 10 * i), 0.016, home).pack_frame,
+                Some(i as usize % 10)
+            );
         }
-        let held = pet.step(t(139), 0.016, PetInput { pressed: true, ..compact });
+        let held = pet.step(
+            t(139),
+            0.016,
+            PetInput {
+                pressed: true,
+                ..compact
+            },
+        );
         assert_eq!(held.pack_frame, Some(0));
         assert!(held.press > 0.);
         pet.tap(t(140));
@@ -704,7 +754,9 @@ mod tests {
                 look_px: PointF::new(2400. * sign, -1800. * sign),
                 ..Default::default()
             };
-            for _ in 0..90 { pet.step(later, 0.016, input); }
+            for _ in 0..90 {
+                pet.step(later, 0.016, input);
+            }
             let face = pet.step(later, 0.016, input);
             assert_eq!(face.pack_frame, Some(1));
             assert_eq!(face.fit, PetFitMode::Cover);
@@ -731,7 +783,15 @@ mod tests {
             for step in 1..=INTERACTIVE_MOODS.len() as u64 {
                 let t = now + Duration::from_millis((round * 10 + step) * 100);
                 pet.tap(t);
-                let frame = pet.step(t, 0.016, PetInput { near: true, pressed: true, ..Default::default() });
+                let frame = pet.step(
+                    t,
+                    0.016,
+                    PetInput {
+                        near: true,
+                        pressed: true,
+                        ..Default::default()
+                    },
+                );
                 assert_ne!(frame.mood, PetMood::Idle);
                 assert_ne!(frame.mood, prev);
                 assert!(frame.press > 0.0);
@@ -747,13 +807,21 @@ mod tests {
         let quiet_face = compact_pet.step(
             now + Duration::from_secs(4),
             0.016,
-            PetInput { compact: true, quiet: true, ..Default::default() },
+            PetInput {
+                compact: true,
+                quiet: true,
+                ..Default::default()
+            },
         );
         assert_eq!(quiet_face.mood, PetMood::Idle);
         let lively_face = compact_pet.step(
             now + Duration::from_secs(4),
             0.016,
-            PetInput { compact: true, quiet: false, ..Default::default() },
+            PetInput {
+                compact: true,
+                quiet: false,
+                ..Default::default()
+            },
         );
         assert_ne!(lively_face.mood, PetMood::Idle);
     }
@@ -763,11 +831,29 @@ mod tests {
         let at = Instant::now();
         let mut request = Some(PlaybackRequest { at, playing: true });
         let earlier = at - Duration::from_millis(20);
-        assert!(PlaybackRequest::reconcile(&mut request, true, earlier, true, true));
+        assert!(PlaybackRequest::reconcile(
+            &mut request,
+            true,
+            earlier,
+            true,
+            true
+        ));
         assert!(request.is_some());
         let later = at + Duration::from_secs(2);
-        assert!(PlaybackRequest::reconcile(&mut request, true, later, false, true));
-        assert!(PlaybackRequest::reconcile(&mut request, true, later, true, true));
+        assert!(PlaybackRequest::reconcile(
+            &mut request,
+            true,
+            later,
+            false,
+            true
+        ));
+        assert!(PlaybackRequest::reconcile(
+            &mut request,
+            true,
+            later,
+            true,
+            true
+        ));
         assert!(request.is_none());
     }
 
@@ -775,11 +861,23 @@ mod tests {
     fn a_track_change_or_timeout_ends_optimistic_playback() {
         let at = Instant::now();
         let mut request = Some(PlaybackRequest { at, playing: false });
-        assert!(PlaybackRequest::reconcile(&mut request, false, at, true, true));
+        assert!(PlaybackRequest::reconcile(
+            &mut request,
+            false,
+            at,
+            true,
+            true
+        ));
         assert!(request.is_none());
         let mut request = Some(PlaybackRequest { at, playing: false });
         let late = at + Duration::from_secs(6);
-        assert!(PlaybackRequest::reconcile(&mut request, true, late, true, true));
+        assert!(PlaybackRequest::reconcile(
+            &mut request,
+            true,
+            late,
+            true,
+            true
+        ));
         assert!(request.is_none());
     }
 
@@ -787,7 +885,11 @@ mod tests {
     fn late_duration_preserves_position_and_cannot_override_native_data() {
         let t = Instant::now();
         let mut clock = MediaTimeline::new(t);
-        let mut m = MediaState { position_known: true, position_s: 13., ..Default::default() };
+        let mut m = MediaState {
+            position_known: true,
+            position_s: 13.,
+            ..Default::default()
+        };
         clock.update(&m, t, true);
         clock.supplement_duration(150.);
         assert_eq!(clock.duration(), 150.);
@@ -836,16 +938,26 @@ mod tests {
     fn clicking_pause_freezes_the_timeline_before_the_next_media_poll() {
         let at = Instant::now();
         let mut clock = MediaTimeline::new(at);
-        clock.update(&MediaState {
-            playing: true,
-            position_s: 10.,
-            position_known: true,
-            ..Default::default()
-        }, at, true);
+        clock.update(
+            &MediaState {
+                playing: true,
+                position_s: 10.,
+                position_known: true,
+                ..Default::default()
+            },
+            at,
+            true,
+        );
         clock.set_playing(false, at + Duration::from_millis(500));
-        assert_eq!(clock.current_position(at + Duration::from_secs(2)), Some(10.5));
+        assert_eq!(
+            clock.current_position(at + Duration::from_secs(2)),
+            Some(10.5)
+        );
         clock.set_playing(true, at + Duration::from_secs(2));
-        assert_eq!(clock.current_position(at + Duration::from_secs(3)), Some(11.5));
+        assert_eq!(
+            clock.current_position(at + Duration::from_secs(3)),
+            Some(11.5)
+        );
     }
 
     #[test]

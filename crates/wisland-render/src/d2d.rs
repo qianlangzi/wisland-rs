@@ -33,9 +33,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
     DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_GPU_PREFERENCE_UNSPECIFIED, DXGI_PRESENT,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice,
-    IDXGIFactory6, IDXGISurface, IDXGISwapChain1,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6, IDXGISurface,
+    IDXGISwapChain1,
 };
 use windows::core::{IUnknown, Interface};
 use wisland_core::shape::{Edge, RectF};
@@ -465,12 +465,7 @@ impl LiquidGlassRenderer {
         let formats = TextFormats::new(&dwrite, custom_font_family)?;
         let brands = BrandIcons::load(&d2d_ctx);
 
-        let swap_chain = create_swapchain(
-            &dxgi_factory,
-            &d3d_device,
-            phys_width,
-            phys_height,
-        )?;
+        let swap_chain = create_swapchain(&dxgi_factory, &d3d_device, phys_width, phys_height)?;
 
         let mut renderer = Self {
             d2d_factory,
@@ -623,11 +618,18 @@ impl LiquidGlassRenderer {
         unsafe {
             self.d2d_ctx.GetDpi(&mut dx, &mut dy);
         }
-        let blurred = crate::layered::blur(&rgba[..len as usize], width as usize, height as usize, dx);
+        let blurred =
+            crate::layered::blur(&rgba[..len as usize], width as usize, height as usize, dx);
         self.upload_preblurred_backdrop(width, height, &blurred, (dx / 96.0).max(0.5));
     }
 
-    pub fn upload_preblurred_backdrop(&mut self, width: u32, height: u32, rgba: &[u8], dpi_scale: f32) {
+    pub fn upload_preblurred_backdrop(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        dpi_scale: f32,
+    ) {
         let Some(len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
             return;
         };
@@ -787,7 +789,8 @@ impl LiquidGlassRenderer {
         let (_, geoms) = self.contours.as_ref().expect("frame contours");
         // Reuse the same unified path for the offset shadow and the glass.
         unsafe {
-            self.d2d_ctx.SetTransform(&Matrix3x2::translation(tx, ty + 1.5));
+            self.d2d_ctx
+                .SetTransform(&Matrix3x2::translation(tx, ty + 1.5));
         }
         for sg in geoms {
             for (width, alpha_u8) in [(14.0_f32, 5_u8), (8.0, 9), (4.0, 14)] {
@@ -1030,8 +1033,7 @@ impl LiquidGlassRenderer {
 
             // 3. Outer 1.6px outline + inner 1.0px rim highlight gradient
             unsafe {
-                if let Some(ob) =
-                    solid_brush(&self.d2d_ctx, &d2d_color(frame.palette.outline, 1.0))
+                if let Some(ob) = solid_brush(&self.d2d_ctx, &d2d_color(frame.palette.outline, 1.0))
                 {
                     self.d2d_ctx.DrawGeometry(geom, &ob, 1.6, None);
                 }
@@ -1548,10 +1550,20 @@ mod layered_tests {
         // WARP stands in for the previous device on single-GPU test machines.
         let mut old = unsafe {
             LiquidGlassRenderer::new_for_composition_visual(
-                visual.as_raw(), 320, 128, GpuPreference::Software, "",
+                visual.as_raw(),
+                320,
+                128,
+                GpuPreference::Software,
+                "",
             )
-        }.unwrap();
-        let body = RectF { x: 30., y: 0., w: 260., h: 36. };
+        }
+        .unwrap();
+        let body = RectF {
+            x: 30.,
+            y: 0.,
+            w: 260.,
+            h: 36.,
+        };
         let paths = IslandPaths {
             body: anchored_path(body, Edge::Top, 12., 18.),
             ..Default::default()
@@ -1587,7 +1599,9 @@ mod layered_tests {
         assert!(next.replacement_for_auto("").unwrap().is_none());
         let result = next.render_composed(&frame, size, (0, 0), |chain, _| unsafe {
             visual.SetContent(chain)?;
-            Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_FAIL,
+            ))
         });
         assert!(result.is_err());
         old.invalidate_composition_binding();
@@ -1595,11 +1609,13 @@ mod layered_tests {
         old.render_composed(&frame, size, (0, 0), |chain, origin| {
             restored = true;
             publish(chain, origin)
-        }).unwrap();
+        })
+        .unwrap();
         assert!(restored);
         next.render_composed(&frame, size, (0, 0), publish).unwrap();
         drop(old);
-        next.render_composed(&frame, size, (0, 0), |_, _| panic!("already bound")).unwrap();
+        next.render_composed(&frame, size, (0, 0), |_, _| panic!("already bound"))
+            .unwrap();
     }
 
     #[test]

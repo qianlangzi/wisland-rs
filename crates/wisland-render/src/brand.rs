@@ -112,7 +112,9 @@ pub(crate) fn decode_source_pbgra(
         };
         let stride = width * 4;
         let mut buf = vec![0u8; (stride * height) as usize];
-        decoded.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
+        decoded
+            .CopyPixels(std::ptr::null(), stride, &mut buf)
+            .ok()?;
         Some((width, height, buf))
     }
 }

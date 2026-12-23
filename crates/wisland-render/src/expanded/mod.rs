@@ -10,22 +10,20 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_MEASURING_MODE_NATURAL, IDWriteTextFormat,
-};
+use windows::Win32::Graphics::DirectWrite::{DWRITE_MEASURING_MODE_NATURAL, IDWriteTextFormat};
 use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{NAV_H, PAD};
 use wisland_core::theme::Glyphs;
 use wisland_sdk::{PluginTabInfo, PluginView};
 
 use crate::brand::BrandIcons;
-use crate::paint::PaintContext;
 use crate::home_images::HomeImages;
 use crate::home_view::{HomeLayout, HomeView, paint_home_page};
 use crate::pages_m4::{
     ControlAction, ControlsLayout, M4PagesData, StocksAction, StocksLayout, paint_controls_page,
     paint_messages_page, paint_stocks_page,
 };
+use crate::paint::PaintContext;
 use crate::weather_view::{WeatherAction, WeatherHeader, paint_weather_page, weather_header};
 
 pub use clipboard::{ClipboardCardView, ClipboardTarget};
@@ -427,7 +425,8 @@ impl ExpandedHitZones {
     }
 
     pub fn hit_knowledge_search_clear(&self, pt: PointF) -> bool {
-        self.knowledge_search_clear_btn.is_some_and(|r| contains(r, pt))
+        self.knowledge_search_clear_btn
+            .is_some_and(|r| contains(r, pt))
     }
 
     pub fn hit_translate_submit(&self, pt: PointF) -> bool {
@@ -526,7 +525,12 @@ impl ExpandedRenderState {
     }
 
     fn content_slide(&self) -> f32 {
-        let index = |tab| self.visible_tabs.iter().position(|key| *key == tab).unwrap_or(0);
+        let index = |tab| {
+            self.visible_tabs
+                .iter()
+                .position(|key| *key == tab)
+                .unwrap_or(0)
+        };
         let direction = match index(self.active_tab).cmp(&index(self.nav_from)) {
             std::cmp::Ordering::Greater => 1.,
             std::cmp::Ordering::Less => -1.,
@@ -676,7 +680,12 @@ pub(crate) fn paint_expanded(
     body: RectF,
     state: &ExpandedRenderState,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     if alpha <= 0.01 || body.w < 200.0 || body.h < 100.0 {
         return;
     }
@@ -722,18 +731,12 @@ pub(crate) fn paint_expanded(
         onboarding::paint_onboarding(paint, content, &zones, state, step);
     } else {
         match state.active_tab {
-            PageKey::Knowledge => {
-                paint_knowledge_page(paint, images, content, &zones, state)
-            }
-            PageKey::Clipboard => {
-                paint_clipboard_page(paint, images, content, &zones, state)
-            }
+            PageKey::Knowledge => paint_knowledge_page(paint, images, content, &zones, state),
+            PageKey::Clipboard => paint_clipboard_page(paint, images, content, &zones, state),
             PageKey::Translate => {
                 paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
             }
-            PageKey::Home => {
-                paint_home_page(paint, images, HomeLayout::new(content), &state.home)
-            }
+            PageKey::Home => paint_home_page(paint, images, HomeLayout::new(content), &state.home),
             PageKey::Messages => {
                 paint_messages_page(ctx, formats, brands, content, palette, state, alpha)
             }

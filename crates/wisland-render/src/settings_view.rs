@@ -248,8 +248,7 @@ fn control_width(row_w: f32, row: &SettingRowView) -> f32 {
         SettingControl::Text => (row_w * 0.34).clamp(156.0, 236.0),
         SettingControl::Action => (estimate_text_w(&row.value) + 32.0).clamp(64.0, 196.0),
         SettingControl::Select => {
-            let swatch = if row.key == "island.font_color" && Rgba::from_hex(&row.value).is_some()
-            {
+            let swatch = if row.key == "island.font_color" && Rgba::from_hex(&row.value).is_some() {
                 22.0
             } else {
                 0.0
@@ -500,7 +499,12 @@ pub fn paint_settings_view(
     }
 
     // Subtle frosted sidebar column + hairline divider
-    fill_rr(ctx, rect(w.x, w.y, SETTINGS_SIDE_W, w.h), radius, sidebar_bg);
+    fill_rr(
+        ctx,
+        rect(w.x, w.y, SETTINGS_SIDE_W, w.h),
+        radius,
+        sidebar_bg,
+    );
     fill_rr(
         ctx,
         rect(w.x + SETTINGS_SIDE_W - 1.0, w.y, 1.0, w.h),
@@ -785,7 +789,10 @@ pub fn paint_settings_view(
         let sub = if state.rows.is_empty() {
             "未找到匹配的设置项，试试换个关键词（支持设置名、说明、选项值、插件名）。".into()
         } else {
-            format!("共找到 {} 项设置，可直接点击下方结果修改。", state.rows.len())
+            format!(
+                "共找到 {} 项设置，可直接点击下方结果修改。",
+                state.rows.len()
+            )
         };
         (format!("搜索结果 · {trimmed_search}"), sub)
     } else {
@@ -894,7 +901,12 @@ pub fn paint_settings_view(
 
             match row.control {
                 SettingControl::Toggle(enabled) => {
-                    let track = rect(row_right - 18.0 - 44.0, r.y + (r.h - 24.0) * 0.5, 44.0, 24.0);
+                    let track = rect(
+                        row_right - 18.0 - 44.0,
+                        r.y + (r.h - 24.0) * 0.5,
+                        44.0,
+                        24.0,
+                    );
                     let knob_d = if enabled { 18.0 } else { 16.0 };
                     let knob_y = track.y + (track.h - knob_d) * 0.5;
                     if enabled {
@@ -916,7 +928,11 @@ pub fn paint_settings_view(
                             ctx,
                             track,
                             12.0,
-                            if row_hov { control_hover } else { toggle_track_off },
+                            if row_hov {
+                                control_hover
+                            } else {
+                                toggle_track_off
+                            },
                         );
                         stroke_rr(ctx, track, 12.0, control_border, 1.0);
                         let knob_x = track.x + 4.0;
@@ -996,8 +1012,8 @@ pub fn paint_settings_view(
                     let val_r = rect(row_right - ctrl_w - 18.0, r.y, ctrl_w - 22.0, r.h);
                     let is_configured = row.value == "已配置";
                     if is_configured {
-                        let dot_x = (val_r.x + val_r.w - estimate_text_w(&row.value) - 12.0)
-                            .max(val_r.x);
+                        let dot_x =
+                            (val_r.x + val_r.w - estimate_text_w(&row.value) - 12.0).max(val_r.x);
                         fill_rr(
                             ctx,
                             rect(dot_x, r.y + (r.h - 6.0) * 0.5, 6.0, 6.0),
@@ -1240,7 +1256,10 @@ mod tests {
             }
             state.category_offset = first.max_category_offset;
             let last = layout_settings_hit_zones(bounds, &state);
-            assert_eq!(last.categories.last().unwrap().0, SETTINGS_CATEGORIES.len()-1);
+            assert_eq!(
+                last.categories.last().unwrap().0,
+                SETTINGS_CATEGORIES.len() - 1
+            );
         }
     }
 

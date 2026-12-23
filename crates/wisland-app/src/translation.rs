@@ -5,7 +5,10 @@ use wisland_services::translate::{
 
 pub fn resolve(config: &Config) -> TranslateRequest {
     let engine = TranslateEngine::from_id(config.get_str("translate.engine").unwrap_or("auto"));
-    let source_raw = config.get_str("translate.source_language").unwrap_or("auto").trim();
+    let source_raw = config
+        .get_str("translate.source_language")
+        .unwrap_or("auto")
+        .trim();
     let source_lang = if source_raw.is_empty() || source_raw.eq_ignore_ascii_case("auto") {
         "auto".to_owned()
     } else {
@@ -13,7 +16,10 @@ pub fn resolve(config: &Config) -> TranslateRequest {
             .map(|l| l.code.to_owned())
             .unwrap_or_else(|| "auto".to_owned())
     };
-    let target_raw = config.get_str("translate.target_language").unwrap_or("zh-CN").trim();
+    let target_raw = config
+        .get_str("translate.target_language")
+        .unwrap_or("zh-CN")
+        .trim();
     let target_lang = find_language(target_raw)
         .map(|l| l.code.to_owned())
         .unwrap_or_else(|| "zh-CN".to_owned());

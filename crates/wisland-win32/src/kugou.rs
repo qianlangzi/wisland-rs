@@ -138,7 +138,9 @@ impl Search {
 }
 impl Timeline {
     pub fn seek(&mut self, ratio: f64) -> bool {
-        if !ratio.is_finite() { return false; }
+        if !ratio.is_finite() {
+            return false;
+        }
         let ratio = ratio.clamp(0., 1.);
         // Prefer posting a real mouse click to KuGou's slider rect: KuGou's
         // UIA RangeValuePattern::SetValue only updates the visual thumb without
@@ -226,7 +228,10 @@ fn click_slider(hwnd: HWND, element: &IUIAutomationElement, ratio: f64) -> bool 
             if GetWindowRect(hwnd, &mut wr).is_err() {
                 return false;
             }
-            POINT { x: wr.left, y: wr.top }
+            POINT {
+                x: wr.left,
+                y: wr.top,
+            }
         } else {
             let mut pt = POINT::default();
             if !ClientToScreen(hwnd, &mut pt).as_bool() {
@@ -265,9 +270,9 @@ fn write_slider(slider: &IUIAutomationRangeValuePattern, ratio: f64) -> bool {
         slider
             .CurrentIsReadOnly()
             .is_ok_and(|value| !value.as_bool())
-            && slider
-                .CurrentMaximum()
-                .is_ok_and(|max| max.is_finite() && max > 0.0 && slider.SetValue(max * ratio).is_ok())
+            && slider.CurrentMaximum().is_ok_and(|max| {
+                max.is_finite() && max > 0.0 && slider.SetValue(max * ratio).is_ok()
+            })
     }
 }
 
@@ -290,23 +295,50 @@ mod tests {
             self.value.set(value);
             Ok(())
         }
-        fn CurrentValue(&self) -> Result<f64> { Ok(self.value.get()) }
-        fn CurrentIsReadOnly(&self) -> Result<BOOL> { Ok(false.into()) }
-        fn CurrentMaximum(&self) -> Result<f64> { Ok(24000.) }
-        fn CurrentMinimum(&self) -> Result<f64> { Ok(0.) }
-        fn CurrentLargeChange(&self) -> Result<f64> { Ok(100.) }
-        fn CurrentSmallChange(&self) -> Result<f64> { Ok(1.) }
-        fn CachedValue(&self) -> Result<f64> { self.CurrentValue() }
-        fn CachedIsReadOnly(&self) -> Result<BOOL> { self.CurrentIsReadOnly() }
-        fn CachedMaximum(&self) -> Result<f64> { self.CurrentMaximum() }
-        fn CachedMinimum(&self) -> Result<f64> { self.CurrentMinimum() }
-        fn CachedLargeChange(&self) -> Result<f64> { self.CurrentLargeChange() }
-        fn CachedSmallChange(&self) -> Result<f64> { self.CurrentSmallChange() }
+        fn CurrentValue(&self) -> Result<f64> {
+            Ok(self.value.get())
+        }
+        fn CurrentIsReadOnly(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+        fn CurrentMaximum(&self) -> Result<f64> {
+            Ok(24000.)
+        }
+        fn CurrentMinimum(&self) -> Result<f64> {
+            Ok(0.)
+        }
+        fn CurrentLargeChange(&self) -> Result<f64> {
+            Ok(100.)
+        }
+        fn CurrentSmallChange(&self) -> Result<f64> {
+            Ok(1.)
+        }
+        fn CachedValue(&self) -> Result<f64> {
+            self.CurrentValue()
+        }
+        fn CachedIsReadOnly(&self) -> Result<BOOL> {
+            self.CurrentIsReadOnly()
+        }
+        fn CachedMaximum(&self) -> Result<f64> {
+            self.CurrentMaximum()
+        }
+        fn CachedMinimum(&self) -> Result<f64> {
+            self.CurrentMinimum()
+        }
+        fn CachedLargeChange(&self) -> Result<f64> {
+            self.CurrentLargeChange()
+        }
+        fn CachedSmallChange(&self) -> Result<f64> {
+            self.CurrentSmallChange()
+        }
     }
 
     #[test]
     fn hidden_player_uses_the_sampled_com_slider_for_seeks() {
-        let slider: IUIAutomationRangeValuePattern = TestSlider { value: 1200.0.into() }.into();
+        let slider: IUIAutomationRangeValuePattern = TestSlider {
+            value: 1200.0.into(),
+        }
+        .into();
         let mut timeline = Timeline {
             cached: Some(SliderHandle {
                 hwnd: HWND::default(),
@@ -332,17 +364,45 @@ mod tests {
             right: -32000 + 2120,
             bottom: -30722 + 20,
         };
-        let minimized_origin = POINT { x: -32000, y: -32000 };
-        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 0.5), Some((1060, 1288)));
-        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 0.0), Some((1, 1288)));
-        assert_eq!(slider_click_point(minimized_rect, minimized_origin, 1.0), Some((2118, 1288)));
+        let minimized_origin = POINT {
+            x: -32000,
+            y: -32000,
+        };
+        assert_eq!(
+            slider_click_point(minimized_rect, minimized_origin, 0.5),
+            Some((1060, 1288))
+        );
+        assert_eq!(
+            slider_click_point(minimized_rect, minimized_origin, 0.0),
+            Some((1, 1288))
+        );
+        assert_eq!(
+            slider_click_point(minimized_rect, minimized_origin, 1.0),
+            Some((2118, 1288))
+        );
 
-        let normal_rect = RECT { left: 126, top: 1494, right: 2246, bottom: 1514 };
+        let normal_rect = RECT {
+            left: 126,
+            top: 1494,
+            right: 2246,
+            bottom: 1514,
+        };
         let normal_origin = POINT { x: 126, y: 216 };
-        assert_eq!(slider_click_point(normal_rect, normal_origin, 0.25), Some((530, 1288)));
+        assert_eq!(
+            slider_click_point(normal_rect, normal_origin, 0.25),
+            Some((530, 1288))
+        );
 
-        let collapsed = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        assert_eq!(slider_click_point(collapsed, POINT { x: 0, y: 0 }, 0.5), None);
+        let collapsed = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        assert_eq!(
+            slider_click_point(collapsed, POINT { x: 0, y: 0 }, 0.5),
+            None
+        );
     }
 
     #[test]

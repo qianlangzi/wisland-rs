@@ -34,7 +34,9 @@ pub fn query_power_status() -> Option<PowerStatus> {
 
 pub fn wait_for_process_exit(pid: u32, timeout_ms: u32) {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
     if pid == 0 {
         return;
     }
@@ -215,7 +217,11 @@ pub(crate) fn is_above(candidate: HWND, island: HWND) -> bool {
         true.into()
     }
 
-    let mut scan = Scan { candidate, island, above: false };
+    let mut scan = Scan {
+        candidate,
+        island,
+        above: false,
+    };
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM((&mut scan as *mut Scan) as isize));
     }
@@ -234,7 +240,8 @@ pub fn foreign_topmost_blockers(self_hwnd: isize, dpi_scale: f32) -> Vec<RectF> 
     unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> BOOL {
         unsafe {
             let scan = &mut *(context.0 as *mut Scan);
-            if hwnd.0 as isize == scan.self_hwnd || !IsWindowVisible(hwnd).as_bool()
+            if hwnd.0 as isize == scan.self_hwnd
+                || !IsWindowVisible(hwnd).as_bool()
                 || IsIconic(hwnd).as_bool()
             {
                 return true.into();
@@ -416,7 +423,9 @@ pub fn set_brightness(pct: u32) -> bool {
     set_brightness_wmi(pct) || set_brightness_ddcci(pct)
 }
 
-fn with_wmi_services<T>(f: impl FnOnce(&windows::Win32::System::Wmi::IWbemServices) -> Option<T>) -> Option<T> {
+fn with_wmi_services<T>(
+    f: impl FnOnce(&windows::Win32::System::Wmi::IWbemServices) -> Option<T>,
+) -> Option<T> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
@@ -479,12 +488,17 @@ fn query_brightness_wmi() -> Option<u32> {
             .ok()?;
         let mut objs: [Option<IWbemClassObject>; 1] = [None];
         let mut returned = 0u32;
-        if enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned).is_err() || returned == 0 {
+        if enumerator
+            .Next(WBEM_INFINITE, &mut objs, &mut returned)
+            .is_err()
+            || returned == 0
+        {
             return None;
         }
         let obj = objs[0].as_ref()?;
         let mut val = VARIANT::default();
-        obj.Get(w!("CurrentBrightness"), 0, &mut val, None, None).ok()?;
+        obj.Get(w!("CurrentBrightness"), 0, &mut val, None, None)
+            .ok()?;
         let raw = u32::try_from(&val)
             .or_else(|_| i32::try_from(&val).map(|v| v.max(0) as u32))
             .ok()
@@ -637,7 +651,8 @@ fn query_brightness_ddcci() -> Option<u32> {
         if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
             return None;
         }
-        let pct = ((cur_b.saturating_sub(min_b)) as f32 / (max_b - min_b) as f32 * 100.0).round() as u32;
+        let pct =
+            ((cur_b.saturating_sub(min_b)) as f32 / (max_b - min_b) as f32 * 100.0).round() as u32;
         Some(pct.min(100))
     })
 }
@@ -649,7 +664,8 @@ fn set_brightness_ddcci(pct: u32) -> bool {
         if GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) == 0 || max_b <= min_b {
             return None;
         }
-        let target = min_b + ((max_b - min_b) as f32 * (pct.min(100) as f32 / 100.0)).round() as u32;
+        let target =
+            min_b + ((max_b - min_b) as f32 * (pct.min(100) as f32 / 100.0)).round() as u32;
         Some(SetMonitorBrightness(handle, target.clamp(min_b, max_b)) != 0)
     })
     .unwrap_or(false)
@@ -729,18 +745,40 @@ mod tests {
 
     #[test]
     fn frameless_maximized_client_with_autohide_taskbar_is_maximized_not_fullscreen() {
-        let mon = RECT { left: 0, top: 0, right: 1536, bottom: 960 };
-        let rect = RECT { left: -7, top: -7, right: 1542, bottom: 966 };
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1536,
+            bottom: 960,
+        };
+        let rect = RECT {
+            left: -7,
+            top: -7,
+            right: 1542,
+            bottom: 966,
+        };
         // DingTalk / custom-titlebar clients: WS_MAXIMIZE | WS_THICKFRAME | WS_MAXIMIZEBOX, no WS_CAPTION.
-        let style = WS_VISIBLE.0 | WS_MAXIMIZE.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_SYSMENU.0;
+        let style =
+            WS_VISIBLE.0 | WS_MAXIMIZE.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_SYSMENU.0;
         assert_eq!(classify_window_state(style, rect, mon, mon), (true, false));
 
         // True borderless fullscreen (games / F11): WS_POPUP without frame/maximizebox.
         let fs_style = WS_VISIBLE.0 | WS_POPUP.0;
-        assert_eq!(classify_window_state(fs_style, mon, mon, mon), (false, true));
+        assert_eq!(
+            classify_window_state(fs_style, mon, mon, mon),
+            (false, true)
+        );
 
         // Simulated maximize filling rcWork without WS_MAXIMIZE when taskbar is visible.
-        let work = RECT { left: 0, top: 0, right: 1536, bottom: 912 };
-        assert_eq!(classify_window_state(WS_VISIBLE.0 | WS_POPUP.0, work, mon, work), (true, false));
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1536,
+            bottom: 912,
+        };
+        assert_eq!(
+            classify_window_state(WS_VISIBLE.0 | WS_POPUP.0, work, mon, work),
+            (true, false)
+        );
     }
 }

@@ -46,8 +46,7 @@ impl<'a> AppState<'a> {
                         candidate
                             .save(&self.config_path)
                             .map_err(|error| error.to_string())?;
-                        self.apply_previous =
-                            Some(std::mem::replace(&mut self.config, candidate));
+                        self.apply_previous = Some(std::mem::replace(&mut self.config, candidate));
                         if pin_changed {
                             self.weather_pending_selection =
                                 Some(weather_ui::primary(&self.config));
@@ -65,7 +64,11 @@ impl<'a> AppState<'a> {
             && let Some(store) = &mut self.clip_store
             && let Some(item) = store.items().iter().find(|item| item.id == id)
         {
-            let pin = if item.pinned { "取消置顶" } else { "置顶" };
+            let pin = if item.pinned {
+                "取消置顶"
+            } else {
+                "置顶"
+            };
             let action = self.window.choose_menu(&[
                 TrayMenuItem::Command {
                     id: 1,
@@ -133,7 +136,9 @@ impl<'a> AppState<'a> {
                 return;
             }
             Some(2) => prompt_text(self.window.hwnd(), "重命名应用", &current_name, false)
-                .is_some_and(|name| home_state::rename_launcher_item(&mut self.config, index, &name)),
+                .is_some_and(|name| {
+                    home_state::rename_launcher_item(&mut self.config, index, &name)
+                }),
             Some(3) => home_state::remove_launcher_item(&mut self.config, index),
             _ => return,
         };
@@ -631,8 +636,7 @@ impl<'a> AppState<'a> {
             self.expanded.translate.select_all = false;
             self.hover_leave_at = None;
             if let Some(src_r) = zones.translate_source {
-                self.window
-                    .set_ime_position(src_r.x + 16.0, src_r.y + 54.0);
+                self.window.set_ime_position(src_r.x + 16.0, src_r.y + 54.0);
             }
             self.window.set_text_focus(true);
             self.dirty = true;

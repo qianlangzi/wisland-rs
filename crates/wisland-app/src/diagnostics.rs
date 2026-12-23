@@ -26,7 +26,11 @@ impl RollingLogWriter {
         let _ = fs::create_dir_all(&logs_dir);
         let active = logs_dir.join("wisland.log");
         let existing_len = fs::metadata(&active).map(|m| m.len()).unwrap_or(0);
-        let file = OpenOptions::new().create(true).append(true).open(&active).ok();
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&active)
+            .ok();
         Self {
             inner: Arc::new(Mutex::new(RollingState {
                 dir: logs_dir,
@@ -169,15 +173,19 @@ fn is_sensitive_key(key: &str) -> bool {
 }
 
 fn sanitize_text(text: &str) -> String {
-    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"<>]+"#).unwrap()
-    );
-    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+    });
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?i)\b(?:token|api[_-]?key|secret|passw(?:or)?d|cookie|authorization|auth|signature|key)["']?\s*[:=]|\bbearer\s+"#).unwrap()
-    );
+    });
     let clean = URL.replace_all(text, "[URL]");
     // Omit the whole affected line: quoted values and headers can contain spaces.
-    if SECRET.is_match(&clean) { "[REDACTED]".into() } else { clean.into_owned() }
+    if SECRET.is_match(&clean) {
+        "[REDACTED]".into()
+    } else {
+        clean.into_owned()
+    }
 }
 
 pub fn sanitize_json(value: &Value) -> Value {
@@ -190,8 +198,12 @@ pub fn sanitize_json(value: &Value) -> Value {
                         Value::String(s) if !s.trim().is_empty() => {
                             out.insert(k.clone(), Value::String("[REDACTED]".into()));
                         }
-                        Value::Null | Value::String(_) => { out.insert(k.clone(), v.clone()); }
-                        _ => { out.insert(k.clone(), Value::String("[REDACTED]".into())); }
+                        Value::Null | Value::String(_) => {
+                            out.insert(k.clone(), v.clone());
+                        }
+                        _ => {
+                            out.insert(k.clone(), Value::String("[REDACTED]".into()));
+                        }
                     }
                 } else {
                     out.insert(k.clone(), sanitize_json(v));
@@ -218,7 +230,11 @@ pub fn export_diagnostics(config: &Config, base_dir: &Path) -> Result<PathBuf, S
         .map(|content| {
             let lines: Vec<&str> = content.lines().collect();
             let start = lines.len().saturating_sub(120);
-            lines[start..].iter().map(|line| sanitize_text(line)).collect::<Vec<_>>().join("\n")
+            lines[start..]
+                .iter()
+                .map(|line| sanitize_text(line))
+                .collect::<Vec<_>>()
+                .join("\n")
         })
         .unwrap_or_else(|_| "(暂无运行日志)".into());
 
@@ -273,9 +289,15 @@ mod tests {
         fs::write(logs_dir(&dir).join("wisland.log"),
             "normal line hotkey=Ctrl+Alt+I page_key=home\nGET https://example.org/?token=LEAK1\nAuthorization: Bearer LEAK2\napi_key = LEAK3\nkey=LEAK6").unwrap();
         let mut cfg = Config::default();
-        cfg.set("media.lyrics_custom_url", json!("https://me:LEAK4@example.org/?key=LEAK5"));
+        cfg.set(
+            "media.lyrics_custom_url",
+            json!("https://me:LEAK4@example.org/?key=LEAK5"),
+        );
         let report = fs::read_to_string(export_diagnostics(&cfg, &dir).unwrap()).unwrap();
-        assert!(report.contains("normal line hotkey=Ctrl+Alt+I page_key=home") && !report.contains("LEAK"));
+        assert!(
+            report.contains("normal line hotkey=Ctrl+Alt+I page_key=home")
+                && !report.contains("LEAK")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

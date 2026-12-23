@@ -190,10 +190,16 @@ impl ControlsLayout {
             return Some(ControlAction::VolumeMute);
         }
         if hit(self.vol_slider) && self.vol_slider.w > 1.0 {
-            return Some(ControlAction::Volume(Self::slider_ratio(self.vol_slider, pt.x)));
+            return Some(ControlAction::Volume(Self::slider_ratio(
+                self.vol_slider,
+                pt.x,
+            )));
         }
         if hit(self.bri_slider) && self.bri_slider.w > 1.0 && d.brightness_pct.is_some() {
-            return Some(ControlAction::Brightness(Self::slider_ratio(self.bri_slider, pt.x)));
+            return Some(ControlAction::Brightness(Self::slider_ratio(
+                self.bri_slider,
+                pt.x,
+            )));
         }
         if d.clash_ok {
             if hit(self.clash_open) {
@@ -316,10 +322,11 @@ pub fn paint_controls_page(
             text1,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        for (btn_r, label) in layout
-            .quick_tool_buttons()
-            .into_iter()
-            .zip(["任务管理器", "下载目录", "系统设置"])
+        for (btn_r, label) in
+            layout
+                .quick_tool_buttons()
+                .into_iter()
+                .zip(["任务管理器", "下载目录", "系统设置"])
         {
             let hov = is_hovered(state, btn_r);
             fill_rr(
@@ -391,10 +398,7 @@ pub fn paint_controls_page(
         let mp = sliding_rect(&mode_rects, d.clash_mode_anim);
         fill_rr(ctx, mp, 14.0, d2d_color(palette.pill, alpha));
         stroke_rr(ctx, mp, 14.0, d2d_color(palette.rim1, 0.35 * alpha), 1.0);
-        for ((key, item_r), label) in layout
-            .clash_modes
-            .into_iter()
-            .zip(["规则", "全局", "直连"])
+        for ((key, item_r), label) in layout.clash_modes.into_iter().zip(["规则", "全局", "直连"])
         {
             let active = d.clash_mode.eq_ignore_ascii_case(key);
             let hov = !active && is_hovered(state, item_r);
@@ -403,7 +407,11 @@ pub fn paint_controls_page(
             }
             draw_txt(
                 ctx,
-                if active { &formats.nav_bold } else { &formats.body_sub },
+                if active {
+                    &formats.nav_bold
+                } else {
+                    &formats.body_sub
+                },
                 label,
                 item_r,
                 if active {
@@ -427,7 +435,13 @@ pub fn paint_controls_page(
             d2d_color(palette.hover, if node_hov { 1.0 } else { 0.82 } * alpha),
         );
         if node_hov {
-            stroke_rr(ctx, node_r, 14.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
+            stroke_rr(
+                ctx,
+                node_r,
+                14.0,
+                d2d_color(palette.rim1, 0.45 * alpha),
+                1.0,
+            );
         }
         draw_txt(
             ctx,
@@ -508,10 +522,7 @@ pub fn paint_controls_page(
         let fill_w = (bar_r.w * ratio).max(4.0).min(bar_r.w);
         fill_rr(
             ctx,
-            RectF {
-                w: fill_w,
-                ..bar_r
-            },
+            RectF { w: fill_w, ..bar_r },
             2.0,
             d2d_color(palette.on, alpha),
         );
@@ -556,7 +567,11 @@ pub fn paint_controls_page(
         (
             Glyphs::BOLT,
             "TUN 模式",
-            if d.clash_tun { "已开启" } else { "已关闭" },
+            if d.clash_tun {
+                "已开启"
+            } else {
+                "已关闭"
+            },
             d.clash_tun,
         ),
     ];
@@ -568,7 +583,10 @@ pub fn paint_controls_page(
                 ctx,
                 r,
                 18.0,
-                d2d_color(palette.hover, if state.pointer_down { 1.0 } else { 0.8 } * alpha),
+                d2d_color(
+                    palette.hover,
+                    if state.pointer_down { 1.0 } else { 0.8 } * alpha,
+                ),
             );
             stroke_rr(ctx, r, 18.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
         }
@@ -811,7 +829,11 @@ fn paint_status_bar(
             h: 4.0,
         },
         d.sys_cpu_pct as f32 / 100.0,
-        if cpu_high { warn } else { d2d_color(palette.on, alpha) },
+        if cpu_high {
+            warn
+        } else {
+            d2d_color(palette.on, alpha)
+        },
         palette,
         alpha,
     );
@@ -855,7 +877,11 @@ fn paint_status_bar(
             h: 4.0,
         },
         d.sys_ram_pct as f32 / 100.0,
-        if ram_high { warn } else { d2d_color(Rgba::rgb(0x64D2FF), alpha) },
+        if ram_high {
+            warn
+        } else {
+            d2d_color(Rgba::rgb(0x64D2FF), alpha)
+        },
         palette,
         alpha,
     );

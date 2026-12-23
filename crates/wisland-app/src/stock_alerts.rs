@@ -6,14 +6,19 @@ use wisland_core::config::{Config, write_json_atomic};
 use wisland_services::stocks::{StockAlert, StockQuote};
 
 pub(crate) fn enabled(config: &Config, watchlist: &[String]) -> bool {
-    config.get_f64("stocks.pct_alert").is_some_and(|v| v.is_finite() && v > 0.)
-        || config.get("stocks.alerts").and_then(Value::as_object).is_some_and(|rules| {
-            watchlist.iter().any(|item| {
-                wisland_services::stocks::normalize_stock_code(item).is_some_and(|(code, _)| {
-                    rules.keys().any(|rule| rule.eq_ignore_ascii_case(&code))
+    config
+        .get_f64("stocks.pct_alert")
+        .is_some_and(|v| v.is_finite() && v > 0.)
+        || config
+            .get("stocks.alerts")
+            .and_then(Value::as_object)
+            .is_some_and(|rules| {
+                watchlist.iter().any(|item| {
+                    wisland_services::stocks::normalize_stock_code(item).is_some_and(|(code, _)| {
+                        rules.keys().any(|rule| rule.eq_ignore_ascii_case(&code))
+                    })
                 })
             })
-        })
 }
 
 #[derive(Default)]
@@ -134,7 +139,12 @@ pub fn market_status(market: &str, now: DateTime<Utc>) -> &'static str {
     if market == "us" {
         let year = cn.year();
         let is_dst = NaiveDate::from_weekday_of_month_opt(year, 3, Weekday::Sun, 2)
-            .zip(NaiveDate::from_weekday_of_month_opt(year, 11, Weekday::Sun, 1))
+            .zip(NaiveDate::from_weekday_of_month_opt(
+                year,
+                11,
+                Weekday::Sun,
+                1,
+            ))
             .is_some_and(|(spring, fall)| spring < day && day <= fall);
         let (open, close) = if is_dst { (2130, 400) } else { (2230, 500) };
         if hm >= open {

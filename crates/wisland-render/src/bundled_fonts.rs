@@ -113,7 +113,8 @@ mod tests {
     #[test]
     fn bundled_cursive_fonts_load_into_directwrite_and_text_formats() {
         ensure_gdi_registered();
-        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+        let dwrite: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
         let collection = dwrite_collection(&dwrite).expect("bundled DirectWrite collection");
         for name in ["Pacifico", "Sacramento", "Caveat"] {
             let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
@@ -124,7 +125,10 @@ mod tests {
                     .FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists)
                     .unwrap();
             }
-            assert!(exists.as_bool(), "bundled font missing in DirectWrite: {name}");
+            assert!(
+                exists.as_bool(),
+                "bundled font missing in DirectWrite: {name}"
+            );
             crate::compact::TextFormats::new(&dwrite, name).unwrap();
         }
     }

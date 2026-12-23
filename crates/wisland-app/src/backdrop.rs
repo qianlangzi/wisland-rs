@@ -40,7 +40,8 @@ pub(crate) fn blur(mut frame: CapturedBackdrop, dpi: f32) -> CapturedBackdrop {
 
 impl Viewport {
     pub(crate) fn sample(self, body: RectF, dpi: f32, reusable: Option<u64>) -> Option<Sample> {
-        self.capture(body, dpi).map(|frame| Sample::prepare(frame, dpi, reusable))
+        self.capture(body, dpi)
+            .map(|frame| Sample::prepare(frame, dpi, reusable))
     }
 
     pub(crate) fn capture(self, body: RectF, dpi: f32) -> Option<CapturedBackdrop> {
@@ -132,8 +133,11 @@ mod tests {
     #[test]
     fn same_glass_keeps_theme_samples_but_skips_the_texture() {
         let frame = CapturedBackdrop {
-            width: 2, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
-            luminance: 0.72, signature: 42,
+            width: 2,
+            height: 1,
+            rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            luminance: 0.72,
+            signature: 42,
         };
         let same = Sample::prepare(frame.clone(), 2., Some(42));
         assert_eq!(same.luminance, 0.72);
@@ -141,7 +145,10 @@ mod tests {
         let expected = blur(frame.clone(), 2.);
         assert_ne!(expected.rgba, frame.rgba);
         for previous in [None, Some(41)] {
-            assert_eq!(Sample::prepare(frame.clone(), 2., previous).texture, Some(expected.clone()));
+            assert_eq!(
+                Sample::prepare(frame.clone(), 2., previous).texture,
+                Some(expected.clone())
+            );
         }
     }
 

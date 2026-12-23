@@ -60,11 +60,11 @@ impl AppState<'_> {
                         self.expanded.knowledge_query.clear();
                         self.expanded.knowledge_search_select_all = false;
                     }
-                    let avail = 80usize
-                        .saturating_sub(self.expanded.knowledge_query.chars().count());
-                    self.expanded.knowledge_query.extend(
-                        paste.chars().filter(|ch| !ch.is_control()).take(avail),
-                    );
+                    let avail =
+                        80usize.saturating_sub(self.expanded.knowledge_query.chars().count());
+                    self.expanded
+                        .knowledge_query
+                        .extend(paste.chars().filter(|ch| !ch.is_control()).take(avail));
                 }
             }
             _ => {
@@ -97,13 +97,7 @@ impl AppState<'_> {
                 self.window.set_text_focus(false);
                 let text = self.expanded.translate.source_text.clone();
                 if !text.trim().is_empty() {
-                    spawn_translation(
-                        &self.rt,
-                        &self.config,
-                        text,
-                        &mut self.expanded,
-                        &self.tx,
-                    );
+                    spawn_translation(&self.rt, &self.config, text, &mut self.expanded, &self.tx);
                 }
             }
             1 => {

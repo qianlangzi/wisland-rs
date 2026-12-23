@@ -8,11 +8,12 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, IWICBitmapSource, IWICImagingFactory, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    IShellItem, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
-    SIGDN_FILESYSPATH,
+    IShellItem, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGetFileInfoW, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::PCWSTR;
@@ -27,7 +28,9 @@ pub struct DecodedIcon {
 }
 
 /// Decode launcher icons off the UI thread so first expand never stalls on shell/WIC I/O.
-pub fn decode_launcher_icons(keys: &[(String, String)]) -> Vec<((String, String), Option<DecodedIcon>)> {
+pub fn decode_launcher_icons(
+    keys: &[(String, String)],
+) -> Vec<((String, String), Option<DecodedIcon>)> {
     let mut out = Vec::with_capacity(keys.len());
     let _ = with_wic(|factory| {
         for (path, icon) in keys {
@@ -70,10 +73,14 @@ impl HomeImages {
         self.launchers.retain(|key, _| keys.contains(key));
         let _ = with_wic(|factory| {
             for (path, icon) in keys {
-                self.launchers.entry((path.clone(), icon.clone())).or_insert_with(|| {
-                    (!icon.is_empty()).then(|| file_bitmap(ctx, factory, icon)).flatten()
-                        .or_else(|| file_bitmap(ctx, factory, path))
-                });
+                self.launchers
+                    .entry((path.clone(), icon.clone()))
+                    .or_insert_with(|| {
+                        (!icon.is_empty())
+                            .then(|| file_bitmap(ctx, factory, icon))
+                            .flatten()
+                            .or_else(|| file_bitmap(ctx, factory, path))
+                    });
             }
             Some(())
         });
@@ -148,7 +155,8 @@ pub(crate) fn with_wic<T>(load: impl FnOnce(&IWICImagingFactory) -> Option<T>) -
             return None;
         }
         let _apartment = Apartment(result.is_ok());
-        let factory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let factory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         load(&factory)
     }
 }
@@ -157,10 +165,9 @@ fn decode_file_icon(factory: &IWICImagingFactory, path: &str) -> Option<DecodedI
     if path.is_empty() || path.contains('\0') {
         return None;
     }
-    let path = path.strip_prefix("appx:").map_or_else(
-        || path.to_owned(),
-        |id| format!("shell:AppsFolder\\{id}"),
-    );
+    let path = path
+        .strip_prefix("appx:")
+        .map_or_else(|| path.to_owned(), |id| format!("shell:AppsFolder\\{id}"));
     let path = if path.starts_with("shell:") || path.contains("://") {
         path
     } else {
@@ -184,7 +191,11 @@ fn decode_file_icon(factory: &IWICImagingFactory, path: &str) -> Option<DecodedI
             && let Some((width, height, bgra)) =
                 decode_source_pbgra(factory, &IWICBitmapSource::from(frame), 96)
         {
-            return Some(DecodedIcon { width, height, bgra });
+            return Some(DecodedIcon {
+                width,
+                height,
+                bgra,
+            });
         }
         let mut info = SHFILEINFOW::default();
         let args = SHGFI_ICON | SHGFI_LARGEICON;
@@ -193,11 +204,23 @@ fn decode_file_icon(factory: &IWICImagingFactory, path: &str) -> Option<DecodedI
             SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
             && let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH)
         {
-            SHGetFileInfoW(PCWSTR(name.0), Default::default(), Some(&mut info), size, args);
+            SHGetFileInfoW(
+                PCWSTR(name.0),
+                Default::default(),
+                Some(&mut info),
+                size,
+                args,
+            );
             windows::Win32::System::Com::CoTaskMemFree(Some(name.0.cast()));
         }
         if info.hIcon.is_invalid() {
-            SHGetFileInfoW(PCWSTR(wide.as_ptr()), Default::default(), Some(&mut info), size, args);
+            SHGetFileInfoW(
+                PCWSTR(wide.as_ptr()),
+                Default::default(),
+                Some(&mut info),
+                size,
+                args,
+            );
         }
         if info.hIcon.is_invalid() {
             return None;
@@ -206,11 +229,19 @@ fn decode_file_icon(factory: &IWICImagingFactory, path: &str) -> Option<DecodedI
         let _ = DestroyIcon(info.hIcon);
         let source: IWICBitmapSource = source.ok()?.into();
         let (width, height, bgra) = decode_source_pbgra(factory, &source, 96)?;
-        Some(DecodedIcon { width, height, bgra })
+        Some(DecodedIcon {
+            width,
+            height,
+            bgra,
+        })
     }
 }
 
-fn file_bitmap(ctx: &ID2D1DeviceContext, factory: &IWICImagingFactory, path: &str) -> Option<ID2D1Bitmap1> {
+fn file_bitmap(
+    ctx: &ID2D1DeviceContext,
+    factory: &IWICImagingFactory,
+    path: &str,
+) -> Option<ID2D1Bitmap1> {
     let icon = decode_file_icon(factory, path)?;
     bitmap_from_pbgra(ctx, icon.width, icon.height, &icon.bgra)
 }

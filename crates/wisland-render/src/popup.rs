@@ -51,7 +51,10 @@ impl PopupPosition {
     }
 
     pub fn is_bottom(self) -> bool {
-        matches!(self, Self::CenterBottom | Self::BottomLeft | Self::BottomRight)
+        matches!(
+            self,
+            Self::CenterBottom | Self::BottomLeft | Self::BottomRight
+        )
     }
 }
 
@@ -385,7 +388,9 @@ pub fn paint_popup_card(
                 _ => Glyphs::MESSAGE,
             };
             let g_w: Vec<u16> = glyph.to_string().encode_utf16().collect();
-            let _ = formats.icon_md.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = formats
+                .icon_md
+                .SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             if let Ok(fg) = ctx.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: 1.0,
@@ -451,9 +456,10 @@ pub fn paint_popup_card(
 
         // 7. Hover accent border indicating click-to-open
         if item.hovered
-            && let Ok(hb) = ctx.CreateSolidColorBrush(&d2d_color(accent_rgba, 0.95 * alpha), None) {
-                ctx.DrawRoundedRectangle(&inner_rr, &hb, 2.0, None);
-            }
+            && let Ok(hb) = ctx.CreateSolidColorBrush(&d2d_color(accent_rgba, 0.95 * alpha), None)
+        {
+            ctx.DrawRoundedRectangle(&inner_rr, &hb, 2.0, None);
+        }
 
         ctx.SetTransform(&Matrix3x2::identity());
     }

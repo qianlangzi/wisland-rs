@@ -140,7 +140,13 @@ impl SettingsPanel {
         self.handle_events(self.window.pump_events(), config, path, palette)
     }
 
-    fn handle_events(&mut self, events: Vec<WinEvent>, config: &Config, path: &Path, palette: &Palette) -> Option<PanelAction> {
+    fn handle_events(
+        &mut self,
+        events: Vec<WinEvent>,
+        config: &Config,
+        path: &Path,
+        palette: &Palette,
+    ) -> Option<PanelAction> {
         for event in events {
             let bounds = self.bounds();
             match event {
@@ -286,7 +292,8 @@ impl SettingsPanel {
                                     self.select_all = false;
                                     self.view.select_all = false;
                                 }
-                                let avail = 48usize.saturating_sub(self.view.search.chars().count());
+                                let avail =
+                                    48usize.saturating_sub(self.view.search.chars().count());
                                 self.view.search.extend(
                                     paste.chars().filter(|ch| !ch.is_control()).take(avail),
                                 );
@@ -314,8 +321,12 @@ impl SettingsPanel {
                 }
                 WinEvent::MouseWheel { delta, logical } if logical.x < SETTINGS_SIDE_W => {
                     let max = layout_settings_hit_zones(bounds, &self.view).max_category_offset;
-                    self.view.category_offset = self.view.category_offset.min(max)
-                        .saturating_add_signed(-delta.signum() as isize).min(max);
+                    self.view.category_offset = self
+                        .view
+                        .category_offset
+                        .min(max)
+                        .saturating_add_signed(-delta.signum() as isize)
+                        .min(max);
                     self.dirty = true;
                 }
                 WinEvent::MouseWheel { delta, .. } => {
@@ -370,7 +381,8 @@ impl SettingsPanel {
                         self.select_all = false;
                         self.view.select_all = false;
                         if let Some(ctrl) = zones.control_rect(active_key) {
-                            self.window.set_ime_position(ctrl.x + 10.0, ctrl.y + ctrl.h + 4.0);
+                            self.window
+                                .set_ime_position(ctrl.x + 10.0, ctrl.y + ctrl.h + 4.0);
                         }
                         self.dirty = true;
                         continue;
@@ -571,13 +583,23 @@ mod tests {
     use wisland_core::theme::{ThemeMode, ThemeState};
 
     fn panel(cfg: &Config, category_idx: usize) -> SettingsPanel {
-        let window = IslandWindow::new_layered(SETTINGS_W, SETTINGS_H, "Settings test", true).unwrap();
+        let window =
+            IslandWindow::new_layered(SETTINGS_W, SETTINGS_H, "Settings test", true).unwrap();
         let (w, h) = window.physical_size();
         let surface = LiquidGlassRenderer::new_layered(window.hwnd(), w, h, "").unwrap();
         let mut panel = SettingsPanel {
-            window, surface, _composition: None, draft: Draft::new(cfg),
-            view: SettingsViewState { category_idx, ..Default::default() },
-            dirty: true, backdrop_dark: None, pressed: None, select_all: false,
+            window,
+            surface,
+            _composition: None,
+            draft: Draft::new(cfg),
+            view: SettingsViewState {
+                category_idx,
+                ..Default::default()
+            },
+            dirty: true,
+            backdrop_dark: None,
+            pressed: None,
+            select_all: false,
         };
         panel.sync(cfg);
         panel
@@ -585,8 +607,16 @@ mod tests {
 
     fn click(pt: PointF) -> Vec<WinEvent> {
         vec![
-            WinEvent::MouseDown { button: MouseButton::Left, logical: pt, screen: pt },
-            WinEvent::MouseUp { button: MouseButton::Left, logical: pt, screen: pt },
+            WinEvent::MouseDown {
+                button: MouseButton::Left,
+                logical: pt,
+                screen: pt,
+            },
+            WinEvent::MouseUp {
+                button: MouseButton::Left,
+                logical: pt,
+                screen: pt,
+            },
         ]
     }
 
@@ -628,25 +658,47 @@ mod tests {
         let cfg = Config::default();
         let mut panel = panel(&cfg, 5);
         let theme = ThemeState::new(ThemeMode::Dark);
-        let close = layout_settings_hit_zones(panel.bounds(), &panel.view).close_btn.unwrap().center();
+        let close = layout_settings_hit_zones(panel.bounds(), &panel.view)
+            .close_btn
+            .unwrap()
+            .center();
         panel.view.editing = Some(("weather.interval_min".into(), "0".into()));
-        assert!(panel.handle_events(vec![WinEvent::Quit], &cfg, Path::new(""), theme.palette()).is_none());
+        assert!(
+            panel
+                .handle_events(vec![WinEvent::Quit], &cfg, Path::new(""), theme.palette())
+                .is_none()
+        );
         assert!(panel.view.editing.is_some());
         panel.view.editing = Some(("weather.city".into(), "杭州".into()));
-        assert!(matches!(panel.handle_events(click(close), &cfg, Path::new(""), theme.palette()), Some(PanelAction::SaveAndClose)));
-        assert_eq!(panel.draft.candidate(&cfg).get_str("weather.city"), Some("杭州"));
+        assert!(matches!(
+            panel.handle_events(click(close), &cfg, Path::new(""), theme.palette()),
+            Some(PanelAction::SaveAndClose)
+        ));
+        assert_eq!(
+            panel.draft.candidate(&cfg).get_str("weather.city"),
+            Some("杭州")
+        );
     }
 
     #[test]
     fn invalid_draft_can_be_edited_again() {
         let cfg = Config::default();
         let mut panel = panel(&cfg, 1);
-        panel.draft.config.set("hotkeys.toggle", serde_json::json!("A"));
+        panel
+            .draft
+            .config
+            .set("hotkeys.toggle", serde_json::json!("A"));
         panel.status("invalid".into());
         let pt = layout_settings_hit_zones(panel.bounds(), &panel.view)
-            .control_rect("hotkeys.toggle").unwrap().center();
+            .control_rect("hotkeys.toggle")
+            .unwrap()
+            .center();
         let theme = ThemeState::new(ThemeMode::Dark);
-        assert!(panel.handle_events(click(pt), &cfg, Path::new(""), theme.palette()).is_none());
+        assert!(
+            panel
+                .handle_events(click(pt), &cfg, Path::new(""), theme.palette())
+                .is_none()
+        );
         assert_eq!(panel.view.editing.unwrap().1, "A");
     }
 }

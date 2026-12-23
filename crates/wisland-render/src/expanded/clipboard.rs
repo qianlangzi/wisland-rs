@@ -6,9 +6,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use wisland_core::shape::RectF;
 use wisland_core::theme::Glyphs;
 
-use crate::paint::PaintContext;
 use crate::compact::d2d_color;
 use crate::home_images::HomeImages;
+use crate::paint::PaintContext;
 
 use super::{
     ExpandedHitZones, ExpandedRenderState, draw_aspect_fit_rounded, draw_text_aligned, fill_rounded,
@@ -105,7 +105,12 @@ pub(super) fn paint_clipboard_page(
     zones: &ExpandedHitZones,
     state: &ExpandedRenderState,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
@@ -174,11 +179,12 @@ pub(super) fn paint_clipboard_page(
         );
     }
 
-    for ((id, r), ((_, pin_r), (_, del_r))) in zones
-        .clipboard_cards
-        .iter()
-        .zip(zones.clipboard_pins.iter().zip(zones.clipboard_deletes.iter()))
-    {
+    for ((id, r), ((_, pin_r), (_, del_r))) in zones.clipboard_cards.iter().zip(
+        zones
+            .clipboard_pins
+            .iter()
+            .zip(zones.clipboard_deletes.iter()),
+    ) {
         let Some(card) = state.clipboard_cards.iter().find(|c| &c.id == id) else {
             continue;
         };

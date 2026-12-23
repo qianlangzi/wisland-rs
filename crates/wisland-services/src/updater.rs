@@ -132,8 +132,8 @@ async fn check_github_release_redirect(repo: &str) -> Result<(String, String), S
         return Err(format!("更新源返回 HTTP {}", resp.status().as_u16()));
     }
     let final_url = resp.url().as_str().to_owned();
-    let tag = tag_from_release_url(&final_url)
-        .ok_or_else(|| "未找到已发布的版本标签".to_owned())?;
+    let tag =
+        tag_from_release_url(&final_url).ok_or_else(|| "未找到已发布的版本标签".to_owned())?;
     Ok((tag, final_url))
 }
 
@@ -247,16 +247,14 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// which Windows permits) and spawns the new binary with `--wait-pid <pid>` so it cleanly
 /// takes over and deletes `.old` on startup. Rolls back if any step fails.
 pub fn apply_staged_update(staged_path: &Path) -> Result<(), String> {
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("无法定位当前程序路径：{e}"))?;
+    let current_exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
     let (_, old_path) = staging_paths(&current_exe);
 
     if old_path.exists() {
         let _ = fs::remove_file(&old_path);
     }
 
-    fs::rename(&current_exe, &old_path)
-        .map_err(|e| format!("备份旧版本失败：{e}"))?;
+    fs::rename(&current_exe, &old_path).map_err(|e| format!("备份旧版本失败：{e}"))?;
 
     if let Err(err) = fs::rename(staged_path, &current_exe) {
         let _ = fs::rename(&old_path, &current_exe);

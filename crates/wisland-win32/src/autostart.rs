@@ -56,16 +56,8 @@ pub fn is_autostart_enabled() -> bool {
     }
     let mut ty: u32 = 0;
     let mut size: u32 = 0;
-    let q = unsafe {
-        RegQueryValueExW(
-            hkey,
-            name.as_ptr(),
-            null(),
-            &mut ty,
-            null_mut(),
-            &mut size,
-        )
-    };
+    let q =
+        unsafe { RegQueryValueExW(hkey, name.as_ptr(), null(), &mut ty, null_mut(), &mut size) };
     unsafe {
         RegCloseKey(hkey);
     }

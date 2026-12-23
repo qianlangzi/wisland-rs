@@ -39,7 +39,10 @@ fn physical_radius(radius: i32, dpi: u32) -> i32 {
 
 #[test]
 fn popup_corners_follow_monitor_dpi() {
-    assert_eq!([0, 96, 120, 144, 192].map(|dpi| physical_radius(12, dpi)), [12, 12, 15, 18, 24]);
+    assert_eq!(
+        [0, 96, 120, 144, 192].map(|dpi| physical_radius(12, dpi)),
+        [12, 12, 15, 18, 24]
+    );
 }
 
 fn apply_win10_round_region(hwnd: HWND, radius: i32) {

@@ -81,20 +81,36 @@ impl ClipboardStore {
 
     // Commit the new index before unlinking any of its previous images.
     fn cleanup_images(&mut self, path: &Path) {
-        if self.removed_images.is_empty() { return; }
-        let Some(root) = path.parent().and_then(|p| fs::canonicalize(p.join("clips")).ok()) else {
+        if self.removed_images.is_empty() {
+            return;
+        }
+        let Some(root) = path
+            .parent()
+            .and_then(|p| fs::canonicalize(p.join("clips")).ok())
+        else {
             return;
         };
         self.removed_images.retain(|old| {
-            let Some(name) = Path::new(old).file_name() else { return false };
+            let Some(name) = Path::new(old).file_name() else {
+                return false;
+            };
             let file = root.join(name);
-            let owned = file.file_stem().and_then(|s| s.to_str())
+            let owned = file
+                .file_stem()
+                .and_then(|s| s.to_str())
                 .and_then(|s| s.strip_prefix("wisland-"))
                 .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                && matches!(file.extension().and_then(|s| s.to_str()), Some("png" | "bmp"));
-            if !owned || self.items.iter().any(|item| {
-                Path::new(&item.image_path).file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
-            }) {
+                && matches!(
+                    file.extension().and_then(|s| s.to_str()),
+                    Some("png" | "bmp")
+                );
+            if !owned
+                || self.items.iter().any(|item| {
+                    Path::new(&item.image_path)
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+            {
                 return false;
             }
             fs::remove_file(file).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
@@ -560,7 +576,11 @@ mod tests {
 
     #[test]
     fn image_cleanup_waits_for_commit_and_preserves_pins_and_unrelated_files() -> io::Result<()> {
-        let root = std::env::temp_dir().join(format!("wisland-clips-{}-{}", std::process::id(), next_id()));
+        let root = std::env::temp_dir().join(format!(
+            "wisland-clips-{}-{}",
+            std::process::id(),
+            next_id()
+        ));
         fs::create_dir(&root)?;
         let index = root.join("index.json");
         let mut store = ClipboardStore::default();
@@ -568,7 +588,9 @@ mod tests {
         store.toggle_pin(&store.items()[0].id.clone());
         let user = root.join("clips/user.png");
         fs::write(&user, [0])?;
-        for n in 2..=4 { store.push_image(&index, "png", &[n], 2)?; }
+        for n in 2..=4 {
+            store.push_image(&index, "png", &[n], 2)?;
+        }
         store.remove(&store.items()[0].id.clone());
         store.clear_unpinned();
         assert!(store.save(&root).is_err());

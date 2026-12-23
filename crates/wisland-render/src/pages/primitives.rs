@@ -5,9 +5,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, ID2D1DeviceContext,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_MEASURING_MODE_NATURAL, IDWriteTextFormat,
-};
+use windows::Win32::Graphics::DirectWrite::{DWRITE_MEASURING_MODE_NATURAL, IDWriteTextFormat};
 use wisland_core::shape::RectF;
 
 use crate::compact::TextFormats;
@@ -153,9 +151,9 @@ pub(crate) fn draw_txt(
 }
 
 pub(crate) fn is_hovered(state: &ExpandedRenderState, r: RectF) -> bool {
-    state.hover_pos.is_some_and(|pt| {
-        pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h
-    })
+    state
+        .hover_pos
+        .is_some_and(|pt| pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h)
 }
 
 pub(crate) fn sliding_rect(rects: &[RectF], anim: f32) -> RectF {

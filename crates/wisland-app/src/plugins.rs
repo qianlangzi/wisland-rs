@@ -165,11 +165,7 @@ impl PluginManager {
     }
 
     /// Runs `init` once for every registered plugin.
-    pub(crate) fn init_all(
-        &mut self,
-        now_secs: f64,
-        config: &Config,
-    ) -> PluginEffects {
+    pub(crate) fn init_all(&mut self, now_secs: f64, config: &Config) -> PluginEffects {
         let mut all_effects = Vec::new();
         for entry in &mut self.plugins {
             let cfg = plugin_config_value(config, entry.meta.id);
@@ -259,10 +255,7 @@ impl PluginManager {
 
 fn plugin_config_value(config: &Config, plugin_id: &str) -> serde_json::Value {
     let key = format!("plugins.{plugin_id}");
-    config
-        .get(&key)
-        .cloned()
-        .unwrap_or(serde_json::Value::Null)
+    config.get(&key).cloned().unwrap_or(serde_json::Value::Null)
 }
 
 #[cfg(test)]

@@ -70,7 +70,10 @@ pub fn paint_messages_page(
                 ctx,
                 r,
                 18.0,
-                d2d_color(palette.hover, if state.pointer_down { 1.0 } else { 0.8 } * alpha),
+                d2d_color(
+                    palette.hover,
+                    if state.pointer_down { 1.0 } else { 0.8 } * alpha,
+                ),
             );
             stroke_rr(ctx, r, 18.0, d2d_color(palette.rim1, 0.45 * alpha), 1.0);
         }

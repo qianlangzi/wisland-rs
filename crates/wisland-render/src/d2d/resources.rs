@@ -70,7 +70,10 @@ pub(super) fn damage_rect(r: RectF, dx: f32, dy: f32, w: u32, h: u32) -> Option<
     (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
 }
 
-pub(super) fn build_contours(factory: &ID2D1Factory1, paths: &IslandPaths) -> Vec<ID2D1PathGeometry> {
+pub(super) fn build_contours(
+    factory: &ID2D1Factory1,
+    paths: &IslandPaths,
+) -> Vec<ID2D1PathGeometry> {
     let mut geoms: Vec<ID2D1PathGeometry> = Vec::with_capacity(2);
     let body_g = build_d2d_path(factory, &paths.body, (0.0, 0.0));
     let neck_g = paths
@@ -81,9 +84,10 @@ pub(super) fn build_contours(factory: &ID2D1Factory1, paths: &IslandPaths) -> Ve
         geoms.push(unified);
     }
     if let Some(drip) = &paths.drip
-        && let Some(g) = build_d2d_path(factory, drip, (0.0, 0.0)) {
-            geoms.push(g);
-        }
+        && let Some(g) = build_d2d_path(factory, drip, (0.0, 0.0))
+    {
+        geoms.push(g);
+    }
     geoms
 }
 

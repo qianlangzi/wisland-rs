@@ -247,7 +247,8 @@ fn timer_dismissal_reenables_without_activating_island() {
         let owner = HWND(owner as *mut _);
         for _ in 0..150 {
             if let Ok(dialog) = GetWindow(owner, GW_ENABLEDPOPUP)
-                && dialog != owner && IsWindowVisible(dialog).as_bool()
+                && dialog != owner
+                && IsWindowVisible(dialog).as_bool()
             {
                 let disabled = !IsWindowEnabled(owner).as_bool();
                 let _ = PostMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -255,7 +256,12 @@ fn timer_dismissal_reenables_without_activating_island() {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let _ = PostThreadMessageW(GetWindowThreadProcessId(owner, None), WM_QUIT, WPARAM(0), LPARAM(0));
+        let _ = PostThreadMessageW(
+            GetWindowThreadProcessId(owner, None),
+            WM_QUIT,
+            WPARAM(0),
+            LPARAM(0),
+        );
         false
     });
     assert!(prompt_duration(owner, 90).is_none());
@@ -337,7 +343,8 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
     });
     let state_ptr = Box::into_raw(state);
 
-    let owner_was_enabled = !owner_hwnd.is_invalid() && unsafe { IsWindowEnabled(owner_hwnd) }.as_bool();
+    let owner_was_enabled =
+        !owner_hwnd.is_invalid() && unsafe { IsWindowEnabled(owner_hwnd) }.as_bool();
     if owner_was_enabled {
         let _ = unsafe { EnableWindow(owner_hwnd, false) };
     }
@@ -391,7 +398,9 @@ pub fn prompt_duration(owner: isize, default_secs: u32) -> Option<(u32, bool)> {
             let _ = EnableWindow(owner_hwnd, true);
         }
         let _ = DestroyWindow(hwnd);
-        if owner_was_enabled && GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 {
+        if owner_was_enabled
+            && GetWindowLongPtrW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0
+        {
             let _ = SetForegroundWindow(owner_hwnd);
         }
     }
@@ -568,7 +577,12 @@ unsafe extern "system" fn wnd_proc(
             if y < lo.title_h {
                 let _ = unsafe { ReleaseCapture() };
                 let _ = unsafe {
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0))
+                    SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        WPARAM(HTCAPTION as usize),
+                        LPARAM(0),
+                    )
                 };
             }
             return LRESULT(0);
@@ -621,38 +635,50 @@ unsafe extern "system" fn wnd_proc(
 }
 
 fn paint(hdc: HDC, rc: RECT, st: &State) {
-    let (bg, footer_bg, band_bg, border, text, muted, faint, btn_bg, btn_hov, primary, primary_hov, primary_fg) =
-        if st.dark {
-            (
-                rgb(36, 40, 47),
-                rgb(30, 32, 37),
-                rgb(54, 59, 68),
-                rgb(70, 74, 82),
-                rgb(246, 248, 250),
-                rgb(156, 162, 174),
-                rgb(96, 102, 114),
-                rgb(52, 56, 62),
-                rgb(66, 70, 78),
-                rgb(96, 205, 255),
-                rgb(82, 188, 238),
-                rgb(18, 28, 34),
-            )
-        } else {
-            (
-                rgb(248, 250, 253),
-                rgb(239, 242, 247),
-                rgb(230, 235, 244),
-                rgb(212, 217, 224),
-                rgb(24, 28, 34),
-                rgb(100, 108, 120),
-                rgb(168, 174, 184),
-                rgb(255, 255, 255),
-                rgb(244, 246, 250),
-                rgb(0, 103, 192),
-                rgb(20, 116, 198),
-                rgb(255, 255, 255),
-            )
-        };
+    let (
+        bg,
+        footer_bg,
+        band_bg,
+        border,
+        text,
+        muted,
+        faint,
+        btn_bg,
+        btn_hov,
+        primary,
+        primary_hov,
+        primary_fg,
+    ) = if st.dark {
+        (
+            rgb(36, 40, 47),
+            rgb(30, 32, 37),
+            rgb(54, 59, 68),
+            rgb(70, 74, 82),
+            rgb(246, 248, 250),
+            rgb(156, 162, 174),
+            rgb(96, 102, 114),
+            rgb(52, 56, 62),
+            rgb(66, 70, 78),
+            rgb(96, 205, 255),
+            rgb(82, 188, 238),
+            rgb(18, 28, 34),
+        )
+    } else {
+        (
+            rgb(248, 250, 253),
+            rgb(239, 242, 247),
+            rgb(230, 235, 244),
+            rgb(212, 217, 224),
+            rgb(24, 28, 34),
+            rgb(100, 108, 120),
+            rgb(168, 174, 184),
+            rgb(255, 255, 255),
+            rgb(244, 246, 250),
+            rgb(0, 103, 192),
+            rgb(20, 116, 198),
+            rgb(255, 255, 255),
+        )
+    };
     let lo = st.layout(rc);
     let glass_h = if st.glass { rc.bottom } else { 0 };
     crate::material::paint_popup(hdc, rc, bg, glass_h, |dc| unsafe {
@@ -667,7 +693,12 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         SelectObject(dc, st.font_title);
         SetTextColor(dc, text);
         let mut title_w: Vec<u16> = "自定义倒计时".encode_utf16().collect();
-        DrawTextW(dc, &mut title_w, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(
+            dc,
+            &mut title_w,
+            &mut tr,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
 
         // Close button
         if st.hover == Hover::Close {
@@ -678,14 +709,23 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         }
         let mut close_r = lo.close_btn;
         let mut x_w: Vec<u16> = "×".encode_utf16().collect();
-        DrawTextW(dc, &mut x_w, &mut close_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(
+            dc,
+            &mut x_w,
+            &mut close_r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
 
         // Focus / Break segmented mode selector
         draw_rr(dc, lo.mode_track, st.s(9.0), footer_bg, Some(border));
         let focus_active = !st.is_break;
         let break_active = st.is_break;
         let focus_fill = if focus_active {
-            if st.dark { rgb(78, 58, 30) } else { rgb(255, 240, 214) }
+            if st.dark {
+                rgb(78, 58, 30)
+            } else {
+                rgb(255, 240, 214)
+            }
         } else if st.hover == Hover::Focus {
             btn_hov
         } else {
@@ -696,7 +736,11 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
             draw_rr(dc, lo.focus_btn, st.s(7.0), focus_fill, focus_border);
         }
         let break_fill = if break_active {
-            if st.dark { rgb(28, 68, 42) } else { rgb(218, 246, 226) }
+            if st.dark {
+                rgb(28, 68, 42)
+            } else {
+                rgb(218, 246, 226)
+            }
         } else if st.hover == Hover::Break {
             btn_hov
         } else {
@@ -710,7 +754,11 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         SetTextColor(
             dc,
             if focus_active {
-                if st.dark { rgb(255, 198, 105) } else { rgb(178, 96, 0) }
+                if st.dark {
+                    rgb(255, 198, 105)
+                } else {
+                    rgb(178, 96, 0)
+                }
             } else {
                 muted
             },
@@ -722,7 +770,11 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         SetTextColor(
             dc,
             if break_active {
-                if st.dark { rgb(118, 236, 146) } else { rgb(18, 130, 52) }
+                if st.dark {
+                    rgb(118, 236, 146)
+                } else {
+                    rgb(18, 130, 52)
+                }
             } else {
                 muted
             },
@@ -776,7 +828,12 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
                     bottom: y_mid + lo.row_h / 2,
                 };
                 let mut num: Vec<u16> = format!("{val:02}").encode_utf16().collect();
-                DrawTextW(dc, &mut num, &mut cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(
+                    dc,
+                    &mut num,
+                    &mut cell,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
             }
             let _ = RestoreDC(dc, saved);
         }
@@ -792,7 +849,12 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
                 bottom: lo.band.bottom,
             };
             let mut colon: Vec<u16> = ":".encode_utf16().collect();
-            DrawTextW(dc, &mut colon, &mut cr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(
+                dc,
+                &mut colon,
+                &mut cr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
 
         // Footer bar
@@ -811,7 +873,11 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         let _ = DeleteObject(pen);
 
         // Cancel button
-        let c_bg = if st.hover == Hover::Cancel { btn_hov } else { btn_bg };
+        let c_bg = if st.hover == Hover::Cancel {
+            btn_hov
+        } else {
+            btn_bg
+        };
         draw_rr(dc, lo.cancel_btn, st.s(6.0), c_bg, Some(border));
         SelectObject(dc, st.font_btn);
         SetTextColor(dc, text);
@@ -840,9 +906,13 @@ fn paint(hdc: HDC, rc: RECT, st: &State) {
         draw_rr(dc, lo.ok_btn, st.s(6.0), o_bg, (!valid).then_some(border));
         SetTextColor(dc, if valid { primary_fg } else { muted });
         let mut or = lo.ok_btn;
-        let mut ow: Vec<u16> = if st.is_break { "开始休息" } else { "开始专注" }
-            .encode_utf16()
-            .collect();
+        let mut ow: Vec<u16> = if st.is_break {
+            "开始休息"
+        } else {
+            "开始专注"
+        }
+        .encode_utf16()
+        .collect();
         DrawTextW(dc, &mut ow, &mut or, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     });
 }

@@ -180,7 +180,7 @@ pub(crate) fn anchored_contour(
     let center = edge.along(rect.center());
     let (left, right) = (center - length / 2.0, center + length / 2.0);
     let map = |along, depth| edge.map(edge.line(rect), along, depth);
-    let mut path=vec![
+    let mut path = vec![
         MoveTo(map(left - fillet, -1.5)),
         LineTo(map(right + fillet, -1.5)),
         LineTo(map(right + fillet, 0.0)),
@@ -196,8 +196,8 @@ pub(crate) fn anchored_contour(
             map(right - radius, depth),
         ),
     ];
-    let (start,end)=(right-radius,left+radius);
-    let span=start-end;
+    let (start, end) = (right - radius, left + radius);
+    let span = start - end;
     let (peak, time) = wave.unwrap_or_default();
     if (peak > 0.001 || poke.is_some()) && span > 4.0 {
         // Match island.py:1223-1237 + shape.py:148-169: radial normal weighting
@@ -221,7 +221,11 @@ pub(crate) fn anchored_contour(
         };
         // ny <= 0.26 outside this interval, so the wave is exactly flat.
         // A single line replaces dozens of collinear Béziers on wide pills.
-        let extent = if poke.is_some() { length } else { half_depth * 3.72 + 0.2 };
+        let extent = if poke.is_some() {
+            length
+        } else {
+            half_depth * 3.72 + 0.2
+        };
         let first = start.min(center + extent);
         let last = end.max(center - extent);
         if first < start {
@@ -636,21 +640,34 @@ pub fn point_in_polygon(point: PointF, poly: &[PointF]) -> bool {
 mod music_wave_tests {
     use super::*;
     #[test]
-    fn only_free_edge_moves_with_audio_and_silence_preserves_the_original_contour(){
-        for edge in [Edge::Top,Edge::Bottom,Edge::Left,Edge::Right]{
-            let (w,h)=if edge.is_horizontal(){(334.,36.)}else{(58.,150.)};
-            let rect=RectF{x:13.,y:23.,w,h};
-            let original=anchored_path(rect,edge,13.,16.);
-            let wave=|level,t|anchored_contour(rect, edge, 13., 16., Some((level,t)), None);
-            assert_eq!(original,wave(0.,0.));
-            let moving=wave(0.9,1.);
-            assert_ne!(moving,wave(0.9,1.2));
-            assert_eq!(original[..6],moving[..6]);
-            assert_eq!(original[7..],moving[moving.len()-4..]);
-            let flat=flatten_path(&moving,0.05);
-            let depth=if edge.is_horizontal(){h}else{w};
-            let far=flat.iter().map(|p|if edge.is_horizontal(){p.y}else{p.x}).map(|v|(v-edge.line(rect)).abs()).fold(0f32,f32::max);
-            assert!(far>depth+1. && far<=depth+2.5);
+    fn only_free_edge_moves_with_audio_and_silence_preserves_the_original_contour() {
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let (w, h) = if edge.is_horizontal() {
+                (334., 36.)
+            } else {
+                (58., 150.)
+            };
+            let rect = RectF {
+                x: 13.,
+                y: 23.,
+                w,
+                h,
+            };
+            let original = anchored_path(rect, edge, 13., 16.);
+            let wave = |level, t| anchored_contour(rect, edge, 13., 16., Some((level, t)), None);
+            assert_eq!(original, wave(0., 0.));
+            let moving = wave(0.9, 1.);
+            assert_ne!(moving, wave(0.9, 1.2));
+            assert_eq!(original[..6], moving[..6]);
+            assert_eq!(original[7..], moving[moving.len() - 4..]);
+            let flat = flatten_path(&moving, 0.05);
+            let depth = if edge.is_horizontal() { h } else { w };
+            let far = flat
+                .iter()
+                .map(|p| if edge.is_horizontal() { p.y } else { p.x })
+                .map(|v| (v - edge.line(rect)).abs())
+                .fold(0f32, f32::max);
+            assert!(far > depth + 1. && far <= depth + 2.5);
         }
     }
 }

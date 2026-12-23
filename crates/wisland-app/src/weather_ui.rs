@@ -16,7 +16,10 @@ use crate::{AsyncMsg, settings_input::choose};
 
 pub fn primary(config: &Config) -> Value {
     // Legacy ip_city is only a saved location, not a live geolocation service.
-    if let Some(city) = config.get("weather.pinned_city").filter(|city| city_name(city).is_some()) {
+    if let Some(city) = config
+        .get("weather.pinned_city")
+        .filter(|city| city_name(city).is_some())
+    {
         return city.clone();
     }
     json!({
@@ -509,7 +512,9 @@ impl ClientWeather {
     }
 
     async fn geocode(&self, name: &str) -> Option<(f64, f64)> {
-        self.geocode_place(name).await.map(|(_, lat, lon)| (lat, lon))
+        self.geocode_place(name)
+            .await
+            .map(|(_, lat, lon)| (lat, lon))
     }
 
     async fn geocode_place(&self, name: &str) -> Option<(String, f64, f64)> {
@@ -604,7 +609,9 @@ fn fahrenheit(mut report: WeatherReport) -> WeatherReport {
     let convert = |c: f64| c * 1.8 + 32.;
     report.temperature = convert(report.temperature);
     report.feels_like = report.feels_like.map(convert);
-    for hour in &mut report.hourly { hour.temp = convert(hour.temp); }
+    for hour in &mut report.hourly {
+        hour.temp = convert(hour.temp);
+    }
     for day in &mut report.daily {
         day.min = convert(day.min);
         day.max = convert(day.max);
@@ -639,7 +646,9 @@ pub async fn run_weather_worker(
         .clamp(5, 1440);
     loop {
         wake.wait_visible().await;
-        let Some(client) = ClientWeather::new() else { return };
+        let Some(client) = ClientWeather::new() else {
+            return;
+        };
         // Keep all visible city temperatures current, with a bounded number of requests at once.
         let mut all_ok = true;
         for start in (0..cities.len()).step_by(3) {
@@ -691,8 +700,12 @@ mod tests {
             let c = client.report(&config, point).await.unwrap();
             config.set("weather.units", json!("imperial"));
             let f = client.report(&config, point).await.unwrap();
-            for (c, f) in [(c.temperature, f.temperature), (c.hourly[0].temp, f.hourly[0].temp),
-                           (c.daily[0].max, f.daily[0].max), (c.feels_like.unwrap(), f.feels_like.unwrap())] {
+            for (c, f) in [
+                (c.temperature, f.temperature),
+                (c.hourly[0].temp, f.hourly[0].temp),
+                (c.daily[0].max, f.daily[0].max),
+                (c.feels_like.unwrap(), f.feels_like.unwrap()),
+            ] {
                 assert!((c * 1.8 + 32. - f).abs() < 0.3);
             }
         });

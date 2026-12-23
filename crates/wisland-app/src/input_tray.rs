@@ -39,8 +39,7 @@ impl AppState<'_> {
                 }
                 spawn_update_check(&self.rt, &self.config, &self.tx, self.window.hwnd());
             }
-            CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE
-            | CMD_THEME_SKY => {
+            CMD_THEME_AUTO | CMD_THEME_LIGHT | CMD_THEME_DARK | CMD_THEME_ROUGE | CMD_THEME_SKY => {
                 let mode = match id {
                     CMD_THEME_LIGHT => "light",
                     CMD_THEME_DARK => "dark",
@@ -72,10 +71,8 @@ impl AppState<'_> {
                 );
                 let _ = self.config.save(&self.config_path);
                 if self.passthrough && self.geom.expanded && !self.expanded.home.pinned {
-                    self.geom.set_expanded(
-                        false,
-                        page_content_height(&self.expanded) * self.scale,
-                    );
+                    self.geom
+                        .set_expanded(false, page_content_height(&self.expanded) * self.scale);
                 }
                 self.dirty = true;
             }

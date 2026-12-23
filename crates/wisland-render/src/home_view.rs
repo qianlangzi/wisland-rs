@@ -1,7 +1,9 @@
 use std::mem::ManuallyDrop;
 
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -10,11 +12,11 @@ use windows::core::Interface;
 use wisland_core::shape::{PathCmd, PointF, RectF};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
-use crate::paint::PaintContext;
 use crate::compact::{TextFormats, d2d_color};
 use crate::d2d::{build_d2d_path, make_radial_gradient};
 use crate::home_images::HomeImages;
 use crate::pages_m4::{draw_txt, fill_circle, fill_rr};
+use crate::paint::PaintContext;
 
 #[derive(Clone, Debug)]
 pub struct LauncherTileView {
@@ -100,7 +102,9 @@ pub struct HomeView {
 
 impl HomeView {
     fn displayed_position(&self) -> Option<f64> {
-        if self.can_seek && let Some(ratio) = self.seek_preview {
+        if self.can_seek
+            && let Some(ratio) = self.seek_preview
+        {
             return Some(ratio.clamp(0., 1.) * self.duration);
         }
         self.position
@@ -114,8 +118,11 @@ impl HomeView {
 #[test]
 fn seek_visuals_preview_only_on_supported_players() {
     let mut view = HomeView {
-        position: Some(10.), duration: 200., hover: Some(HomeTarget::Seek),
-        seek_preview: Some(0.75), ..Default::default()
+        position: Some(10.),
+        duration: 200.,
+        hover: Some(HomeTarget::Seek),
+        seek_preview: Some(0.75),
+        ..Default::default()
     };
     assert_eq!(view.displayed_position(), Some(10.));
     assert!(!view.seek_highlight());
@@ -172,19 +179,52 @@ impl HomeLayout {
         });
         let pet_w = (content.w - 374.0).max(0.0);
         Self {
-            media: RectF { w: 200.0, h: 172.0, ..content },
-            previous: RectF { x: cx - 62.0, y: controls_y + 3.0, w: 34.0, h: 34.0 },
-            play: RectF { x: cx - 20.0, y: controls_y, w: 40.0, h: 40.0 },
-            next: RectF { x: cx + 28.0, y: controls_y + 3.0, w: 34.0, h: 34.0 },
-            seek: RectF { x: cx - 90.0, y: content.y + 96.0, w: 180.0, h: 24.0 },
-            pet: RectF { x: content.x + 212.0, y: content.y + 8.0, w: pet_w, h: 130.0 },
+            media: RectF {
+                w: 200.0,
+                h: 172.0,
+                ..content
+            },
+            previous: RectF {
+                x: cx - 62.0,
+                y: controls_y + 3.0,
+                w: 34.0,
+                h: 34.0,
+            },
+            play: RectF {
+                x: cx - 20.0,
+                y: controls_y,
+                w: 40.0,
+                h: 40.0,
+            },
+            next: RectF {
+                x: cx + 28.0,
+                y: controls_y + 3.0,
+                w: 34.0,
+                h: 34.0,
+            },
+            seek: RectF {
+                x: cx - 90.0,
+                y: content.y + 96.0,
+                w: 180.0,
+                h: 24.0,
+            },
+            pet: RectF {
+                x: content.x + 212.0,
+                y: content.y + 8.0,
+                w: pet_w,
+                h: 130.0,
+            },
             timer_bar: RectF {
                 x: content.x + 206.0,
                 y: content.y + 144.0,
                 w: (content.w - 360.0).max(168.0),
                 h: 30.0,
             },
-            launcher_strip: RectF { y: content.y + 184.0, h: 46.0, ..content },
+            launcher_strip: RectF {
+                y: content.y + 184.0,
+                h: 46.0,
+                ..content
+            },
             actions,
         }
     }
@@ -243,10 +283,20 @@ impl HomeLayout {
 
     pub fn hit(&self, ptr: PointF, view: &HomeView) -> Option<HomeTarget> {
         use HomeTarget::*;
-        let controls = [(Previous, self.previous), (Play, self.play), (Next, self.next),
-            (Pin, self.actions[0]), (Passthrough, self.actions[1]), (Mute, self.actions[2]),
-            (Settings, self.actions[3]), (Pet, self.pet)];
-        if let Some((target, _)) = controls.into_iter().find(|(_, rect)| Self::contains(*rect, ptr)) {
+        let controls = [
+            (Previous, self.previous),
+            (Play, self.play),
+            (Next, self.next),
+            (Pin, self.actions[0]),
+            (Passthrough, self.actions[1]),
+            (Mute, self.actions[2]),
+            (Settings, self.actions[3]),
+            (Pet, self.pet),
+        ];
+        if let Some((target, _)) = controls
+            .into_iter()
+            .find(|(_, rect)| Self::contains(*rect, ptr))
+        {
             return Some(target);
         }
         if Self::contains(self.timer_bar, ptr) {
@@ -287,7 +337,12 @@ pub(crate) fn paint_home_page(
     layout: HomeLayout,
     view: &HomeView,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     paint_player(ctx, formats, images, layout, palette, view, alpha);
     let mut center = layout.pet.center();
     center.y -= 4.;
@@ -300,33 +355,76 @@ pub(crate) fn paint_home_page(
     paint_pet(paint, center, pet_bounds, 16.0, view.pet, 2.3);
     paint_timer_bar(paint, layout, view);
     let actions = [
-        (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
-            if view.pinned { "常驻展开" } else { "悬停展开" }, view.pinned),
-        (HomeTarget::Passthrough, Glyphs::POINTER, "可穿透", view.passthrough),
-        (HomeTarget::Mute, if view.muted { Glyphs::MUTE } else { Glyphs::VOLUME },
-            if view.muted { "已静音" } else { "静音" }, view.muted),
+        (
+            HomeTarget::Pin,
+            if view.pinned {
+                Glyphs::PIN
+            } else {
+                Glyphs::EYE
+            },
+            if view.pinned {
+                "常驻展开"
+            } else {
+                "悬停展开"
+            },
+            view.pinned,
+        ),
+        (
+            HomeTarget::Passthrough,
+            Glyphs::POINTER,
+            "可穿透",
+            view.passthrough,
+        ),
+        (
+            HomeTarget::Mute,
+            if view.muted {
+                Glyphs::MUTE
+            } else {
+                Glyphs::VOLUME
+            },
+            if view.muted { "已静音" } else { "静音" },
+            view.muted,
+        ),
         (HomeTarget::Settings, Glyphs::GEAR, "设置", false),
     ];
     for ((target, glyph, label, active), rect) in actions.into_iter().zip(layout.actions) {
         let rect = paint_hover(ctx, view, target, rect, palette, alpha);
         let icon = if active { palette.on } else { palette.text };
-        draw_txt(ctx, &formats.icon_lg, &glyph.to_string(),
-            RectF { y: rect.y + 6.0, h: 26.0, ..rect }, d2d_color(icon, 0.9 * alpha),
-            DWRITE_TEXT_ALIGNMENT_CENTER);
-        draw_txt(ctx, &formats.body_sub, label,
-            RectF { y: rect.y + 32.0, h: 18.0, ..rect },
+        draw_txt(
+            ctx,
+            &formats.icon_lg,
+            &glyph.to_string(),
+            RectF {
+                y: rect.y + 6.0,
+                h: 26.0,
+                ..rect
+            },
+            d2d_color(icon, 0.9 * alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+        draw_txt(
+            ctx,
+            &formats.body_sub,
+            label,
+            RectF {
+                y: rect.y + 32.0,
+                h: 18.0,
+                ..rect
+            },
             d2d_color(icon, if active { alpha } else { palette.t2 * alpha }),
-            DWRITE_TEXT_ALIGNMENT_CENTER);
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
     }
     paint_launchers(ctx, formats, images, layout, palette, view, alpha);
 }
 
-fn paint_timer_bar(
-    paint: PaintContext<'_>,
-    layout: HomeLayout,
-    view: &HomeView,
-) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+fn paint_timer_bar(paint: PaintContext<'_>, layout: HomeLayout, view: &HomeView) {
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     if layout.timer_bar.w < 80.0 {
         return;
     }
@@ -430,7 +528,10 @@ fn paint_timer_bar(
                         w: (rect.w - 20.0).max(16.0),
                         h: rect.h,
                     },
-                    d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
+                    d2d_color(
+                        palette.text,
+                        if hovered { alpha } else { palette.t2 * alpha },
+                    ),
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 );
             } else {
@@ -439,7 +540,10 @@ fn paint_timer_bar(
                     &formats.label_sm,
                     label,
                     rect,
-                    d2d_color(palette.text, if hovered { alpha } else { palette.t2 * alpha }),
+                    d2d_color(
+                        palette.text,
+                        if hovered { alpha } else { palette.t2 * alpha },
+                    ),
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 );
             }
@@ -448,8 +552,13 @@ fn paint_timer_bar(
 }
 
 fn paint_player(
-    ctx: &ID2D1DeviceContext, formats: &TextFormats, images: &HomeImages,
-    layout: HomeLayout, palette: &Palette, view: &HomeView, alpha: f32,
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    images: &HomeImages,
+    layout: HomeLayout,
+    palette: &Palette,
+    view: &HomeView,
+    alpha: f32,
 ) {
     let center = layout.play.center().x;
     let h = view.cover_hover.clamp(0.0, 1.0);
@@ -457,13 +566,20 @@ fn paint_player(
     let cover = RectF {
         x: center - size * 0.5,
         y: layout.media.y + 20.0 - (size - 58.0) * 0.5 - 2.5 * h,
-        w: size, h: size,
+        w: size,
+        h: size,
     };
     if let Some((bitmap, tint)) = &images.cover {
         if h > 0.01 {
             let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(*tint, 0.59 * h * alpha) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(*tint, 0.0) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: d2d_color(*tint, 0.59 * h * alpha),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: d2d_color(*tint, 0.0),
+                },
             ];
             let c = cover.center();
             unsafe {
@@ -483,9 +599,20 @@ fn paint_player(
         }
         draw_cover(ctx, bitmap, cover, alpha);
     } else {
-        fill_rr(ctx, cover, 13.0, d2d_color(palette.card, (1.6 * alpha).min(1.0)));
-        draw_txt(ctx, &formats.icon_lg, &Glyphs::MUSIC.to_string(), cover,
-            d2d_color(palette.text, 0.6 * alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+        fill_rr(
+            ctx,
+            cover,
+            13.0,
+            d2d_color(palette.card, (1.6 * alpha).min(1.0)),
+        );
+        draw_txt(
+            ctx,
+            &formats.icon_lg,
+            &Glyphs::MUSIC.to_string(),
+            cover,
+            d2d_color(palette.text, 0.6 * alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
     }
 
     let label = if view.media_title.is_empty() {
@@ -495,19 +622,55 @@ fn paint_player(
     } else {
         format!("{} · {}", view.media_title, view.media_artist)
     };
-    let title = RectF { x: center - 92.0, y: cover.y + size, w: 184.0, h: 20.0 };
-    let shadow = if palette.dark { Rgba::new(0, 0, 0, 120) } else { Rgba::new(255, 255, 255, 170) };
+    let title = RectF {
+        x: center - 92.0,
+        y: cover.y + size,
+        w: 184.0,
+        h: 20.0,
+    };
+    let shadow = if palette.dark {
+        Rgba::new(0, 0, 0, 120)
+    } else {
+        Rgba::new(255, 255, 255, 170)
+    };
     for (dx, dy) in [(0.0, 0.7), (0.7, 0.0), (-0.7, 0.0), (0.0, -0.7)] {
-        draw_txt(ctx, &formats.home_track, &label, RectF { x: title.x + dx, y: title.y + dy, ..title },
-            d2d_color(shadow, alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+        draw_txt(
+            ctx,
+            &formats.home_track,
+            &label,
+            RectF {
+                x: title.x + dx,
+                y: title.y + dy,
+                ..title
+            },
+            d2d_color(shadow, alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
     }
     let fg = d2d_color(palette.text, alpha);
-    draw_txt(ctx, &formats.home_track, &label, title, fg, DWRITE_TEXT_ALIGNMENT_CENTER);
+    draw_txt(
+        ctx,
+        &formats.home_track,
+        &label,
+        title,
+        fg,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+    );
 
     let highlight = view.seek_highlight();
     let position = view.displayed_position();
-    let h = if highlight { 6.0 } else if view.can_seek { 4.0 } else { 3.0 };
-    let bar = RectF { y: layout.seek.y + 8.0 - h / 2.0, h, ..layout.seek };
+    let h = if highlight {
+        6.0
+    } else if view.can_seek {
+        4.0
+    } else {
+        3.0
+    };
+    let bar = RectF {
+        y: layout.seek.y + 8.0 - h / 2.0,
+        h,
+        ..layout.seek
+    };
     fill_rr(ctx, bar, h / 2.0, d2d_color(palette.track, alpha));
     if let Some(pos) = position
         && view.duration > 0.0
@@ -515,24 +678,59 @@ fn paint_player(
         let width = bar.w * (pos / view.duration).clamp(0.0, 1.0) as f32;
         let opacity = if view.can_seek { 0.85 } else { 0.48 };
         if width > 0. {
-            fill_rr(ctx, RectF { w: width.max(h), ..bar }, h / 2.0, d2d_color(palette.text, opacity * alpha));
+            fill_rr(
+                ctx,
+                RectF {
+                    w: width.max(h),
+                    ..bar
+                },
+                h / 2.0,
+                d2d_color(palette.text, opacity * alpha),
+            );
         }
         if highlight {
             fill_circle(ctx, bar.x + width, bar.center().y, 5., fg);
         }
     }
     let time_fg = d2d_color(palette.text, palette.t3 * alpha);
-    let times = RectF { y: layout.seek.y + 13.0, h: 14.0, ..layout.seek };
-    let position = position.map(|pos| {
-        if view.position_estimated { format!("≈{}", format_time(pos)) } else { format_time(pos) }
-    }).unwrap_or_else(|| "--:--".into());
-    draw_txt(ctx, &formats.home_number, &position, times, time_fg, DWRITE_TEXT_ALIGNMENT_LEADING);
+    let times = RectF {
+        y: layout.seek.y + 13.0,
+        h: 14.0,
+        ..layout.seek
+    };
+    let position = position
+        .map(|pos| {
+            if view.position_estimated {
+                format!("≈{}", format_time(pos))
+            } else {
+                format_time(pos)
+            }
+        })
+        .unwrap_or_else(|| "--:--".into());
+    draw_txt(
+        ctx,
+        &formats.home_number,
+        &position,
+        times,
+        time_fg,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+    );
     if view.duration > 0.0 {
-        draw_txt(ctx, &formats.home_number, &format_time(view.duration), times, time_fg,
-            DWRITE_TEXT_ALIGNMENT_TRAILING);
+        draw_txt(
+            ctx,
+            &formats.home_number,
+            &format_time(view.duration),
+            times,
+            time_fg,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        );
     }
 
-    let glyph = if view.media_playing { Glyphs::PAUSE } else { Glyphs::PLAY };
+    let glyph = if view.media_playing {
+        Glyphs::PAUSE
+    } else {
+        Glyphs::PLAY
+    };
     for (target, glyph, rect, primary) in [
         (HomeTarget::Previous, Glyphs::PREV, layout.previous, false),
         (HomeTarget::Play, glyph, layout.play, true),
@@ -545,12 +743,26 @@ fn paint_player(
             _ => true,
         };
         if !available {
-            draw_txt(ctx, if primary { &formats.icon_lg } else { &formats.icon_md },
-                &glyph.to_string(), rect, d2d_color(palette.text,0.26*alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+            draw_txt(
+                ctx,
+                if primary {
+                    &formats.icon_lg
+                } else {
+                    &formats.icon_md
+                },
+                &glyph.to_string(),
+                rect,
+                d2d_color(palette.text, 0.26 * alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
             continue;
         }
         let rect = if primary {
-            let scale = if view.pressed == Some(target) { 0.94 } else { 1.0 };
+            let scale = if view.pressed == Some(target) {
+                0.94
+            } else {
+                1.0
+            };
             let r = RectF {
                 x: rect.center().x - rect.w * scale / 2.0,
                 y: rect.center().y - rect.h * scale / 2.0,
@@ -562,13 +774,30 @@ fn paint_player(
             } else {
                 palette.card
             };
-            fill_circle(ctx, r.center().x, r.center().y, r.w * 0.5, d2d_color(bg, alpha));
+            fill_circle(
+                ctx,
+                r.center().x,
+                r.center().y,
+                r.w * 0.5,
+                d2d_color(bg, alpha),
+            );
             r
         } else {
             paint_hover(ctx, view, target, rect, palette, alpha)
         };
-        let font = if primary { &formats.icon_lg } else { &formats.icon_md };
-        draw_txt(ctx, font, &glyph.to_string(), rect, fg, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let font = if primary {
+            &formats.icon_lg
+        } else {
+            &formats.icon_md
+        };
+        draw_txt(
+            ctx,
+            font,
+            &glyph.to_string(),
+            rect,
+            fg,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
     }
 }
 
@@ -578,14 +807,25 @@ fn format_time(seconds: f64) -> String {
 }
 
 fn d2rect(rect: RectF) -> D2D_RECT_F {
-    D2D_RECT_F { left: rect.x, top: rect.y, right: rect.x + rect.w, bottom: rect.y + rect.h }
+    D2D_RECT_F {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    }
 }
 
 fn rounded(rect: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT { rect: d2rect(rect), radiusX: radius, radiusY: radius }
+    D2D1_ROUNDED_RECT {
+        rect: d2rect(rect),
+        radiusX: radius,
+        radiusY: radius,
+    }
 }
 
-fn point(x: f32, y: f32) -> D2D_POINT_2F { D2D_POINT_2F { x, y } }
+fn point(x: f32, y: f32) -> D2D_POINT_2F {
+    D2D_POINT_2F { x, y }
+}
 
 fn draw_cover(ctx: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, cover: RectF, alpha: f32) {
     draw_cover_rounded(ctx, bitmap, cover, 13.0, alpha);
@@ -599,7 +839,10 @@ pub(crate) fn draw_cover_rounded(
     alpha: f32,
 ) {
     unsafe {
-        let Ok(mask) = ctx.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&rounded(cover, radius))) else {
+        let Ok(mask) = ctx
+            .GetFactory()
+            .and_then(|f| f.CreateRoundedRectangleGeometry(&rounded(cover, radius)))
+        else {
             return;
         };
         let Ok(mask) = mask.cast() else { return };
@@ -607,29 +850,55 @@ pub(crate) fn draw_cover_rounded(
             contentBounds: d2rect(cover),
             geometricMask: ManuallyDrop::new(Some(mask)),
             maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() },
+            maskTransform: Matrix3x2 {
+                M11: 1.0,
+                M22: 1.0,
+                ..Default::default()
+            },
             opacity: 1.0,
             ..Default::default()
         };
         let size = bitmap.GetSize();
         let square = size.width.min(size.height);
-        let source = RectF { x: (size.width - square) / 2.0, y: (size.height - square) / 2.0,
-            w: square, h: square };
+        let source = RectF {
+            x: (size.width - square) / 2.0,
+            y: (size.height - square) / 2.0,
+            w: square,
+            h: square,
+        };
         ctx.PushLayer(&params, None);
-        ctx.DrawBitmap(bitmap, Some(&d2rect(cover)), alpha, D2D1_INTERPOLATION_MODE_LINEAR,
-            Some(&d2rect(source)), None);
+        ctx.DrawBitmap(
+            bitmap,
+            Some(&d2rect(cover)),
+            alpha,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            Some(&d2rect(source)),
+            None,
+        );
         ctx.PopLayer();
         ManuallyDrop::drop(&mut params.geometricMask);
     }
 }
 
 fn paint_hover(
-    ctx: &ID2D1DeviceContext, view: &HomeView, target: HomeTarget, rect: RectF, palette: &Palette,
+    ctx: &ID2D1DeviceContext,
+    view: &HomeView,
+    target: HomeTarget,
+    rect: RectF,
+    palette: &Palette,
     alpha: f32,
 ) -> RectF {
-    let scale = if view.pressed == Some(target) { 0.94 } else { 1.0 };
-    let r = RectF { x: rect.center().x - rect.w * scale / 2.0,
-        y: rect.center().y - rect.h * scale / 2.0, w: rect.w * scale, h: rect.h * scale };
+    let scale = if view.pressed == Some(target) {
+        0.94
+    } else {
+        1.0
+    };
+    let r = RectF {
+        x: rect.center().x - rect.w * scale / 2.0,
+        y: rect.center().y - rect.h * scale / 2.0,
+        w: rect.w * scale,
+        h: rect.h * scale,
+    };
     if view.hover == Some(target) || view.pressed == Some(target) {
         fill_rr(ctx, r, 13.0, d2d_color(palette.hover, alpha));
     }
@@ -637,47 +906,103 @@ fn paint_hover(
 }
 
 fn paint_launchers(
-    ctx: &ID2D1DeviceContext, formats: &TextFormats, images: &HomeImages,
-    layout: HomeLayout, palette: &Palette, view: &HomeView, alpha: f32,
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    images: &HomeImages,
+    layout: HomeLayout,
+    palette: &Palette,
+    view: &HomeView,
+    alpha: f32,
 ) {
     let clip = layout.launcher_strip;
     unsafe { ctx.PushAxisAlignedClip(&d2rect(clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     let add = layout.launcher_slot(0, view);
     if add.x + add.w > clip.x {
         let r = paint_hover(ctx, view, HomeTarget::AddLauncher, add, palette, alpha);
-        let outline = RectF { x: r.x + 2.0, y: r.y + 2.0, w: r.w - 4.0, h: r.h - 4.0 };
+        let outline = RectF {
+            x: r.x + 2.0,
+            y: r.y + 2.0,
+            w: r.w - 4.0,
+            h: r.h - 4.0,
+        };
         unsafe {
-            let dash = ctx.GetFactory().and_then(|factory| factory.CreateStrokeStyle(
-                &D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_DASH, ..Default::default() },
-                None,
-            )).ok();
-            if let Ok(brush) = ctx.CreateSolidColorBrush(&d2d_color(palette.text, palette.t3 * alpha), None) {
+            let dash = ctx
+                .GetFactory()
+                .and_then(|factory| {
+                    factory.CreateStrokeStyle(
+                        &D2D1_STROKE_STYLE_PROPERTIES {
+                            dashStyle: D2D1_DASH_STYLE_DASH,
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                })
+                .ok();
+            if let Ok(brush) =
+                ctx.CreateSolidColorBrush(&d2d_color(palette.text, palette.t3 * alpha), None)
+            {
                 ctx.DrawRoundedRectangle(&rounded(outline, 11.0), &brush, 1.0, dash.as_ref());
             }
         }
-        draw_txt(ctx, &formats.icon_md, &Glyphs::ADD.to_string(), r,
-            d2d_color(palette.text, palette.t2 * alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+        draw_txt(
+            ctx,
+            &formats.icon_md,
+            &Glyphs::ADD.to_string(),
+            r,
+            d2d_color(palette.text, palette.t2 * alpha),
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
     }
     for (slot, tile) in view.launcher.iter().enumerate() {
         let rect = layout.launcher_slot(slot + 1, view);
-        if rect.x + rect.w <= clip.x { continue; }
-        if rect.x >= clip.x + clip.w { break; }
+        if rect.x + rect.w <= clip.x {
+            continue;
+        }
+        if rect.x >= clip.x + clip.w {
+            break;
+        }
         let target = HomeTarget::Launcher(tile.index);
         let r = paint_hover(ctx, view, target, rect, palette, alpha);
         let icon = images.launchers.iter().find_map(|((path, icon), bitmap)| {
-            (path == &tile.path && icon == &tile.icon).then_some(bitmap.as_ref()).flatten()
+            (path == &tile.path && icon == &tile.icon)
+                .then_some(bitmap.as_ref())
+                .flatten()
         });
         if let Some(bitmap) = icon {
             let size = unsafe { bitmap.GetSize() };
-            let scale = if view.hover == Some(target) { 1.06 } else { 1.0 };
+            let scale = if view.hover == Some(target) {
+                1.06
+            } else {
+                1.0
+            };
             let scale = 28.0 * (r.w / rect.w) * scale / size.width.max(size.height);
             let (w, h) = (size.width * scale, size.height * scale);
-            let dst = d2rect(RectF { x: r.center().x - w / 2.0, y: r.center().y - h / 2.0, w, h });
-            unsafe { ctx.DrawBitmap(bitmap, Some(&dst), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+            let dst = d2rect(RectF {
+                x: r.center().x - w / 2.0,
+                y: r.center().y - h / 2.0,
+                w,
+                h,
+            });
+            unsafe {
+                ctx.DrawBitmap(
+                    bitmap,
+                    Some(&dst),
+                    alpha,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                )
+            };
         } else {
             let initial = tile.name.chars().next().unwrap_or('?');
-            draw_txt(ctx, &formats.time_bold, &initial.to_string(), r,
-                d2d_color(palette.text, 0.8 * alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+            draw_txt(
+                ctx,
+                &formats.time_bold,
+                &initial.to_string(),
+                r,
+                d2d_color(palette.text, 0.8 * alpha),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
         }
     }
     unsafe { ctx.PopAxisAlignedClip() };
@@ -691,12 +1016,17 @@ pub(crate) fn paint_pet(
     face: PetFace,
     s: f32,
 ) {
-    let PaintContext { ctx, formats, palette, alpha } = paint;
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
     if crate::pet_pack::paint(ctx, formats, bounds, corner_radius, face, alpha) {
         return;
     }
-    use PetMood::*;
     use PathCmd::*;
+    use PetMood::*;
     let (look_x, look_y) = face.look;
     let x = center.x + look_x * 5.0 * s;
     let y = center.y + look_y * 3.0 * s + face.bounce;
@@ -708,7 +1038,9 @@ pub(crate) fn paint_pet(
         unsafe {
             ctx.GetTransform(&mut original);
             let squash = Matrix3x2 {
-                M11: 1.0, M22: 1.0 - press * 0.28, M32: (y * 0.28 + 1.3 * s) * press,
+                M11: 1.0,
+                M22: 1.0 - press * 0.28,
+                M32: (y * 0.28 + 1.3 * s) * press,
                 ..Default::default()
             };
             ctx.SetTransform(&(squash * original));
@@ -716,9 +1048,16 @@ pub(crate) fn paint_pet(
     }
     let fg = d2d_color(palette.text, 0.95 * alpha);
     let pink = Rgba::new(255, 82, 133, 255);
-    let factory = unsafe { ctx.GetFactory().and_then(|f| f.cast::<ID2D1Factory1>()).ok() };
+    let factory = unsafe {
+        ctx.GetFactory()
+            .and_then(|f| f.cast::<ID2D1Factory1>())
+            .ok()
+    };
     let path = |cmds: &[PathCmd], ex, ey, color: D2D1_COLOR_F, stroke: f32| {
-        if let Some(geometry) = factory.as_ref().and_then(|f| build_d2d_path(f, cmds, (ex, ey))) {
+        if let Some(geometry) = factory
+            .as_ref()
+            .and_then(|f| build_d2d_path(f, cmds, (ex, ey)))
+        {
             unsafe {
                 if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
                     if stroke > 0.0 {
@@ -752,16 +1091,29 @@ pub(crate) fn paint_pet(
             _ => 1.0,
         };
         let w = 11.0 * s * wide_mul * (1.0 + 0.25 * face.blink);
-        let full_h = 15.0 * s * (1.0 + 0.22 * (look_x * side).max(0.0))
-            * (1.0 - 0.88 * face.blink) * wide_mul;
+        let full_h = 15.0
+            * s
+            * (1.0 + 0.22 * (look_x * side).max(0.0))
+            * (1.0 - 0.88 * face.blink)
+            * wide_mul;
         let tired = 0.28 * face.tired;
-        let eye_rect = RectF { x: ex - w / 2.0, y: y - full_h / 2.0 + full_h * tired,
-            w, h: (full_h * (1.0 - tired)).max(1.6 * s) };
+        let eye_rect = RectF {
+            x: ex - w / 2.0,
+            y: y - full_h / 2.0 + full_h * tired,
+            w,
+            h: (full_h * (1.0 - tired)).max(1.6 * s),
+        };
         if palette.dark && alpha > 0.05 {
             let glow = if mood == Love { pink } else { palette.on };
             let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(glow, 0.33 * alpha) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(glow, 0.0) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: d2d_color(glow, 0.33 * alpha),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: d2d_color(glow, 0.0),
+                },
             ];
             unsafe {
                 if let Some(brush) =
@@ -779,68 +1131,160 @@ pub(crate) fn paint_pet(
             }
         }
         let lid = match mood {
-            Happy => a, Wink if side > 0.0 => a, Shy => a * 0.55, _ => 0.0,
+            Happy => a,
+            Wink if side > 0.0 => a,
+            Shy => a * 0.55,
+            _ => 0.0,
         };
         if mood == Nom && a > 0.02 {
             let hw = 5.4 * s * a;
-            path(&[
-                MoveTo(p(-hw, 1.8 * s)),
-                CubicTo(p(-hw * 0.5, -5.2 * s * a), p(hw * 0.5, -5.2 * s * a), p(hw, 1.8 * s)),
-            ], ex, y, fg, 2.6 * s);
+            path(
+                &[
+                    MoveTo(p(-hw, 1.8 * s)),
+                    CubicTo(
+                        p(-hw * 0.5, -5.2 * s * a),
+                        p(hw * 0.5, -5.2 * s * a),
+                        p(hw, 1.8 * s),
+                    ),
+                ],
+                ex,
+                y,
+                fg,
+                2.6 * s,
+            );
         } else if mood == Love && a > 0.01 {
             let size = 15.0 * s * (0.6 + 0.4 * a) * (1.0 + 0.08 * face.pulse);
-            path(&[
-                MoveTo(p(0.0, 0.42 * size)),
-                CubicTo(p(-0.9 * size, -0.05 * size), p(-0.45 * size, -0.75 * size), p(0.0, -0.28 * size)),
-                CubicTo(p(0.45 * size, -0.75 * size), p(0.9 * size, -0.05 * size), p(0.0, 0.42 * size)),
-                Close,
-            ], ex, y, d2d_color(pink, a * alpha), 0.0);
+            path(
+                &[
+                    MoveTo(p(0.0, 0.42 * size)),
+                    CubicTo(
+                        p(-0.9 * size, -0.05 * size),
+                        p(-0.45 * size, -0.75 * size),
+                        p(0.0, -0.28 * size),
+                    ),
+                    CubicTo(
+                        p(0.45 * size, -0.75 * size),
+                        p(0.9 * size, -0.05 * size),
+                        p(0.0, 0.42 * size),
+                    ),
+                    Close,
+                ],
+                ex,
+                y,
+                d2d_color(pink, a * alpha),
+                0.0,
+            );
         } else if mood == Squint && a > 0.02 {
             let k = 5.5 * s * a;
-            path(&[MoveTo(p(side * k, -k)), LineTo(p(-side * k, 0.0)), LineTo(p(side * k, k))],
-                ex, y, fg, 2.6 * s);
+            path(
+                &[
+                    MoveTo(p(side * k, -k)),
+                    LineTo(p(-side * k, 0.0)),
+                    LineTo(p(side * k, k)),
+                ],
+                ex,
+                y,
+                fg,
+                2.6 * s,
+            );
         } else if mood == Pout && a > 0.02 {
             let hw = w * 0.5;
             let hh = eye_rect.h * 0.5;
             let dip = full_h * 0.36 * a;
-            let (tl, tr) = if side < 0.0 { (-hh, -hh + dip) } else { (-hh + dip, -hh) };
-            path(&[
-                MoveTo(p(-hw, tl)),
-                LineTo(p(hw, tr)),
-                LineTo(p(hw, hh - 3.0 * s)),
-                CubicTo(p(hw, hh + 1.5 * s), p(-hw, hh + 1.5 * s), p(-hw, hh - 3.0 * s)),
-                Close,
-            ], ex, eye_rect.center().y, fg, 0.0);
+            let (tl, tr) = if side < 0.0 {
+                (-hh, -hh + dip)
+            } else {
+                (-hh + dip, -hh)
+            };
+            path(
+                &[
+                    MoveTo(p(-hw, tl)),
+                    LineTo(p(hw, tr)),
+                    LineTo(p(hw, hh - 3.0 * s)),
+                    CubicTo(
+                        p(hw, hh + 1.5 * s),
+                        p(-hw, hh + 1.5 * s),
+                        p(-hw, hh - 3.0 * s),
+                    ),
+                    Close,
+                ],
+                ex,
+                eye_rect.center().y,
+                fg,
+                0.0,
+            );
         } else if lid > 0.01 {
             let top = -full_h * (0.5 - tired);
             let bottom = full_h * (0.5 - 0.16 * lid);
-            path(&[
-                MoveTo(p(-w * 0.5, bottom - w * 0.18)),
-                CubicTo(p(-w * 0.55, top), p(w * 0.55, top), p(w * 0.5, bottom - w * 0.18)),
-                CubicTo(p(w * 0.35, bottom - full_h * lid * 0.56), p(-w * 0.35, bottom - full_h * lid * 0.56), p(-w * 0.5, bottom - w * 0.18)),
-                Close,
-            ], ex, y, fg, 0.0);
+            path(
+                &[
+                    MoveTo(p(-w * 0.5, bottom - w * 0.18)),
+                    CubicTo(
+                        p(-w * 0.55, top),
+                        p(w * 0.55, top),
+                        p(w * 0.5, bottom - w * 0.18),
+                    ),
+                    CubicTo(
+                        p(w * 0.35, bottom - full_h * lid * 0.56),
+                        p(-w * 0.35, bottom - full_h * lid * 0.56),
+                        p(-w * 0.5, bottom - w * 0.18),
+                    ),
+                    Close,
+                ],
+                ex,
+                y,
+                fg,
+                0.0,
+            );
         } else {
             fill_rr(ctx, eye_rect, (w.min(eye_rect.h)) * 0.42, fg);
             if mood == Star && eye_rect.h > 6.0 * s {
-                let star_color = if palette.dark { Rgba::new(27, 28, 39, 255) } else { Rgba::new(255, 255, 255, 255) };
+                let star_color = if palette.dark {
+                    Rgba::new(27, 28, 39, 255)
+                } else {
+                    Rgba::new(255, 255, 255, 255)
+                };
                 for (dx, dy, r) in [(1.4, -2.2, 3.4), (-2.2, 3.0, 1.6)] {
                     let r = r * s * a;
-                    path(&[MoveTo(p(0.0, -r)), LineTo(p(r * 0.27, -r * 0.27)), LineTo(p(r, 0.0)),
-                        LineTo(p(r * 0.27, r * 0.27)), LineTo(p(0.0, r)), LineTo(p(-r * 0.27, r * 0.27)),
-                        LineTo(p(-r, 0.0)), LineTo(p(-r * 0.27, -r * 0.27)), Close],
-                        ex + dx * s, y + dy * s, d2d_color(star_color, alpha), 0.0);
+                    path(
+                        &[
+                            MoveTo(p(0.0, -r)),
+                            LineTo(p(r * 0.27, -r * 0.27)),
+                            LineTo(p(r, 0.0)),
+                            LineTo(p(r * 0.27, r * 0.27)),
+                            LineTo(p(0.0, r)),
+                            LineTo(p(-r * 0.27, r * 0.27)),
+                            LineTo(p(-r, 0.0)),
+                            LineTo(p(-r * 0.27, -r * 0.27)),
+                            Close,
+                        ],
+                        ex + dx * s,
+                        y + dy * s,
+                        d2d_color(star_color, alpha),
+                        0.0,
+                    );
                 }
             }
         }
-        let blush = match mood { Love => 0.8, Happy | Wink => 0.5, Shy => 1.0, Nom => 0.75, _ => 0.0 };
+        let blush = match mood {
+            Love => 0.8,
+            Happy | Wink => 0.5,
+            Shy => 1.0,
+            Nom => 0.75,
+            _ => 0.0,
+        };
         if blush * a > 0.02 {
             unsafe {
                 let color = d2d_color(Rgba::new(255, 124, 162, 150), alpha * blush * a);
                 if let Some(brush) = crate::d2d::solid_brush(ctx, &color) {
-                    ctx.FillEllipse(&D2D1_ELLIPSE {
-                        point: point(ex + side * 7.5 * s, y + 8.25 * s), radiusX: 4.4 * s, radiusY: 2.4 * s,
-                    }, &brush);
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: point(ex + side * 7.5 * s, y + 8.25 * s),
+                            radiusX: 4.4 * s,
+                            radiusY: 2.4 * s,
+                        },
+                        &brush,
+                    );
                 }
             }
         }
@@ -848,15 +1292,45 @@ pub(crate) fn paint_pet(
     let mouth_y = y + 9.9 * s;
     let ink = d2d_color(palette.text, 0.9 * a * alpha);
     match mood {
-        Happy | Wink | Love | Shy | Nom => path(&[MoveTo(p(-3.5 * s, 0.0)),
-            CubicTo(p(-s, 2.8 * s), p(s, 2.8 * s), p(3.5 * s, 0.0))], x, mouth_y, ink, 1.8 * s),
-        Pout => path(&[MoveTo(p(-3.0 * s, s)), LineTo(p(3.0 * s, s))], x, mouth_y, ink, 1.8 * s),
-        Squint => path(&[MoveTo(p(-3.0 * s, -s)), CubicTo(p(-s, 2.0 * s), p(s, 2.0 * s), p(3.0 * s, -s))],
-            x, mouth_y, ink, 1.8 * s),
+        Happy | Wink | Love | Shy | Nom => path(
+            &[
+                MoveTo(p(-3.5 * s, 0.0)),
+                CubicTo(p(-s, 2.8 * s), p(s, 2.8 * s), p(3.5 * s, 0.0)),
+            ],
+            x,
+            mouth_y,
+            ink,
+            1.8 * s,
+        ),
+        Pout => path(
+            &[MoveTo(p(-3.0 * s, s)), LineTo(p(3.0 * s, s))],
+            x,
+            mouth_y,
+            ink,
+            1.8 * s,
+        ),
+        Squint => path(
+            &[
+                MoveTo(p(-3.0 * s, -s)),
+                CubicTo(p(-s, 2.0 * s), p(s, 2.0 * s), p(3.0 * s, -s)),
+            ],
+            x,
+            mouth_y,
+            ink,
+            1.8 * s,
+        ),
         Star | Surprise => unsafe {
             if let Some(brush) = crate::d2d::solid_brush(ctx, &ink) {
-                ctx.DrawEllipse(&D2D1_ELLIPSE { point: point(x, mouth_y + s), radiusX: 2.4 * s,
-                    radiusY: 2.8 * s }, &brush, 1.8 * s, None);
+                ctx.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: point(x, mouth_y + s),
+                        radiusX: 2.4 * s,
+                        radiusY: 2.8 * s,
+                    },
+                    &brush,
+                    1.8 * s,
+                    None,
+                );
             }
         },
         Idle => {}

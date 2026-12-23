@@ -1,5 +1,5 @@
-mod local;
 mod details;
+mod local;
 pub use details::TrackDetails;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -522,7 +522,11 @@ fn match_rank(
     }
     let version = normalized(title) != normalized(name);
     // With no reference duration every exact match must retain catalog order.
-    let diff = if duration > 0. { (seconds - duration).abs() } else { 0. };
+    let diff = if duration > 0. {
+        (seconds - duration).abs()
+    } else {
+        0.
+    };
     if duration > 0. && (seconds <= 0. || diff > 8.) {
         return None;
     }
@@ -607,7 +611,8 @@ mod tests {
     fn unknown_duration_preserves_catalog_order_over_short_versions() {
         for duration in [0., -1.] {
             let mut candidates = [240., 30., 90.];
-            candidates.sort_by_key(|s| match_rank("曲", "歌手", duration, "曲", "歌手", *s).unwrap());
+            candidates
+                .sort_by_key(|s| match_rank("曲", "歌手", duration, "曲", "歌手", *s).unwrap());
             assert_eq!(candidates, [240., 30., 90.]);
             assert!(match_rank("曲", "歌手", duration, "曲 (Live)", "歌手", 30.).is_none());
         }

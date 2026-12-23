@@ -87,7 +87,11 @@ impl ProfileSampler {
             }
             self.sample_at = now;
             (self.loops, self.frames, self.captures) = (0, 0, 0);
-            (self.foreground_checks, self.volume_reads, self.clipboard_checks) = (0, 0, 0);
+            (
+                self.foreground_checks,
+                self.volume_reads,
+                self.clipboard_checks,
+            ) = (0, 0, 0);
             self.hidden_idle = 0;
         }
         if finished {
@@ -191,9 +195,7 @@ impl<'a> AppState<'a> {
             (WIN_W * self.scale, WIN_H * self.scale)
         } else {
             let small = viewport_size(self.geom.edge, self.scale, false);
-            if self.geom.expanded
-                || (animating && (self.win_w > small.0 || self.win_h > small.1))
-            {
+            if self.geom.expanded || (animating && (self.win_w > small.0 || self.win_h > small.1)) {
                 viewport_size(self.geom.edge, self.scale, true)
             } else {
                 small
@@ -237,12 +239,18 @@ impl<'a> AppState<'a> {
             && self.hover_enter_at.is_none()
             && self.hover_leave_at.is_none()
             && self.settings_panel.is_none()
-            && !self.desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+            && !self
+                .desktop_popups
+                .as_ref()
+                .is_some_and(|p| p.has_windows())
             && surface
                 .adapter
                 .take_if_ready(now, !motion_frame && !self.last_motion_frame)
         {
-            match self.renderer.replacement_for_auto(&self.isl_cfg.font_family) {
+            match self
+                .renderer
+                .replacement_for_auto(&self.isl_cfg.font_family)
+            {
                 Ok(Some(mut next)) => {
                     next.upload_preblurred_backdrop(
                         bd.width,
@@ -448,8 +456,11 @@ impl<'a> AppState<'a> {
             // Moving/resizing invalidates last_sig and requests a fresh capture.
             let reusable = (self.has_initial_backdrop
                 && self.last_sig != 0
-                && !self.composition.as_ref().is_some_and(|s| s.adapter.pending()))
-                .then_some(self.last_sig);
+                && !self
+                    .composition
+                    .as_ref()
+                    .is_some_and(|s| s.adapter.pending()))
+            .then_some(self.last_sig);
             let tx = self.tx.clone();
             self.rt.spawn_blocking(move || {
                 let _ = tx.send(AsyncMsg::Backdrop(view, view.sample(body, dpi, reusable)));
@@ -515,7 +526,10 @@ impl<'a> AppState<'a> {
                 24
             } else if self.capturing
                 || self.geom.expanded
-                || self.desktop_popups.as_ref().is_some_and(|p| p.has_windows())
+                || self
+                    .desktop_popups
+                    .as_ref()
+                    .is_some_and(|p| p.has_windows())
             {
                 40
             } else {

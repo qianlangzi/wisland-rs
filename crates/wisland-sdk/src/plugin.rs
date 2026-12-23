@@ -123,12 +123,7 @@ pub struct PluginContext<'a> {
 }
 
 impl<'a> PluginContext<'a> {
-    pub fn new(
-        now_secs: f64,
-        dt: f32,
-        is_active: bool,
-        config: &'a serde_json::Value,
-    ) -> Self {
+    pub fn new(now_secs: f64, dt: f32, is_active: bool, config: &'a serde_json::Value) -> Self {
         Self {
             now_secs,
             dt,

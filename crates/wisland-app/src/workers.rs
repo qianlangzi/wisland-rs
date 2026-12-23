@@ -1,33 +1,3 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use chrono::Local;
-use tokio::sync::{Notify, mpsc};
-use tracing::warn;
-use wisland_core::config::Config;
-use wisland_core::state::IslandMode;
-use wisland_core::theme::{Glyphs, kind_color, kind_light_color};
-use wisland_render::pages::stocks::StockMarket;
-use wisland_render::{
-    ActivityBanner, ExpandedRenderState, FundWatchView, MessageHistoryRow,
-    PageKey, StockRowView, WeatherPageView,
-};
-use wisland_services::fund_workflows::{PublishedNav, resolve_and_fetch_nav};
-use wisland_services::{
-    lyrics::{LyricsService, LyricsTrack, TrackKey},
-    stocks::StockService,
-    translate::{TranslationResult, shared_translate_service},
-    updater::{
-        UpdateInfo, UpdateStatus, apply_staged_update, check_release, download_with_source,
-    },
-};
-use wisland_win32::{
-    ClashClient, ClashSnapshot, MediaController, NotificationItem, RadioState, WpnDbPoller,
-    cursor_in_system_tray, query_brightness, query_radios, scan_notify_popups,
-    set_bluetooth_enabled, set_brightness, set_wifi_enabled, write_sysproxy,
-};
 use crate::backdrop;
 use crate::config_sync::{
     clear_unread_kind, extract_flash_processes, extract_string_list, extract_toast_apps,
@@ -37,9 +7,37 @@ use crate::frame_loop::AppState;
 use crate::input::page_content_height;
 use crate::notifications;
 use crate::research;
-use crate::{stock_alerts, stock_watchlist};
 use crate::translation;
 use crate::weather_ui;
+use crate::{stock_alerts, stock_watchlist};
+use chrono::Local;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, mpsc};
+use tracing::warn;
+use wisland_core::config::Config;
+use wisland_core::state::IslandMode;
+use wisland_core::theme::{Glyphs, kind_color, kind_light_color};
+use wisland_render::pages::stocks::StockMarket;
+use wisland_render::{
+    ActivityBanner, ExpandedRenderState, FundWatchView, MessageHistoryRow, PageKey, StockRowView,
+    WeatherPageView,
+};
+use wisland_services::fund_workflows::{PublishedNav, resolve_and_fetch_nav};
+use wisland_services::{
+    lyrics::{LyricsService, LyricsTrack, TrackKey},
+    stocks::StockService,
+    translate::{TranslationResult, shared_translate_service},
+    updater::{UpdateInfo, UpdateStatus, apply_staged_update, check_release, download_with_source},
+};
+use wisland_win32::{
+    ClashClient, ClashSnapshot, MediaController, NotificationItem, RadioState, WpnDbPoller,
+    cursor_in_system_tray, query_brightness, query_radios, scan_notify_popups,
+    set_bluetooth_enabled, set_brightness, set_wifi_enabled, write_sysproxy,
+};
 
 pub(crate) fn start_research(
     rt: &tokio::runtime::Runtime,
@@ -85,7 +83,10 @@ pub(crate) enum AsyncMsg {
         Option<wisland_services::investment_prices::History>,
     ),
     Backdrop(backdrop::Viewport, Option<backdrop::Sample>),
-    LauncherIcons(u64, Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
+    LauncherIcons(
+        u64,
+        Vec<((String, String), Option<wisland_render::DecodedIcon>)>,
+    ),
     Stocks(
         Vec<StockRowView>,
         Vec<wisland_services::stocks::StockAlert>,
@@ -205,9 +206,7 @@ pub(crate) fn run_controls_worker(
                 if !visible {
                     continue;
                 }
-                if last_brightness_query
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-                {
+                if last_brightness_query.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                     last_brightness_query = Some(Instant::now());
                     let _ = changes.send(AsyncMsg::Brightness(query_brightness()));
                 }
@@ -274,16 +273,29 @@ pub(crate) fn run_controls_worker(
     }
 }
 
-
 pub(crate) enum MediaCommand {
     Background(bool),
     Timeline(bool),
     Priority(Vec<String>),
-    Seek { app: String, title: String, ratio: f64 },
-    Previous { app: String, title: String },
-    PlayPause { app: String, title: String, request: crate::home_state::PlaybackRequest },
+    Seek {
+        app: String,
+        title: String,
+        ratio: f64,
+    },
+    Previous {
+        app: String,
+        title: String,
+    },
+    PlayPause {
+        app: String,
+        title: String,
+        request: crate::home_state::PlaybackRequest,
+    },
     PlaybackChanged,
-    Next { app: String, title: String },
+    Next {
+        app: String,
+        title: String,
+    },
 }
 
 fn media_poll_interval(playing: bool, background: bool) -> Duration {
@@ -334,7 +346,11 @@ pub(crate) fn run_media_worker(
             Ok(MediaCommand::Previous { app, title }) => {
                 let _ = media.skip_for(&priority, &app, &title, false);
             }
-            Ok(MediaCommand::PlayPause { app, title, request }) => {
+            Ok(MediaCommand::PlayPause {
+                app,
+                title,
+                request,
+            }) => {
                 if !media.set_playing_for(&app, &title, request.playing) {
                     let _ = changes.send(AsyncMsg::PlaybackFailed(request.at));
                 }
@@ -559,11 +575,9 @@ pub(crate) fn spawn_notifications(
                     if n.id != 0 || n.kind == "dsh" {
                         return true;
                     }
-                    let deduped = popup_last
-                        .get(&n.kind)
-                        .is_some_and(|prev| {
-                            now_p.duration_since(*prev) < Duration::from_millis(1500)
-                        });
+                    let deduped = popup_last.get(&n.kind).is_some_and(|prev| {
+                        now_p.duration_since(*prev) < Duration::from_millis(1500)
+                    });
                     if !deduped {
                         popup_last.insert(n.kind.clone(), now_p);
                     }
@@ -720,12 +734,19 @@ pub(crate) fn spawn_stocks(
     })
 }
 
-
 impl AppState<'_> {
     pub(crate) fn request_playback(&mut self, app: String, title: String, now: Instant) {
         let playing = !self.compact.media_playing;
         let request = crate::home_state::PlaybackRequest { at: now, playing };
-        if self.media_tx.send(MediaCommand::PlayPause { app, title, request }).is_err() {
+        if self
+            .media_tx
+            .send(MediaCommand::PlayPause {
+                app,
+                title,
+                request,
+            })
+            .is_err()
+        {
             return;
         }
         self.playback_request = Some(request);
@@ -745,7 +766,8 @@ impl AppState<'_> {
         if let Some(job) = self.lyrics_job.take() {
             job.abort();
         }
-        let service = self.lyrics_service
+        let service = self
+            .lyrics_service
             .get_or_insert_with(|| configured_lyrics(&self.config))
             .clone();
         let generation = self.lyric_generation;
@@ -782,880 +804,931 @@ impl AppState<'_> {
         spawn_update_install(&self.rt, info, &self.tx, self.window.hwnd());
     }
 
-    pub(crate) fn drain_async_messages(&mut self, now: Instant) -> Option<wisland_win32::CapturedBackdrop> {
-    let mut fresh_backdrop = None;
-    // Drain async background messages (Stocks / Weather / Translate / Clash)
-    while let Ok(msg) = self.rx.try_recv() {
-        match msg {
-            AsyncMsg::Backdrop(view, frame) => {
-                self.capturing = false;
-                if let Some(sample) = frame
-                    && view.origin == self.window.screen_origin()
-                    && view.size == self.window.physical_size()
-                    && view.excluded == self.excluded
-                    && view.edge == self.geom.edge
-                {
-                    // Hysteresis needs repeated samples even when no pixels have changed.
-                    if self.geom.mode == IslandMode::Anchored {
-                        self.dirty |=
-                            self.theme.feed_luminance(sample.luminance, self.t_start.elapsed().as_secs_f64());
+    pub(crate) fn drain_async_messages(
+        &mut self,
+        now: Instant,
+    ) -> Option<wisland_win32::CapturedBackdrop> {
+        let mut fresh_backdrop = None;
+        // Drain async background messages (Stocks / Weather / Translate / Clash)
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                AsyncMsg::Backdrop(view, frame) => {
+                    self.capturing = false;
+                    if let Some(sample) = frame
+                        && view.origin == self.window.screen_origin()
+                        && view.size == self.window.physical_size()
+                        && view.excluded == self.excluded
+                        && view.edge == self.geom.edge
+                    {
+                        // Hysteresis needs repeated samples even when no pixels have changed.
+                        if self.geom.mode == IslandMode::Anchored {
+                            self.dirty |= self.theme.feed_luminance(
+                                sample.luminance,
+                                self.t_start.elapsed().as_secs_f64(),
+                            );
+                        }
+                        let Some(bd) = sample.texture else { continue };
+                        if bd.signature != self.last_sig || !self.has_initial_backdrop {
+                            self.last_background_change = now;
+                            self.last_sig = bd.signature;
+                            self.renderer.upload_preblurred_backdrop(
+                                bd.width,
+                                bd.height,
+                                &bd.rgba,
+                                self.window.dpi_scale(),
+                            );
+                            self.has_initial_backdrop = true;
+                            self.dirty = true;
+                        }
+                        fresh_backdrop = Some(bd);
                     }
-                    let Some(bd) = sample.texture else { continue };
-                    if bd.signature != self.last_sig || !self.has_initial_backdrop {
-                        self.last_background_change = now;
-                        self.last_sig = bd.signature;
-                        self.renderer.upload_preblurred_backdrop(
-                            bd.width,
-                            bd.height,
-                            &bd.rgba,
-                            self.window.dpi_scale(),
-                        );
-                        self.has_initial_backdrop = true;
-                        self.dirty = true;
+                }
+                AsyncMsg::LauncherIcons(generation, decoded) => {
+                    if generation != self.resources.launcher_generation
+                        || self.launcher_icons_pending
+                    {
+                        continue;
                     }
-                    fresh_backdrop = Some(bd);
+                    self.renderer.apply_launcher_icons(decoded);
+                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;
                 }
-            }
-            AsyncMsg::LauncherIcons(generation, decoded) => {
-                if generation != self.resources.launcher_generation || self.launcher_icons_pending {
-                    continue;
-                }
-                self.renderer.apply_launcher_icons(decoded);
-                self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;
-            }
-            AsyncMsg::Stocks(rows, alerts, statuses) => {
-                self.expanded.m4.stocks = rows;
-                self.sync_fund_rows();
-                self.expanded.m4.stock_market_status = statuses;
-                if let Some(alert) = alerts.last() {
-                    self.compact.activity = Some(ActivityBanner {
-                        glyph: Glyphs::STOCK,
-                        title: if alert.name.is_empty() {
-                            alert.code.clone()
-                        } else {
-                            alert.name.clone()
-                        },
-                        sub: alert.text.clone(),
-                        accent: Some(if alert.pct >= 0.0 {
-                            self.theme.palette().up
-                        } else {
-                            self.theme.palette().down
-                        }),
-                        progress: None,
-                    });
-                    self.activity_until = Some(now + Duration::from_secs(5));
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::InvestmentPrice(id, code, result) => {
-                self.receive_investment_price(id, code, result);
-            }
-            AsyncMsg::StockMinute(req_id, code, points) if req_id == self.minute_request_id => {
-                if self.expanded
-                    .m4
-                    .stock_selected
-                    .as_deref()
-                    .is_some_and(|sel| sel.eq_ignore_ascii_case(&code))
-                {
-                    self.expanded.m4.stock_minute_points = points;
-                    self.expanded.m4.stock_minute_loading = false;
+                AsyncMsg::Stocks(rows, alerts, statuses) => {
+                    self.expanded.m4.stocks = rows;
+                    self.sync_fund_rows();
+                    self.expanded.m4.stock_market_status = statuses;
+                    if let Some(alert) = alerts.last() {
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: Glyphs::STOCK,
+                            title: if alert.name.is_empty() {
+                                alert.code.clone()
+                            } else {
+                                alert.name.clone()
+                            },
+                            sub: alert.text.clone(),
+                            accent: Some(if alert.pct >= 0.0 {
+                                self.theme.palette().up
+                            } else {
+                                self.theme.palette().down
+                            }),
+                            progress: None,
+                        });
+                        self.activity_until = Some(now + Duration::from_secs(5));
+                    }
                     self.dirty = true;
                 }
-            }
-            AsyncMsg::StockMinute(..) => {}
-            AsyncMsg::StockSearchAdded(outcome) => {
-                match outcome {
-                    Ok((code, name, market)) => {
-                        let mut list = stock_watchlist::current(&self.config);
-                        if stock_watchlist::extend(&mut list, [code.as_str()]) {
-                            self.save_stock_watchlist(list);
-                        }
-                        self.expanded.m4.stock_market = StockMarket::from_key(&market) as usize;
-                        self.expanded.m4.stock_status = if name.is_empty() {
-                            format!("已添加 {code}")
-                        } else {
-                            format!("已添加 {name} ({code})")
-                        };
-                    }
-                    Err(msg) => {
-                        self.expanded.m4.stock_status = msg;
+                AsyncMsg::InvestmentPrice(id, code, result) => {
+                    self.receive_investment_price(id, code, result);
+                }
+                AsyncMsg::StockMinute(req_id, code, points) if req_id == self.minute_request_id => {
+                    if self
+                        .expanded
+                        .m4
+                        .stock_selected
+                        .as_deref()
+                        .is_some_and(|sel| sel.eq_ignore_ascii_case(&code))
+                    {
+                        self.expanded.m4.stock_minute_points = points;
+                        self.expanded.m4.stock_minute_loading = false;
+                        self.dirty = true;
                     }
                 }
-                self.dirty = true;
-            }
-            AsyncMsg::FundQuote(req_id, result) if req_id == self.fund_request_id => {
-                match result {
-                    Ok(quote) => {
-                        self.expanded.m4.fund_watch = FundWatchView {
-                            code: quote.code.clone(),
-                            name: quote.name.clone(),
-                            date: quote.date.to_string(),
-                            nav_text: format!("{:.4}", quote.nav),
-                            change_text: quote
-                                .change
-                                .map(|pct| format!("{pct:+.2}%"))
-                                .unwrap_or_else(|| "--".into()),
-                            is_up: quote.change.map(|pct| pct >= 0.0),
-                            recent_navs: quote.recent_navs.clone(),
-                            status: String::new(),
-                        };
-                        if req_id != 0 {
-                            self.select_fund(&quote.code);
-                            self.minute_request_id += 1;
-                            let m = &mut self.expanded.m4;
-                            m.stock_market = StockMarket::Fund as usize;
-                            m.stock_status.clear();
-                            m.stock_selected = Some(quote.code.clone());
-                            m.stock_minute_points.clone_from(&quote.recent_navs);
-                            m.stock_minute_loading = false;
-                            if !self.portfolio.watched_funds.contains(&quote.code) {
-                                self.portfolio.watched_funds.push(quote.code.clone());
+                AsyncMsg::StockMinute(..) => {}
+                AsyncMsg::StockSearchAdded(outcome) => {
+                    match outcome {
+                        Ok((code, name, market)) => {
+                            let mut list = stock_watchlist::current(&self.config);
+                            if stock_watchlist::extend(&mut list, [code.as_str()]) {
+                                self.save_stock_watchlist(list);
                             }
-                            self.save_fund_watchlist();
-                        }
-                        self.fund_quote = Some(quote);
-                        self.sync_fund_rows();
-                    }
-                    Err(error) => {
-                        self.expanded.m4.fund_watch.status = error.clone();
-                        if req_id != 0 {
-                            self.expanded.m4.stock_status = error.clone();
-                        }
-                    }
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::FundSimulation(request_id, code, lines)
-                if code == self.fund_code && request_id == self.simulation_request_id =>
-            {
-                self.expanded.m4.simulation_lines = lines;
-                self.dirty = true;
-            }
-            AsyncMsg::FundQuote(..) | AsyncMsg::FundSimulation(..) => {}
-            AsyncMsg::ResearchProgress(stage, progress) => {
-                let data = &mut self.expanded.m4;
-                data.research_stage = stage;
-                data.research_progress = progress;
-                self.dirty = true;
-            }
-            AsyncMsg::ResearchDone(result) => {
-                let data = &mut self.expanded.m4;
-                data.research_running = false;
-                match result {
-                    Ok(report) => {
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::CHECK,
-                            title: format!("{} 研报完成 · {}", report.symbol, report.rating_cn),
-                            sub: String::new(),
-                            accent: Some(self.theme.palette().on),
-                            progress: None,
-                        });
-                        self.activity_until = Some(now + Duration::from_secs(6));
-                        data.research_stage = if report.cached {
-                            "已完成（缓存）"
-                        } else {
-                            "已完成"
-                        }
-                        .into();
-                        data.research_progress = 100;
-                        data.research_symbol = report.symbol;
-                        data.research_date = report.date;
-                        data.research_rating = report.rating;
-                        data.research_rating_cn = report.rating_cn;
-                        data.research_summary = report.summary_points;
-                        data.research_risk = report.risk_note;
-                        data.research_cached = report.cached;
-                        data.research_sections = report.sections;
-                        self.research_report = Some(report.full_text);
-                    }
-                    Err(error) => {
-                        data.research_stage = "研究失败".into();
-                        data.research_error = error;
-                    }
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::Weather(generation, index, report)
-                if generation == self.weather_generation =>
-            {
-                if let Some(slot) = self.weather_data.get_mut(index) {
-                    match report {
-                        Ok(report) => *slot = Some(report),
-                        Err(error) => {
-                            if let Some(view) = slot {
-                                view.error = error;
+                            self.expanded.m4.stock_market = StockMarket::from_key(&market) as usize;
+                            self.expanded.m4.stock_status = if name.is_empty() {
+                                format!("已添加 {code}")
                             } else {
-                                *slot = Some(WeatherPageView {
-                                    error,
-                                    ..Default::default()
-                                });
+                                format!("已添加 {name} ({code})")
+                            };
+                        }
+                        Err(msg) => {
+                            self.expanded.m4.stock_status = msg;
+                        }
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::FundQuote(req_id, result) if req_id == self.fund_request_id => {
+                    match result {
+                        Ok(quote) => {
+                            self.expanded.m4.fund_watch = FundWatchView {
+                                code: quote.code.clone(),
+                                name: quote.name.clone(),
+                                date: quote.date.to_string(),
+                                nav_text: format!("{:.4}", quote.nav),
+                                change_text: quote
+                                    .change
+                                    .map(|pct| format!("{pct:+.2}%"))
+                                    .unwrap_or_else(|| "--".into()),
+                                is_up: quote.change.map(|pct| pct >= 0.0),
+                                recent_navs: quote.recent_navs.clone(),
+                                status: String::new(),
+                            };
+                            if req_id != 0 {
+                                self.select_fund(&quote.code);
+                                self.minute_request_id += 1;
+                                let m = &mut self.expanded.m4;
+                                m.stock_market = StockMarket::Fund as usize;
+                                m.stock_status.clear();
+                                m.stock_selected = Some(quote.code.clone());
+                                m.stock_minute_points.clone_from(&quote.recent_navs);
+                                m.stock_minute_loading = false;
+                                if !self.portfolio.watched_funds.contains(&quote.code) {
+                                    self.portfolio.watched_funds.push(quote.code.clone());
+                                }
+                                self.save_fund_watchlist();
+                            }
+                            self.fund_quote = Some(quote);
+                            self.sync_fund_rows();
+                        }
+                        Err(error) => {
+                            self.expanded.m4.fund_watch.status = error.clone();
+                            if req_id != 0 {
+                                self.expanded.m4.stock_status = error.clone();
                             }
                         }
                     }
+                    self.dirty = true;
                 }
-                weather_ui::sync_views(
-                    &self.weather_cities,
-                    &self.weather_data,
-                    self.weather_selected,
-                    &mut self.expanded,
-                    &mut self.compact,
-                );
-                if !self.weather_add_busy && self.weather_status_until.is_none() {
-                    self.expanded.m4.weather_status = if self.expanded.m4.weather.temp_text.is_empty() {
-                        String::new()
-                    } else {
-                        self.expanded.m4.weather.error.clone()
-                    };
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::Weather(..) => {}
-            AsyncMsg::WeatherCityAdded(result) => {
-                self.weather_add_busy = false;
-                let selected = result.and_then(|city| {
-                    let mut candidate = self.config.clone();
-                    weather_ui::add_city(&mut candidate, city.clone())?;
-                    candidate
-                        .save(&self.config_path)
-                        .map_err(|error| error.to_string())?;
-                    self.apply_previous = Some(std::mem::replace(&mut self.config, candidate));
-                    Ok(city)
-                });
-                self.expanded.m4.weather_status = match selected {
-                    Ok(city) => {
-                        let label = format!(
-                            "已添加{}",
-                            weather_ui::city_name(&city).unwrap_or_default()
-                        );
-                        self.weather_pending_selection = Some(city);
-                        label
-                    }
-                    Err(error) => error,
-                };
-                self.weather_status_until = Some(now + Duration::from_secs(4));
-                self.dirty = true;
-            }
-            AsyncMsg::UpdateChecked(sources, res) => {
-                if self.update_installing || sources != update_sources(&self.config) {
-                    continue;
-                }
-                match res {
-                    Ok(UpdateStatus::Available(info)) => {
-                        let ver = info.version.clone();
-                        self.pending_update = Some(info);
-                        if let Some(settings) = self.settings_panel.as_mut() {
-                            settings.set_update_label(Some(format!("立即更新到 {ver}")), &self.config);
-                            settings.status(format!("发现新版本 {ver}，点击按钮或灵动岛直接更新"));
-                        }
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::BOLT,
-                            title: format!("发现新版本 {ver}"),
-                            sub: "点击立即更新并重启".into(),
-                            accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
-                            progress: None,
-                        });
-                        self.activity_open_path = None;
-                        self.activity_until = Some(now + Duration::from_secs(15));
-                    }
-                    Ok(UpdateStatus::UpToDate(ver)) => {
-                        self.pending_update = None;
-                        if let Some(settings) = self.settings_panel.as_mut() {
-                            settings.set_update_label(None, &self.config);
-                            settings.status(format!("已是最新版本 v{ver}"));
-                        }
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::CHECK,
-                            title: format!("已是最新版本 v{ver}"),
-                            sub: String::new(),
-                            accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
-                            progress: None,
-                        });
-                        self.activity_open_path = None;
-                        self.activity_until = Some(now + Duration::from_secs(3));
-                    }
-                    Err(err) => {
-                        if let Some(settings) = self.settings_panel.as_mut() {
-                            settings.status(err.clone());
-                        }
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::INFO,
-                            title: "检查更新".into(),
-                            sub: err,
-                            accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
-                            progress: None,
-                        });
-                        self.activity_open_path = None;
-                        self.activity_until = Some(now + Duration::from_secs(4));
-                    }
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::UpdateProgress {
-                version,
-                source,
-                downloaded,
-                total,
-            } => {
-                let pct = total
-                    .filter(|&t| t > 0)
-                    .map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
-                let mb_done = downloaded as f64 / (1024.0 * 1024.0);
-                let sub = match (pct, total) {
-                    (Some(p), Some(t)) => {
-                        let mb_tot = t as f64 / (1024.0 * 1024.0);
-                        format!("{source} {:.0}% · {mb_done:.1}/{mb_tot:.1} MB", p * 100.0)
-                    }
-                    _ => format!("{source} {mb_done:.1} MB…"),
-                };
-                if let Some(settings) = self.settings_panel.as_mut() {
-                    settings.status(format!("正在更新 {version} · {sub}"));
-                }
-                self.compact.activity = Some(ActivityBanner {
-                    glyph: Glyphs::REFRESH,
-                    title: format!("正在更新 {version}"),
-                    sub,
-                    accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
-                    progress: pct,
-                });
-                self.activity_open_path = None;
-                self.activity_until = Some(now + Duration::from_secs(30));
-                self.dirty = true;
-            }
-            AsyncMsg::UpdateApplied(res) => {
-                match res {
-                    Ok(version) => {
-                        if let Some(settings) = self.settings_panel.as_mut() {
-                            settings.status(format!("{version} 已就绪，正在重启…"));
-                        }
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::CHECK,
-                            title: format!("已更新到 {version}"),
-                            sub: "正在重启 Wisland…".into(),
-                            accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
-                            progress: Some(1.0),
-                        });
-                        self.running = false;
-                    }
-                    Err(err) => {
-                        self.update_installing = false;
-                        if let Some(settings) = self.settings_panel.as_mut() {
-                            let label = self
-                                .pending_update
-                                .as_ref()
-                                .map(|u| format!("重试更新到 {}", u.version));
-                            settings.set_update_label(label, &self.config);
-                            settings.status(err.clone());
-                        }
-                        self.compact.activity = Some(ActivityBanner {
-                            glyph: Glyphs::INFO,
-                            title: "更新失败".into(),
-                            sub: err,
-                            accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
-                            progress: None,
-                        });
-                        self.activity_open_path = None;
-                        self.activity_until = Some(now + Duration::from_secs(6));
-                    }
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::Translated(res) => {
-                self.expanded.translate.busy = false;
-                self.expanded.translate.copied = false;
-                self.expanded.translate.result_scroll = 0.0;
-                match res {
-                    Ok(out) => {
-                        self.expanded.translate.can_copy = true;
-                        self.expanded.translate.result_text = out.translated_text;
-                        self.expanded.translate.detected_lang = out.detected_lang;
-                        self.expanded.translate.effective_target = Some(out.effective_target);
-                        self.expanded.translate.engine_used =
-                            Some(out.engine_used.label().to_owned());
-                        self.expanded.translate.phonetic = out.phonetic;
-                        self.expanded.translate.dict_lines = out
-                            .dict
-                            .into_iter()
-                            .map(|entry| {
-                                if entry.pos.is_empty() {
-                                    entry.terms.join("；")
-                                } else {
-                                    format!("{} {}", entry.pos, entry.terms.join("；"))
-                                }
-                            })
-                            .collect();
-                    }
-                    Err(e) => {
-                        self.expanded.translate.can_copy = false;
-                        self.expanded.translate.result_text = format!("翻译失败：{e}");
-                        self.expanded.translate.phonetic = None;
-                        self.expanded.translate.dict_lines.clear();
-                    }
-                }
-                self.dirty = true;
-            }
-            AsyncMsg::Captured(summary, saved) => {
-                if saved && let Some(store) = &self.knowledge_store {
-                    sync_knowledge_views(store, &mut self.expanded);
-                }
-                self.compact.activity = Some(ActivityBanner {
-                    glyph: if saved { Glyphs::CHECK } else { Glyphs::BOLT },
-                    title: summary,
-                    sub: String::new(),
-                    accent: Some(self.theme.palette().on),
-                    progress: None,
-                });
-                self.activity_until = Some(now + Duration::from_secs(4));
-                self.dirty = true;
-            }
-            AsyncMsg::KnowledgeHealth(generation, status) => {
-                if generation == self.health_generation
-                    && let Some(settings) = self.settings_panel.as_mut()
+                AsyncMsg::FundSimulation(request_id, code, lines)
+                    if code == self.fund_code && request_id == self.simulation_request_id =>
                 {
-                    settings.status(status);
+                    self.expanded.m4.simulation_lines = lines;
+                    self.dirty = true;
                 }
-            }
-            AsyncMsg::KnowledgeReady(generation, store) => {
-                if generation == self.resources.knowledge_generation {
-                    if let Some(store) = store {
-                        sync_knowledge_views(&store, &mut self.expanded);
-                        self.knowledge_store = Some(*store);
-                        self.resources.knowledge_retry_at = None;
-                        self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
-                        tracing::debug!("loaded knowledge cards");
-                    } else {
-                        self.resources.knowledge_retry_at = Some(now + Duration::from_secs(2));
+                AsyncMsg::FundQuote(..) | AsyncMsg::FundSimulation(..) => {}
+                AsyncMsg::ResearchProgress(stage, progress) => {
+                    let data = &mut self.expanded.m4;
+                    data.research_stage = stage;
+                    data.research_progress = progress;
+                    self.dirty = true;
+                }
+                AsyncMsg::ResearchDone(result) => {
+                    let data = &mut self.expanded.m4;
+                    data.research_running = false;
+                    match result {
+                        Ok(report) => {
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::CHECK,
+                                title: format!("{} 研报完成 · {}", report.symbol, report.rating_cn),
+                                sub: String::new(),
+                                accent: Some(self.theme.palette().on),
+                                progress: None,
+                            });
+                            self.activity_until = Some(now + Duration::from_secs(6));
+                            data.research_stage = if report.cached {
+                                "已完成（缓存）"
+                            } else {
+                                "已完成"
+                            }
+                            .into();
+                            data.research_progress = 100;
+                            data.research_symbol = report.symbol;
+                            data.research_date = report.date;
+                            data.research_rating = report.rating;
+                            data.research_rating_cn = report.rating_cn;
+                            data.research_summary = report.summary_points;
+                            data.research_risk = report.risk_note;
+                            data.research_cached = report.cached;
+                            data.research_sections = report.sections;
+                            self.research_report = Some(report.full_text);
+                        }
+                        Err(error) => {
+                            data.research_stage = "研究失败".into();
+                            data.research_error = error;
+                        }
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::Weather(generation, index, report)
+                    if generation == self.weather_generation =>
+                {
+                    if let Some(slot) = self.weather_data.get_mut(index) {
+                        match report {
+                            Ok(report) => *slot = Some(report),
+                            Err(error) => {
+                                if let Some(view) = slot {
+                                    view.error = error;
+                                } else {
+                                    *slot = Some(WeatherPageView {
+                                        error,
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    weather_ui::sync_views(
+                        &self.weather_cities,
+                        &self.weather_data,
+                        self.weather_selected,
+                        &mut self.expanded,
+                        &mut self.compact,
+                    );
+                    if !self.weather_add_busy && self.weather_status_until.is_none() {
+                        self.expanded.m4.weather_status =
+                            if self.expanded.m4.weather.temp_text.is_empty() {
+                                String::new()
+                            } else {
+                                self.expanded.m4.weather.error.clone()
+                            };
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::Weather(..) => {}
+                AsyncMsg::WeatherCityAdded(result) => {
+                    self.weather_add_busy = false;
+                    let selected = result.and_then(|city| {
+                        let mut candidate = self.config.clone();
+                        weather_ui::add_city(&mut candidate, city.clone())?;
+                        candidate
+                            .save(&self.config_path)
+                            .map_err(|error| error.to_string())?;
+                        self.apply_previous = Some(std::mem::replace(&mut self.config, candidate));
+                        Ok(city)
+                    });
+                    self.expanded.m4.weather_status = match selected {
+                        Ok(city) => {
+                            let label = format!(
+                                "已添加{}",
+                                weather_ui::city_name(&city).unwrap_or_default()
+                            );
+                            self.weather_pending_selection = Some(city);
+                            label
+                        }
+                        Err(error) => error,
+                    };
+                    self.weather_status_until = Some(now + Duration::from_secs(4));
+                    self.dirty = true;
+                }
+                AsyncMsg::UpdateChecked(sources, res) => {
+                    if self.update_installing || sources != update_sources(&self.config) {
+                        continue;
+                    }
+                    match res {
+                        Ok(UpdateStatus::Available(info)) => {
+                            let ver = info.version.clone();
+                            self.pending_update = Some(info);
+                            if let Some(settings) = self.settings_panel.as_mut() {
+                                settings.set_update_label(
+                                    Some(format!("立即更新到 {ver}")),
+                                    &self.config,
+                                );
+                                settings
+                                    .status(format!("发现新版本 {ver}，点击按钮或灵动岛直接更新"));
+                            }
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::BOLT,
+                                title: format!("发现新版本 {ver}"),
+                                sub: "点击立即更新并重启".into(),
+                                accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
+                                progress: None,
+                            });
+                            self.activity_open_path = None;
+                            self.activity_until = Some(now + Duration::from_secs(15));
+                        }
+                        Ok(UpdateStatus::UpToDate(ver)) => {
+                            self.pending_update = None;
+                            if let Some(settings) = self.settings_panel.as_mut() {
+                                settings.set_update_label(None, &self.config);
+                                settings.status(format!("已是最新版本 v{ver}"));
+                            }
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::CHECK,
+                                title: format!("已是最新版本 v{ver}"),
+                                sub: String::new(),
+                                accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
+                                progress: None,
+                            });
+                            self.activity_open_path = None;
+                            self.activity_until = Some(now + Duration::from_secs(3));
+                        }
+                        Err(err) => {
+                            if let Some(settings) = self.settings_panel.as_mut() {
+                                settings.status(err.clone());
+                            }
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::INFO,
+                                title: "检查更新".into(),
+                                sub: err,
+                                accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
+                                progress: None,
+                            });
+                            self.activity_open_path = None;
+                            self.activity_until = Some(now + Duration::from_secs(4));
+                        }
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::UpdateProgress {
+                    version,
+                    source,
+                    downloaded,
+                    total,
+                } => {
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                    let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                    let sub = match (pct, total) {
+                        (Some(p), Some(t)) => {
+                            let mb_tot = t as f64 / (1024.0 * 1024.0);
+                            format!("{source} {:.0}% · {mb_done:.1}/{mb_tot:.1} MB", p * 100.0)
+                        }
+                        _ => format!("{source} {mb_done:.1} MB…"),
+                    };
+                    if let Some(settings) = self.settings_panel.as_mut() {
+                        settings.status(format!("正在更新 {version} · {sub}"));
+                    }
+                    self.compact.activity = Some(ActivityBanner {
+                        glyph: Glyphs::REFRESH,
+                        title: format!("正在更新 {version}"),
+                        sub,
+                        accent: Some(wisland_core::theme::Rgba::rgb(0x38BDF8)),
+                        progress: pct,
+                    });
+                    self.activity_open_path = None;
+                    self.activity_until = Some(now + Duration::from_secs(30));
+                    self.dirty = true;
+                }
+                AsyncMsg::UpdateApplied(res) => {
+                    match res {
+                        Ok(version) => {
+                            if let Some(settings) = self.settings_panel.as_mut() {
+                                settings.status(format!("{version} 已就绪，正在重启…"));
+                            }
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::CHECK,
+                                title: format!("已更新到 {version}"),
+                                sub: "正在重启 Wisland…".into(),
+                                accent: Some(wisland_core::theme::Rgba::rgb(0x34D399)),
+                                progress: Some(1.0),
+                            });
+                            self.running = false;
+                        }
+                        Err(err) => {
+                            self.update_installing = false;
+                            if let Some(settings) = self.settings_panel.as_mut() {
+                                let label = self
+                                    .pending_update
+                                    .as_ref()
+                                    .map(|u| format!("重试更新到 {}", u.version));
+                                settings.set_update_label(label, &self.config);
+                                settings.status(err.clone());
+                            }
+                            self.compact.activity = Some(ActivityBanner {
+                                glyph: Glyphs::INFO,
+                                title: "更新失败".into(),
+                                sub: err,
+                                accent: Some(wisland_core::theme::Rgba::rgb(0xF59E0B)),
+                                progress: None,
+                            });
+                            self.activity_open_path = None;
+                            self.activity_until = Some(now + Duration::from_secs(6));
+                        }
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::Translated(res) => {
+                    self.expanded.translate.busy = false;
+                    self.expanded.translate.copied = false;
+                    self.expanded.translate.result_scroll = 0.0;
+                    match res {
+                        Ok(out) => {
+                            self.expanded.translate.can_copy = true;
+                            self.expanded.translate.result_text = out.translated_text;
+                            self.expanded.translate.detected_lang = out.detected_lang;
+                            self.expanded.translate.effective_target = Some(out.effective_target);
+                            self.expanded.translate.engine_used =
+                                Some(out.engine_used.label().to_owned());
+                            self.expanded.translate.phonetic = out.phonetic;
+                            self.expanded.translate.dict_lines = out
+                                .dict
+                                .into_iter()
+                                .map(|entry| {
+                                    if entry.pos.is_empty() {
+                                        entry.terms.join("；")
+                                    } else {
+                                        format!("{} {}", entry.pos, entry.terms.join("；"))
+                                    }
+                                })
+                                .collect();
+                        }
+                        Err(e) => {
+                            self.expanded.translate.can_copy = false;
+                            self.expanded.translate.result_text = format!("翻译失败：{e}");
+                            self.expanded.translate.phonetic = None;
+                            self.expanded.translate.dict_lines.clear();
+                        }
+                    }
+                    self.dirty = true;
+                }
+                AsyncMsg::Captured(summary, saved) => {
+                    if saved && let Some(store) = &self.knowledge_store {
+                        sync_knowledge_views(store, &mut self.expanded);
+                    }
+                    self.compact.activity = Some(ActivityBanner {
+                        glyph: if saved { Glyphs::CHECK } else { Glyphs::BOLT },
+                        title: summary,
+                        sub: String::new(),
+                        accent: Some(self.theme.palette().on),
+                        progress: None,
+                    });
+                    self.activity_until = Some(now + Duration::from_secs(4));
+                    self.dirty = true;
+                }
+                AsyncMsg::KnowledgeHealth(generation, status) => {
+                    if generation == self.health_generation
+                        && let Some(settings) = self.settings_panel.as_mut()
+                    {
+                        settings.status(status);
                     }
                 }
-            }
-            AsyncMsg::KnowledgeChanged => {
-                if let Some(store) = &self.knowledge_store {
-                    sync_knowledge_views(store, &mut self.expanded);
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
+                AsyncMsg::KnowledgeReady(generation, store) => {
+                    if generation == self.resources.knowledge_generation {
+                        if let Some(store) = store {
+                            sync_knowledge_views(&store, &mut self.expanded);
+                            self.knowledge_store = Some(*store);
+                            self.resources.knowledge_retry_at = None;
+                            self.dirty |= self.geom.expanded
+                                && self.expanded.active_tab == PageKey::Knowledge;
+                            tracing::debug!("loaded knowledge cards");
+                        } else {
+                            self.resources.knowledge_retry_at = Some(now + Duration::from_secs(2));
+                        }
+                    }
                 }
-            }
-            AsyncMsg::BilibiliSubtitles(payload) => {
-                let matches_current = crate::bilibili_bridge::is_bilibili_session(
-                    &self.media_app_id,
-                    &self.compact.media_title,
-                ) || crate::bilibili_bridge::titles_match(
-                    &self.compact.media_title,
-                    &payload.title,
-                );
-                if matches_current && self.config.get_bool("media.bilibili_bridge").unwrap_or(true) {
-                    let mode = crate::bilibili_bridge::SubtitleMode::parse(
-                        self.config.get_str("media.bilibili_subtitle_mode"),
+                AsyncMsg::KnowledgeChanged => {
+                    if let Some(store) = &self.knowledge_store {
+                        sync_knowledge_views(store, &mut self.expanded);
+                        self.dirty |=
+                            self.geom.expanded && self.expanded.active_tab == PageKey::Knowledge;
+                    }
+                }
+                AsyncMsg::BilibiliSubtitles(payload) => {
+                    let matches_current = crate::bilibili_bridge::is_bilibili_session(
+                        &self.media_app_id,
+                        &self.compact.media_title,
+                    ) || crate::bilibili_bridge::titles_match(
+                        &self.compact.media_title,
+                        &payload.title,
                     );
-                    if let Some(track) = payload.build_track(mode) {
+                    if matches_current
+                        && self
+                            .config
+                            .get_bool("media.bilibili_bridge")
+                            .unwrap_or(true)
+                    {
+                        let mode = crate::bilibili_bridge::SubtitleMode::parse(
+                            self.config.get_str("media.bilibili_subtitle_mode"),
+                        );
+                        if let Some(track) = payload.build_track(mode) {
+                            if let Some(job) = self.lyrics_job.take() {
+                                job.abort();
+                            }
+                            self.lyrics_track = Some(Arc::new(track));
+                            self.line_index = None;
+                            self.dirty = true;
+                        } else if self.lyrics_track.is_none()
+                            && self.lyrics_job.is_none()
+                            && self.config.get_bool("media.lyrics").unwrap_or(true)
+                        {
+                            let (song, artist) = crate::bilibili_bridge::clean_bilibili_title(
+                                &payload.title,
+                                &payload.artist,
+                            );
+                            if !song.is_empty() {
+                                let clean_key = TrackKey::new(
+                                    &self.media_app_id,
+                                    &song,
+                                    &artist,
+                                    "",
+                                    payload.duration_s,
+                                );
+                                self.fetch_lyrics(clean_key);
+                            }
+                        }
+                    }
+                    self.bilibili_cache = Some(payload);
+                }
+                AsyncMsg::TrackDetails(generation, details) => {
+                    if generation == self.lyric_generation {
+                        if details.cover.is_some() && !self.renderer.has_media_cover() {
+                            self.renderer.set_media_cover(details.cover.clone());
+                            self.compact.accent = self.renderer.media_accent();
+                        }
+                        self.media_timeline.supplement_duration(details.duration_s);
+                        self.expanded.home.duration = self.media_timeline.duration();
+                        self.track_details = details;
+                        self.details_job = None;
+                        self.dirty = true;
+                    }
+                }
+                AsyncMsg::Lyrics(generation, track) => {
+                    if generation == self.lyric_generation {
+                        self.lyrics_job = None;
+                        self.retry_lyrics = now + Duration::from_secs(30);
+                        self.lyrics_track = track;
+                        self.dirty = true;
+                    }
+                }
+                AsyncMsg::PlaybackFailed(at) => {
+                    if self
+                        .playback_request
+                        .is_some_and(|pending| pending.at == at)
+                    {
+                        self.playback_request = None;
+                    }
+                }
+                AsyncMsg::Media(sampled, mut m) => {
+                    m.playing = crate::home_state::PlaybackRequest::reconcile(
+                        &mut self.playback_request,
+                        self.media_app_id == m.app_id && self.compact.media_title == m.title,
+                        sampled,
+                        m.playing,
+                        m.app_id.eq_ignore_ascii_case("cloudmusic.exe"),
+                    );
+                    let was_playing = self.compact.media_playing;
+                    if was_playing != m.playing
+                        || (m.playing
+                            && (self.compact.media_title != m.title
+                                || self.media_app_id != m.app_id))
+                    {
+                        self.wheel_view = None;
+                    }
+                    if self.media_app_id != m.app_id || self.compact.media_title != m.title {
+                        self.resume_until = None;
+                    } else if was_playing && !m.playing && !m.title.is_empty() {
+                        self.resume_until = Some(now + Duration::from_secs(6));
+                    }
+                    self.media_app_id.clone_from(&m.app_id);
+                    if self.compact.can_play_pause != m.can_play_pause
+                        || self.expanded.home.can_next != m.can_next
+                        || self.expanded.home.can_prev != m.can_prev
+                    {
+                        self.compact.can_play_pause = m.can_play_pause;
+                        self.expanded.home.can_play_pause = m.can_play_pause;
+                        self.expanded.home.can_next = m.can_next;
+                        self.expanded.home.can_prev = m.can_prev;
+                        self.dirty = true;
+                    }
+                    let key = TrackKey::new(&m.app_id, &m.title, &m.artist, &m.album, m.duration_s);
+                    let changed = self.lyric_key.as_ref() != Some(&key);
+                    if changed {
+                        self.lyric_generation += 1;
+                        self.lyric_key = Some(key.clone());
+                        self.track_details = Default::default();
+                        if let Some(job) = self.details_job.take() {
+                            job.abort();
+                        }
+                        if m.is_music_player()
+                            && m.supports_lyrics()
+                            && (m.cover.is_none() || m.duration_s <= 0.)
+                            && self.config.get_bool("media.online_details").unwrap_or(true)
+                        {
+                            let service = self
+                                .lyrics_service
+                                .get_or_insert_with(|| configured_lyrics(&self.config))
+                                .clone();
+                            let tx = self.tx.clone();
+                            let generation = self.lyric_generation;
+                            let lookup = key.clone();
+                            let need_cover = m.cover.is_none();
+                            let hwnd = self.window.hwnd();
+                            self.details_job = Some(self.rt.spawn(async move {
+                                if let Some(details) =
+                                    service.player_details(&lookup, need_cover).await
+                                    && tx.send(AsyncMsg::TrackDetails(generation, details)).is_ok()
+                                {
+                                    wisland_win32::IslandWindow::wake_for_redraw(hwnd);
+                                }
+                            }));
+                        }
+                        self.retry_lyrics = now;
                         if let Some(job) = self.lyrics_job.take() {
                             job.abort();
                         }
+                        self.lyrics_track = None;
+                        self.compact.lyric_line = None;
+                        self.line_index = None;
+                        self.compact.previous_label.clear();
+                        self.compact.media_label.clear();
+                        self.dirty = true;
+                    }
+                    // Keep the original key stable. A catalog duration must never
+                    // trigger a new lookup, replace native data or enable seeking.
+                    if m.duration_s <= 0. {
+                        m.duration_s = self.track_details.duration_s;
+                    }
+                    self.media_timeline.update(&m, now, changed);
+                    let cover = m.cover.clone().or_else(|| self.track_details.cover.clone());
+                    self.dirty |= self.renderer.set_media_cover(cover);
+                    self.compact.accent = self.renderer.media_accent();
+                    let bili_enabled = self
+                        .config
+                        .get_bool("media.bilibili_bridge")
+                        .unwrap_or(true);
+                    let cache_matches = bili_enabled
+                        && self.bilibili_cache.as_ref().is_some_and(|c| {
+                            crate::bilibili_bridge::titles_match(&m.title, &c.title)
+                        });
+                    let is_bili = bili_enabled
+                        && (cache_matches
+                            || crate::bilibili_bridge::is_bilibili_session(&m.app_id, &m.title));
+                    if self.lyrics_track.is_none()
+                        && cache_matches
+                        && let Some(cached) = &self.bilibili_cache
+                        && let Some(track) =
+                            cached.build_track(crate::bilibili_bridge::SubtitleMode::parse(
+                                self.config.get_str("media.bilibili_subtitle_mode"),
+                            ))
+                    {
                         self.lyrics_track = Some(Arc::new(track));
                         self.line_index = None;
                         self.dirty = true;
-                    } else if self.lyrics_track.is_none()
+                    }
+                    if self.lyrics_track.is_none()
                         && self.lyrics_job.is_none()
+                        && now >= self.retry_lyrics
                         && self.config.get_bool("media.lyrics").unwrap_or(true)
                     {
-                        let (song, artist) = crate::bilibili_bridge::clean_bilibili_title(
-                            &payload.title,
-                            &payload.artist,
-                        );
-                        if !song.is_empty() {
-                            let clean_key = TrackKey::new(
-                                &self.media_app_id,
-                                &song,
-                                &artist,
-                                "",
-                                payload.duration_s,
-                            );
-                            self.fetch_lyrics(clean_key);
-                        }
-                    }
-                }
-                self.bilibili_cache = Some(payload);
-            }
-            AsyncMsg::TrackDetails(generation, details) => {
-                if generation == self.lyric_generation {
-                    if details.cover.is_some() && !self.renderer.has_media_cover() {
-                        self.renderer.set_media_cover(details.cover.clone());
-                        self.compact.accent = self.renderer.media_accent();
-                    }
-                    self.media_timeline.supplement_duration(details.duration_s);
-                    self.expanded.home.duration = self.media_timeline.duration();
-                    self.track_details = details;
-                    self.details_job = None;
-                    self.dirty = true;
-                }
-            }
-            AsyncMsg::Lyrics(generation, track) => {
-                if generation == self.lyric_generation {
-                    self.lyrics_job = None;
-                    self.retry_lyrics = now + Duration::from_secs(30);
-                    self.lyrics_track = track;
-                    self.dirty = true;
-                }
-            }
-            AsyncMsg::PlaybackFailed(at) => {
-                if self.playback_request.is_some_and(|pending| pending.at == at) {
-                    self.playback_request = None;
-                }
-            }
-            AsyncMsg::Media(sampled, mut m) => {
-                m.playing = crate::home_state::PlaybackRequest::reconcile(
-                    &mut self.playback_request,
-                    self.media_app_id == m.app_id && self.compact.media_title == m.title,
-                    sampled, m.playing, m.app_id.eq_ignore_ascii_case("cloudmusic.exe"),
-                );
-                let was_playing = self.compact.media_playing;
-                if was_playing != m.playing || (m.playing
-                    && (self.compact.media_title != m.title || self.media_app_id != m.app_id))
-                {
-                    self.wheel_view = None;
-                }
-                if self.media_app_id != m.app_id || self.compact.media_title != m.title {
-                    self.resume_until = None;
-                } else if was_playing && !m.playing && !m.title.is_empty() {
-                    self.resume_until = Some(now + Duration::from_secs(6));
-                }
-                self.media_app_id.clone_from(&m.app_id);
-                if self.compact.can_play_pause!=m.can_play_pause || self.expanded.home.can_next!=m.can_next || self.expanded.home.can_prev!=m.can_prev {
-                    self.compact.can_play_pause=m.can_play_pause;
-                    self.expanded.home.can_play_pause=m.can_play_pause;
-                    self.expanded.home.can_next=m.can_next;
-                    self.expanded.home.can_prev=m.can_prev;
-                    self.dirty=true;
-                }
-                let key = TrackKey::new(&m.app_id, &m.title, &m.artist, &m.album, m.duration_s);
-                let changed = self.lyric_key.as_ref() != Some(&key);
-                if changed {
-                    self.lyric_generation += 1;
-                    self.lyric_key = Some(key.clone());
-                    self.track_details = Default::default();
-                    if let Some(job) = self.details_job.take() {
-                        job.abort();
-                    }
-                    if m.is_music_player() && m.supports_lyrics()
-                        && (m.cover.is_none() || m.duration_s <= 0.)
-                        && self.config.get_bool("media.online_details").unwrap_or(true)
-                    {
-                        let service = self.lyrics_service
-                            .get_or_insert_with(|| configured_lyrics(&self.config)).clone();
-                        let tx = self.tx.clone();
-                        let generation = self.lyric_generation;
-                        let lookup = key.clone();
-                        let need_cover = m.cover.is_none();
-                        let hwnd = self.window.hwnd();
-                        self.details_job = Some(self.rt.spawn(async move {
-                            if let Some(details) = service.player_details(&lookup, need_cover).await
-                                && tx.send(AsyncMsg::TrackDetails(generation, details)).is_ok()
-                            {
-                                wisland_win32::IslandWindow::wake_for_redraw(hwnd);
+                        let fetch_key = if m.supports_lyrics() {
+                            Some(key)
+                        } else if is_bili {
+                            let confirmed_no_sub = self.bilibili_cache.as_ref().is_some_and(|c| {
+                                !c.has_any_subtitles()
+                                    && crate::bilibili_bridge::titles_match(&m.title, &c.title)
+                            });
+                            let looks_like_song = m.title.contains('《') || m.title.contains(" - ");
+                            if confirmed_no_sub || looks_like_song {
+                                let (song, artist) = crate::bilibili_bridge::clean_bilibili_title(
+                                    &m.title, &m.artist,
+                                );
+                                (!song.is_empty()).then(|| {
+                                    TrackKey::new(&m.app_id, &song, &artist, &m.album, m.duration_s)
+                                })
+                            } else {
+                                None
                             }
-                        }));
-                    }
-                    self.retry_lyrics = now;
-                    if let Some(job) = self.lyrics_job.take() {
-                        job.abort();
-                    }
-                    self.lyrics_track = None;
-                    self.compact.lyric_line = None;
-                    self.line_index = None;
-                    self.compact.previous_label.clear();
-                    self.compact.media_label.clear();
-                    self.dirty = true;
-                }
-                // Keep the original key stable. A catalog duration must never
-                // trigger a new lookup, replace native data or enable seeking.
-                if m.duration_s <= 0. {
-                    m.duration_s = self.track_details.duration_s;
-                }
-                self.media_timeline.update(&m, now, changed);
-                let cover = m.cover.clone().or_else(|| self.track_details.cover.clone());
-                self.dirty |= self.renderer.set_media_cover(cover);
-                self.compact.accent = self.renderer.media_accent();
-                let bili_enabled = self.config.get_bool("media.bilibili_bridge").unwrap_or(true);
-                let cache_matches = bili_enabled
-                    && self
-                        .bilibili_cache
-                        .as_ref()
-                        .is_some_and(|c| crate::bilibili_bridge::titles_match(&m.title, &c.title));
-                let is_bili = bili_enabled
-                    && (cache_matches
-                        || crate::bilibili_bridge::is_bilibili_session(&m.app_id, &m.title));
-                if self.lyrics_track.is_none()
-                    && cache_matches
-                    && let Some(cached) = &self.bilibili_cache
-                    && let Some(track) = cached.build_track(
-                        crate::bilibili_bridge::SubtitleMode::parse(
-                            self.config.get_str("media.bilibili_subtitle_mode"),
-                        ),
-                    )
-                {
-                    self.lyrics_track = Some(Arc::new(track));
-                    self.line_index = None;
-                    self.dirty = true;
-                }
-                if self.lyrics_track.is_none()
-                    && self.lyrics_job.is_none()
-                    && now >= self.retry_lyrics
-                    && self.config.get_bool("media.lyrics").unwrap_or(true)
-                {
-                    let fetch_key = if m.supports_lyrics() {
-                        Some(key)
-                    } else if is_bili {
-                        let confirmed_no_sub = self.bilibili_cache.as_ref().is_some_and(|c| {
-                            !c.has_any_subtitles()
-                                && crate::bilibili_bridge::titles_match(&m.title, &c.title)
-                        });
-                        let looks_like_song = m.title.contains('《') || m.title.contains(" - ");
-                        if confirmed_no_sub || looks_like_song {
-                            let (song, artist) =
-                                crate::bilibili_bridge::clean_bilibili_title(&m.title, &m.artist);
-                            (!song.is_empty()).then(|| {
-                                TrackKey::new(&m.app_id, &song, &artist, &m.album, m.duration_s)
-                            })
                         } else {
                             None
+                        };
+                        if let Some(fetch_key) = fetch_key {
+                            self.fetch_lyrics(fetch_key);
                         }
-                    } else {
-                        None
-                    };
-                    if let Some(fetch_key) = fetch_key {
-                        self.fetch_lyrics(fetch_key);
                     }
-                }
-                let new_pos = self.media_timeline.current_position(now);
-                if self.expanded.home.duration != self.media_timeline.duration()
-                    || self.expanded.home.position_estimated != self.media_timeline.estimated()
-                    || self.expanded.home.can_seek != self.media_timeline.can_seek()
-                    || self.expanded.home.position != new_pos
-                {
-                    self.expanded.home.duration = self.media_timeline.duration();
-                    self.expanded.home.position_estimated = self.media_timeline.estimated();
-                    self.expanded.home.can_seek = self.media_timeline.can_seek();
-                    self.expanded.home.position = new_pos;
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Home;
-                }
-                if m.title != self.compact.media_title
-                    || m.artist != self.compact.media_artist
-                    || m.playing != self.compact.media_playing
-                {
-                    self.expanded.media_summary = if m.title.is_empty() {
-                        "暂无正在播放的媒体".into()
-                    } else if m.artist.is_empty() {
-                        m.title.clone()
-                    } else {
-                        format!("{} · {}", m.title, m.artist)
-                    };
-                    self.expanded.home.media_title.clone_from(&m.title);
-                    self.expanded.home.media_artist.clone_from(&m.artist);
-                    self.expanded.home.media_playing = m.playing;
-                    self.compact.media_title = m.title;
-                    self.compact.media_artist = m.artist;
-                    self.compact.media_playing = m.playing;
-                    self.dirty = true;
-                }
-            }
-            AsyncMsg::ActivationDone(kind, opened) => {
-                let from_page = self.activations.finish(&kind, now);
-                if opened {
-                    self.dirty |= clear_unread_kind(&mut self.expanded, &mut self.compact, &kind);
-                    if from_page && self.geom.expanded && !self.expanded.home.pinned
-                        && self.expanded.active_tab == PageKey::Messages
+                    let new_pos = self.media_timeline.current_position(now);
+                    if self.expanded.home.duration != self.media_timeline.duration()
+                        || self.expanded.home.position_estimated != self.media_timeline.estimated()
+                        || self.expanded.home.can_seek != self.media_timeline.can_seek()
+                        || self.expanded.home.position != new_pos
                     {
-                        self.geom.set_expanded(false, page_content_height(&self.expanded) * self.scale);
+                        self.expanded.home.duration = self.media_timeline.duration();
+                        self.expanded.home.position_estimated = self.media_timeline.estimated();
+                        self.expanded.home.can_seek = self.media_timeline.can_seek();
+                        self.expanded.home.position = new_pos;
+                        self.dirty |=
+                            self.geom.expanded && self.expanded.active_tab == PageKey::Home;
+                    }
+                    if m.title != self.compact.media_title
+                        || m.artist != self.compact.media_artist
+                        || m.playing != self.compact.media_playing
+                    {
+                        self.expanded.media_summary = if m.title.is_empty() {
+                            "暂无正在播放的媒体".into()
+                        } else if m.artist.is_empty() {
+                            m.title.clone()
+                        } else {
+                            format!("{} · {}", m.title, m.artist)
+                        };
+                        self.expanded.home.media_title.clone_from(&m.title);
+                        self.expanded.home.media_artist.clone_from(&m.artist);
+                        self.expanded.home.media_playing = m.playing;
+                        self.compact.media_title = m.title;
+                        self.compact.media_artist = m.artist;
+                        self.compact.media_playing = m.playing;
                         self.dirty = true;
                     }
-                } else {
-                    warn!(%kind, "could not confirm notification app activation");
                 }
-            }
-            AsyncMsg::Notifications(notes) => {
-                if !notes.is_empty() {
-                    self.pet.surprise(now);
-                }
-                for mut note in notes {
-                    if !self.message_kinds.contains(&note.kind) {
-                        continue;
-                    }
-                    if !self.body_preview.contains(&note.kind) && note.kind != "dsh" {
-                        note.body.clear();
-                    }
-                    let title = if !note.body.is_empty() && !note.sender.is_empty() {
-                        note.sender
-                    } else {
-                        note.name
-                    };
-                    if note.body.is_empty() {
-                        note.body = if note.kind == "mail" {
-                            "新邮件"
-                        } else {
-                            "新消息"
+                AsyncMsg::ActivationDone(kind, opened) => {
+                    let from_page = self.activations.finish(&kind, now);
+                    if opened {
+                        self.dirty |=
+                            clear_unread_kind(&mut self.expanded, &mut self.compact, &kind);
+                        if from_page
+                            && self.geom.expanded
+                            && !self.expanded.home.pinned
+                            && self.expanded.active_tab == PageKey::Messages
+                        {
+                            self.geom.set_expanded(
+                                false,
+                                page_content_height(&self.expanded) * self.scale,
+                            );
+                            self.dirty = true;
                         }
-                        .into();
+                    } else {
+                        warn!(%kind, "could not confirm notification app activation");
                     }
-                    if let Some((_, _, count)) = self.expanded
-                        .m4
-                        .msg_counts
-                        .iter_mut()
-                        .find(|(kind, _, _)| kind == &note.kind)
-                    {
-                        *count = count.saturating_add(1);
+                }
+                AsyncMsg::Notifications(notes) => {
+                    if !notes.is_empty() {
+                        self.pet.surprise(now);
                     }
-                    self.compact.activity = Some(ActivityBanner {
-                        glyph: if note.kind == "mail" {
-                            Glyphs::MAIL
+                    for mut note in notes {
+                        if !self.message_kinds.contains(&note.kind) {
+                            continue;
+                        }
+                        if !self.body_preview.contains(&note.kind) && note.kind != "dsh" {
+                            note.body.clear();
+                        }
+                        let title = if !note.body.is_empty() && !note.sender.is_empty() {
+                            note.sender
                         } else {
-                            Glyphs::MESSAGE
-                        },
+                            note.name
+                        };
+                        if note.body.is_empty() {
+                            note.body = if note.kind == "mail" {
+                                "新邮件"
+                            } else {
+                                "新消息"
+                            }
+                            .into();
+                        }
+                        if let Some((_, _, count)) = self
+                            .expanded
+                            .m4
+                            .msg_counts
+                            .iter_mut()
+                            .find(|(kind, _, _)| kind == &note.kind)
+                        {
+                            *count = count.saturating_add(1);
+                        }
+                        self.compact.activity = Some(ActivityBanner {
+                            glyph: if note.kind == "mail" {
+                                Glyphs::MAIL
+                            } else {
+                                Glyphs::MESSAGE
+                            },
+                            title: title.clone(),
+                            sub: note.body.clone(),
+                            accent: Some(kind_color(&note.kind)),
+                            progress: None,
+                        });
+                        if let Some(popups) = &mut self.desktop_popups {
+                            popups.show(
+                                &self.renderer,
+                                wisland_render::PopupItem::new(
+                                    note.kind.clone(),
+                                    title.clone(),
+                                    note.body.clone(),
+                                ),
+                                now,
+                            );
+                        }
+                        self.expanded.m4.msg_history.insert(
+                            0,
+                            MessageHistoryRow {
+                                kind: note.kind.clone(),
+                                title,
+                                body: note.body,
+                                time_label: Local::now().format("%H:%M").to_string(),
+                            },
+                        );
+                        self.expanded.m4.msg_history.truncate(20);
+                        if !self.compact.badges.contains(&note.kind) {
+                            self.compact.badges.push(note.kind.clone());
+                        }
+                        self.expanded.msg_badge_count = self
+                            .expanded
+                            .m4
+                            .msg_counts
+                            .iter()
+                            .map(|(_, _, count)| count)
+                            .sum();
+                        self.breath_color = kind_light_color(&note.kind);
+                        self.last_flash_by_kind.insert(note.kind.clone(), now);
+                        self.breath_started = Some(now);
+                        self.breath_until = Some(now + Duration::from_millis(3600));
+                        self.activity_until = Some(now + Duration::from_secs(4));
+                        self.dirty = true;
+                    }
+                }
+                AsyncMsg::Clash(snap) => {
+                    let speed = if snap.ok {
+                        format!(
+                            "↑ {}   ↓ {}",
+                            fmt_speed_bps(snap.up_bps),
+                            fmt_speed_bps(snap.down_bps)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let node_label = if snap.ok && !snap.node.is_empty() {
+                        let short = short_clash_node(&snap.node);
+                        match snap.delay_ms {
+                            Some(ms) => format!("{short}  {ms}ms"),
+                            None => short.to_owned(),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let changed = self.expanded.m4.clash_ok != snap.ok
+                        || self.expanded.m4.clash_mode != snap.mode
+                        || self.expanded.m4.clash_tun != snap.tun
+                        || self.expanded.m4.clash_sysproxy != snap.sysproxy
+                        || self.expanded.m4.clash_speed != speed
+                        || self.expanded.m4.clash_node != node_label
+                        || self.expanded.m4.clash_sub_used != snap.sub_used
+                        || self.expanded.m4.clash_sub_total != snap.sub_total;
+                    self.expanded.m4.clash_ok = snap.ok;
+                    self.expanded.m4.clash_mode.clone_from(&snap.mode);
+                    self.expanded.m4.clash_tun = snap.tun;
+                    self.expanded.m4.clash_sysproxy = snap.sysproxy;
+                    self.expanded.m4.clash_speed = speed;
+                    self.expanded.m4.clash_node = node_label;
+                    self.expanded.m4.clash_sub_used = snap.sub_used;
+                    self.expanded.m4.clash_sub_total = snap.sub_total;
+                    self.clash_snapshot = snap;
+                    if changed
+                        && self.geom.expanded
+                        && self.expanded.active_tab == PageKey::Controls
+                    {
+                        self.dirty = true;
+                    }
+                }
+                AsyncMsg::ClashDelay(node, delay) => {
+                    if node == self.clash_snapshot.node {
+                        self.clash_snapshot.delay_ms = delay;
+                        let short = short_clash_node(&node);
+                        self.expanded.m4.clash_node = match delay {
+                            Some(ms) => format!("{short}  {ms}ms"),
+                            None => format!("{short}  超时"),
+                        };
+                        self.dirty |=
+                            self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
+                    }
+                }
+                AsyncMsg::ClashTunFailed(desired) => {
+                    let action = if desired { "开启" } else { "关闭" };
+                    let title = format!("TUN 模式{action}失败");
+                    let sub = "请在 Clash Verge 开启服务模式或以管理员权限运行".to_owned();
+                    self.compact.activity = Some(ActivityBanner {
+                        glyph: Glyphs::BOLT,
                         title: title.clone(),
-                        sub: note.body.clone(),
-                        accent: Some(kind_color(&note.kind)),
+                        sub: sub.clone(),
+                        accent: Some(wisland_core::theme::Rgba::new(245, 158, 11, 255)),
                         progress: None,
                     });
                     if let Some(popups) = &mut self.desktop_popups {
                         popups.show(
                             &self.renderer,
-                            wisland_render::PopupItem::new(
-                                note.kind.clone(),
-                                title.clone(),
-                                note.body.clone(),
-                            ),
+                            wisland_render::PopupItem::new("clash".into(), title, sub),
                             now,
                         );
                     }
-                    self.expanded.m4.msg_history.insert(
-                        0,
-                        MessageHistoryRow {
-                            kind: note.kind.clone(),
-                            title,
-                            body: note.body,
-                            time_label: Local::now().format("%H:%M").to_string(),
-                        },
-                    );
-                    self.expanded.m4.msg_history.truncate(20);
-                    if !self.compact.badges.contains(&note.kind) {
-                        self.compact.badges.push(note.kind.clone());
-                    }
-                    self.expanded.msg_badge_count = self.expanded
-                        .m4
-                        .msg_counts
-                        .iter()
-                        .map(|(_, _, count)| count)
-                        .sum();
-                    self.breath_color = kind_light_color(&note.kind);
-                    self.last_flash_by_kind.insert(note.kind.clone(), now);
-                    self.breath_started = Some(now);
-                    self.breath_until = Some(now + Duration::from_millis(3600));
                     self.activity_until = Some(now + Duration::from_secs(4));
                     self.dirty = true;
                 }
-            }
-            AsyncMsg::Clash(snap) => {
-                let speed = if snap.ok {
-                    format!(
-                        "↑ {}   ↓ {}",
-                        fmt_speed_bps(snap.up_bps),
-                        fmt_speed_bps(snap.down_bps)
-                    )
-                } else {
-                    String::new()
-                };
-                let node_label = if snap.ok && !snap.node.is_empty() {
-                    let short = short_clash_node(&snap.node);
-                    match snap.delay_ms {
-                        Some(ms) => format!("{short}  {ms}ms"),
-                        None => short.to_owned(),
-                    }
-                } else {
-                    String::new()
-                };
-                let changed = self.expanded.m4.clash_ok != snap.ok
-                    || self.expanded.m4.clash_mode != snap.mode
-                    || self.expanded.m4.clash_tun != snap.tun
-                    || self.expanded.m4.clash_sysproxy != snap.sysproxy
-                    || self.expanded.m4.clash_speed != speed
-                    || self.expanded.m4.clash_node != node_label
-                    || self.expanded.m4.clash_sub_used != snap.sub_used
-                    || self.expanded.m4.clash_sub_total != snap.sub_total;
-                self.expanded.m4.clash_ok = snap.ok;
-                self.expanded.m4.clash_mode.clone_from(&snap.mode);
-                self.expanded.m4.clash_tun = snap.tun;
-                self.expanded.m4.clash_sysproxy = snap.sysproxy;
-                self.expanded.m4.clash_speed = speed;
-                self.expanded.m4.clash_node = node_label;
-                self.expanded.m4.clash_sub_used = snap.sub_used;
-                self.expanded.m4.clash_sub_total = snap.sub_total;
-                self.clash_snapshot = snap;
-                if changed && self.geom.expanded && self.expanded.active_tab == PageKey::Controls {
-                    self.dirty = true;
-                }
-            }
-            AsyncMsg::ClashDelay(node, delay) => {
-                if node == self.clash_snapshot.node {
-                    self.clash_snapshot.delay_ms = delay;
-                    let short = short_clash_node(&node);
-                    self.expanded.m4.clash_node = match delay {
-                        Some(ms) => format!("{short}  {ms}ms"),
-                        None => format!("{short}  超时"),
-                    };
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
-                }
-            }
-            AsyncMsg::ClashTunFailed(desired) => {
-                let action = if desired { "开启" } else { "关闭" };
-                let title = format!("TUN 模式{action}失败");
-                let sub = "请在 Clash Verge 开启服务模式或以管理员权限运行".to_owned();
-                self.compact.activity = Some(ActivityBanner {
-                    glyph: Glyphs::BOLT,
-                    title: title.clone(),
-                    sub: sub.clone(),
-                    accent: Some(wisland_core::theme::Rgba::new(245, 158, 11, 255)),
-                    progress: None,
-                });
-                if let Some(popups) = &mut self.desktop_popups {
-                    popups.show(
-                        &self.renderer,
-                        wisland_render::PopupItem::new("clash".into(), title, sub),
-                        now,
+                AsyncMsg::Brightness(val) => {
+                    let dragging_bri = matches!(
+                        self.active_slider,
+                        Some(crate::frame_loop::ActiveSlider::Brightness(_))
                     );
+                    let recently_edited = self
+                        .last_brightness_edit
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
+                    if !dragging_bri && !recently_edited && self.expanded.m4.brightness_pct != val {
+                        self.expanded.m4.brightness_pct = val;
+                        self.dirty |=
+                            self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
+                    }
                 }
-                self.activity_until = Some(now + Duration::from_secs(4));
-                self.dirty = true;
-            }
-            AsyncMsg::Brightness(val) => {
-                let dragging_bri = matches!(
-                    self.active_slider,
-                    Some(crate::frame_loop::ActiveSlider::Brightness(_))
-                );
-                let recently_edited = self
-                    .last_brightness_edit
-                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
-                if !dragging_bri && !recently_edited && self.expanded.m4.brightness_pct != val {
-                    self.expanded.m4.brightness_pct = val;
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
-                }
-            }
-            AsyncMsg::Radios(radios) => {
-                let wifi_avail = radios.wifi.is_some();
-                let bt_avail = radios.bluetooth.is_some();
-                let wifi_on = radios.wifi.unwrap_or(false);
-                let bt_on = radios.bluetooth.unwrap_or(false);
-                if self.expanded.m4.wifi_on != wifi_on
-                    || self.expanded.m4.bt_on != bt_on
-                    || self.expanded.m4.wifi_available != wifi_avail
-                    || self.expanded.m4.bt_available != bt_avail
-                {
-                    self.expanded.m4.wifi_on = wifi_on;
-                    self.expanded.m4.bt_on = bt_on;
-                    self.expanded.m4.wifi_available = wifi_avail;
-                    self.expanded.m4.bt_available = bt_avail;
-                    self.dirty |= self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
+                AsyncMsg::Radios(radios) => {
+                    let wifi_avail = radios.wifi.is_some();
+                    let bt_avail = radios.bluetooth.is_some();
+                    let wifi_on = radios.wifi.unwrap_or(false);
+                    let bt_on = radios.bluetooth.unwrap_or(false);
+                    if self.expanded.m4.wifi_on != wifi_on
+                        || self.expanded.m4.bt_on != bt_on
+                        || self.expanded.m4.wifi_available != wifi_avail
+                        || self.expanded.m4.bt_available != bt_avail
+                    {
+                        self.expanded.m4.wifi_on = wifi_on;
+                        self.expanded.m4.bt_on = bt_on;
+                        self.expanded.m4.wifi_available = wifi_avail;
+                        self.expanded.m4.bt_available = bt_avail;
+                        self.dirty |=
+                            self.geom.expanded && self.expanded.active_tab == PageKey::Controls;
+                    }
                 }
             }
         }
-    }
-    fresh_backdrop
+        fresh_backdrop
     }
 }
 
@@ -1666,7 +1739,10 @@ mod demand_tests {
     #[test]
     fn background_polling_does_not_slow_visible_playback() {
         assert_eq!(media_poll_interval(true, false), Duration::from_millis(250));
-        assert_eq!(media_poll_interval(false, false), Duration::from_millis(650));
+        assert_eq!(
+            media_poll_interval(false, false),
+            Duration::from_millis(650)
+        );
         for playing in [true, false] {
             assert_eq!(media_poll_interval(playing, true), Duration::from_secs(1));
         }
@@ -1685,6 +1761,8 @@ mod demand_tests {
             _ = tokio::task::yield_now() => {}
         }
         wake.set_visible(true);
-        tokio::time::timeout(Duration::from_secs(1), wait).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .unwrap();
     }
 }

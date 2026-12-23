@@ -1,3 +1,7 @@
+use crate::config_sync::{animation_period, body_bounds, save_tab_order, sync_knowledge_views};
+use crate::frame_loop::AppState;
+use crate::knowledge_capture::{CaptureRequest, Material};
+use crate::workers::{AsyncMsg, MediaCommand, spawn_translation};
 use std::time::{Duration, Instant};
 use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{IslandGeometry, IslandMode, NAV_H, PAD};
@@ -11,10 +15,6 @@ use wisland_win32::{
     is_shell_flash_candidate, launch_app, read_clipboard_files, read_clipboard_image,
     read_clipboard_text,
 };
-use crate::config_sync::{animation_period, body_bounds, save_tab_order, sync_knowledge_views};
-use crate::frame_loop::AppState;
-use crate::knowledge_capture::{CaptureRequest, Material};
-use crate::workers::{AsyncMsg, MediaCommand, spawn_translation};
 
 pub(crate) const HOTKEY_TOGGLE_ID: i32 = 1;
 pub(crate) const HOTKEY_CLIPBOARD_ID: i32 = 2;
@@ -47,8 +47,8 @@ pub(crate) struct PointerPress {
 }
 
 impl PointerPress {
-    fn compact_play(&self)->bool{
-        matches!(&self.play,Some((PlayTarget::Compact,_,_)))
+    fn compact_play(&self) -> bool {
+        matches!(&self.play, Some((PlayTarget::Compact, _, _)))
     }
     fn moved(&self, screen: PointF) -> bool {
         (screen.x - self.screen.x).hypot(screen.y - self.screen.y) >= DRAG_SLOP * self.dpi
@@ -92,8 +92,7 @@ pub(crate) fn update_compact_hover(
     now: Instant,
 ) {
     let body = body_bounds(local);
-    if compact.in_play_zone(body, local.edge, point)
-        || compact.in_pet_zone(body, local.edge, point)
+    if compact.in_play_zone(body, local.edge, point) || compact.in_pet_zone(body, local.edge, point)
     {
         *enter = None;
     } else {
@@ -113,20 +112,30 @@ pub(crate) fn play_target(
             .hit_media_play(point)
             .then_some(PlayTarget::Expanded);
     }
-    compact.hit_play(body,local.edge,point).then_some(PlayTarget::Compact)
+    compact
+        .hit_play(body, local.edge, point)
+        .then_some(PlayTarget::Compact)
 }
 
 fn seek_ratio(
-    view: &ExpandedRenderState, body: RectF, track: RectF, pointer: PointF,
-    pressed_generation: u64, current_generation: u64,
+    view: &ExpandedRenderState,
+    body: RectF,
+    track: RectF,
+    pointer: PointF,
+    pressed_generation: u64,
+    current_generation: u64,
 ) -> Option<f64> {
-    if pressed_generation != current_generation || !view.home.can_seek
-        || view.active_tab != PageKey::Home || track.w <= 0.
+    if pressed_generation != current_generation
+        || !view.home.can_seek
+        || view.active_tab != PageKey::Home
+        || track.w <= 0.
     {
         return None;
     }
     // Map x through the page transition even when the cursor has left the page.
-    let x = view.layout_point(body, PointF::new(pointer.x, track.center().y)).x;
+    let x = view
+        .layout_point(body, PointF::new(pointer.x, track.center().y))
+        .x;
     Some(f64::from(((x - track.x) / track.w).clamp(0., 1.)))
 }
 
@@ -147,7 +156,9 @@ pub(crate) fn cycle_compact_view(current: CompactViewMode, forward: bool) -> Com
 }
 
 pub(crate) fn on_tab_strip(tabs: &[RectF], point: PointF) -> bool {
-    let (Some(first), Some(last)) = (tabs.first(), tabs.last()) else { return false };
+    let (Some(first), Some(last)) = (tabs.first(), tabs.last()) else {
+        return false;
+    };
     (first.x..=last.x + last.w).contains(&point.x)
         && (first.y..=first.y + first.h).contains(&point.y)
 }
@@ -182,7 +193,6 @@ pub(crate) struct TabDragState {
     pub(crate) start_order: Vec<PageKey>,
 }
 
-
 impl AppState<'_> {
     pub(crate) fn refresh_display_timing(&mut self) {
         self.display_hz = self.window.refresh_hz().clamp(24, 1000);
@@ -190,1016 +200,1163 @@ impl AppState<'_> {
     }
 
     pub(crate) fn handle_window_events(&mut self, now: Instant) {
-    for ev in self.window.pump_events() {
-        match ev {
-            WinEvent::Quit => self.running = false,
-            WinEvent::Hotkey { id } => match id {
-                HOTKEY_TOGGLE_ID => {
-                    self.hover_enter_at = None;
-                    self.hover_leave_at = None;
-                    self.geom.set_expanded(!self.geom.expanded, page_content_height(&self.expanded) * self.scale);
-                    self.dirty = true;
-                }
-                HOTKEY_CLIPBOARD_ID => {
-                    self.expanded.active_tab = PageKey::Clipboard;
-                    self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
-                    self.dirty = true;
-                }
-                HOTKEY_TRANSLATE_ID => {
-                    self.expanded.active_tab = PageKey::Translate;
-                    self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
-                    if let Some(txt) = read_clipboard_text() {
-                        spawn_translation(&self.rt, &self.config, txt, &mut self.expanded, &self.tx);
+        for ev in self.window.pump_events() {
+            match ev {
+                WinEvent::Quit => self.running = false,
+                WinEvent::Hotkey { id } => match id {
+                    HOTKEY_TOGGLE_ID => {
+                        self.hover_enter_at = None;
+                        self.hover_leave_at = None;
+                        self.geom.set_expanded(
+                            !self.geom.expanded,
+                            page_content_height(&self.expanded) * self.scale,
+                        );
+                        self.dirty = true;
                     }
-                    self.dirty = true;
-                }
-                HOTKEY_KNOWLEDGE_ID => {
-                    let mut materials: Vec<_> = read_clipboard_files()
-                        .into_iter()
-                        .map(Material::File)
-                        .collect();
-                    let max_bytes = self.config
-                        .get_u64("knowledge.max_upload_mb")
-                        .unwrap_or(256)
-                        .saturating_mul(1024 * 1024);
-                    if materials.is_empty()
-                        && let Some((extension, bytes)) = read_clipboard_image(max_bytes)
-                    {
-                        materials.push(Material::Image(extension, bytes));
+                    HOTKEY_CLIPBOARD_ID => {
+                        self.expanded.active_tab = PageKey::Clipboard;
+                        self.geom
+                            .set_expanded(true, page_content_height(&self.expanded) * self.scale);
+                        self.dirty = true;
                     }
-                    if materials.is_empty()
-                        && let Some(text) =
-                            read_clipboard_text().filter(|text| !text.trim().is_empty())
-                    {
-                        materials.push(Material::Text(text));
-                    }
-                    if materials.is_empty() {
-                        let _ = self.tx.send(AsyncMsg::Captured(
-                            "剪贴板中没有可收集的文字、截图或文件".into(),
-                            false,
-                        ));
-                    } else {
-                        self.queue_capture(CaptureRequest::new(materials, &self.config));
-                    }
-                }
-                _ => {}
-            },
-            WinEvent::TrayCommand { id } => self.handle_tray_command(id),
-            WinEvent::FilesDropped(paths) => {
-                let materials = paths.into_iter().map(Material::File).collect();
-                self.queue_capture(CaptureRequest::new(materials, &self.config));
-            }
-            WinEvent::TextDropped(text) => {
-                self.queue_capture(CaptureRequest::new(vec![Material::Text(text)], &self.config));
-            }
-            WinEvent::MouseWheel { delta, .. } if !self.geom.expanded && delta != 0.0 => {
-                let previous = self.compact.mode;
-                let selected = if matches!(
-                    previous,
-                    CompactViewMode::Clock
-                        | CompactViewMode::Pet
-                        | CompactViewMode::Media
-                        | CompactViewMode::Monitor
-                ) {
-                    previous
-                } else {
-                    self.wheel_view.map_or(self.base_view, |(view, _)| view)
-                };
-                // Browse without changing the saved preference or the rotation base.
-                let temporary = cycle_compact_view(selected, delta < 0.0);
-                let seconds = self.compact_cycle.wheel_hold_seconds();
-                self.wheel_view = Some((temporary, now + Duration::from_secs(seconds)));
-                self.rotation_elapsed = Duration::ZERO;
-                if self.geom.motion_mode != MotionMode::Quiet {
-                    self.compact.switch_from = Some(previous);
-                    self.compact.switch_direction = delta.signum();
-                    self.compact.switch_progress = 0.0;
-                    self.compact_switch_at = Some(now);
-                    if self.geom.edge.is_horizontal() {
-                        self.geom.w.v += 110.0 * delta.signum();
-                    } else {
-                        self.geom.h.v += 85.0 * delta.signum();
-                    }
-                }
-                self.dirty = true;
-            }
-            WinEvent::MouseWheel { delta, logical } if self.geom.expanded => {
-                let body = body_bounds(&self.placement.to_client(&self.geom));
-                let logical = self.expanded.layout_point(body, logical);
-                if self.expanded.active_tab == PageKey::Stocks {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    if let Some(layout) = zones.stocks_layout.as_ref()
-                        && on_tab_strip(&layout.subtabs, logical)
-                    {
-                        self.wheel_remainder = 0.0;
-                        self.market_wheel_remainder = 0.0;
-                        let steps = wheel_steps(&mut self.stock_wheel_remainder, delta);
-                        if let Some(next) =
-                            wheel_index(layout.subtabs.len(), self.expanded.m4.stock_subtab, steps)
-                        {
-                            self.expanded.m4.stock_subtab = next;
-                            self.dirty = true;
+                    HOTKEY_TRANSLATE_ID => {
+                        self.expanded.active_tab = PageKey::Translate;
+                        self.geom
+                            .set_expanded(true, page_content_height(&self.expanded) * self.scale);
+                        if let Some(txt) = read_clipboard_text() {
+                            spawn_translation(
+                                &self.rt,
+                                &self.config,
+                                txt,
+                                &mut self.expanded,
+                                &self.tx,
+                            );
                         }
-                        continue;
+                        self.dirty = true;
                     }
-                    if let Some(tabs) = zones
-                        .stocks_layout
-                        .as_ref()
-                        .and_then(|layout| layout.market_tabs.as_ref())
-                        && on_tab_strip(tabs, logical)
-                    {
-                        self.wheel_remainder = 0.0;
-                        self.stock_wheel_remainder = 0.0;
-                        let steps = wheel_steps(&mut self.market_wheel_remainder, delta);
-                        if let Some(next) =
-                            wheel_index(tabs.len(), self.expanded.m4.stock_market, steps)
+                    HOTKEY_KNOWLEDGE_ID => {
+                        let mut materials: Vec<_> = read_clipboard_files()
+                            .into_iter()
+                            .map(Material::File)
+                            .collect();
+                        let max_bytes = self
+                            .config
+                            .get_u64("knowledge.max_upload_mb")
+                            .unwrap_or(256)
+                            .saturating_mul(1024 * 1024);
+                        if materials.is_empty()
+                            && let Some((extension, bytes)) = read_clipboard_image(max_bytes)
                         {
-                            self.expanded.m4.select_market(next);
-                            self.dirty = true;
+                            materials.push(Material::Image(extension, bytes));
                         }
-                        continue;
-                    }
-                }
-                if self.expanded.active_tab == PageKey::Knowledge {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    let rects: Vec<RectF> =
-                        zones.knowledge_filters.iter().map(|(_, r)| *r).collect();
-                    if on_tab_strip(&rects, logical) {
-                        self.wheel_remainder = 0.0;
-                        self.market_wheel_remainder = 0.0;
-                        let steps = wheel_steps(&mut self.stock_wheel_remainder, delta);
-                        let current = zones
-                            .knowledge_filters
-                            .iter()
-                            .position(|(f, _)| *f == self.expanded.knowledge_filter)
-                            .unwrap_or(0);
-                        if let Some(next) =
-                            wheel_index(zones.knowledge_filters.len(), current, steps)
+                        if materials.is_empty()
+                            && let Some(text) =
+                                read_clipboard_text().filter(|text| !text.trim().is_empty())
                         {
-                            self.expanded.knowledge_filter =
-                                zones.knowledge_filters[next].0.to_owned();
-                            self.expanded.knowledge_offset = 0;
-                            self.expanded.knowledge_scroll = 0.0;
-                            if let Some(store) = &self.knowledge_store {
-                                sync_knowledge_views(store, &mut self.expanded);
+                            materials.push(Material::Text(text));
+                        }
+                        if materials.is_empty() {
+                            let _ = self.tx.send(AsyncMsg::Captured(
+                                "剪贴板中没有可收集的文字、截图或文件".into(),
+                                false,
+                            ));
+                        } else {
+                            self.queue_capture(CaptureRequest::new(materials, &self.config));
+                        }
+                    }
+                    _ => {}
+                },
+                WinEvent::TrayCommand { id } => self.handle_tray_command(id),
+                WinEvent::FilesDropped(paths) => {
+                    let materials = paths.into_iter().map(Material::File).collect();
+                    self.queue_capture(CaptureRequest::new(materials, &self.config));
+                }
+                WinEvent::TextDropped(text) => {
+                    self.queue_capture(CaptureRequest::new(
+                        vec![Material::Text(text)],
+                        &self.config,
+                    ));
+                }
+                WinEvent::MouseWheel { delta, .. } if !self.geom.expanded && delta != 0.0 => {
+                    let previous = self.compact.mode;
+                    let selected = if matches!(
+                        previous,
+                        CompactViewMode::Clock
+                            | CompactViewMode::Pet
+                            | CompactViewMode::Media
+                            | CompactViewMode::Monitor
+                    ) {
+                        previous
+                    } else {
+                        self.wheel_view.map_or(self.base_view, |(view, _)| view)
+                    };
+                    // Browse without changing the saved preference or the rotation base.
+                    let temporary = cycle_compact_view(selected, delta < 0.0);
+                    let seconds = self.compact_cycle.wheel_hold_seconds();
+                    self.wheel_view = Some((temporary, now + Duration::from_secs(seconds)));
+                    self.rotation_elapsed = Duration::ZERO;
+                    if self.geom.motion_mode != MotionMode::Quiet {
+                        self.compact.switch_from = Some(previous);
+                        self.compact.switch_direction = delta.signum();
+                        self.compact.switch_progress = 0.0;
+                        self.compact_switch_at = Some(now);
+                        if self.geom.edge.is_horizontal() {
+                            self.geom.w.v += 110.0 * delta.signum();
+                        } else {
+                            self.geom.h.v += 85.0 * delta.signum();
+                        }
+                    }
+                    self.dirty = true;
+                }
+                WinEvent::MouseWheel { delta, logical } if self.geom.expanded => {
+                    let body = body_bounds(&self.placement.to_client(&self.geom));
+                    let logical = self.expanded.layout_point(body, logical);
+                    if self.expanded.active_tab == PageKey::Stocks {
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        if let Some(layout) = zones.stocks_layout.as_ref()
+                            && on_tab_strip(&layout.subtabs, logical)
+                        {
+                            self.wheel_remainder = 0.0;
+                            self.market_wheel_remainder = 0.0;
+                            let steps = wheel_steps(&mut self.stock_wheel_remainder, delta);
+                            if let Some(next) = wheel_index(
+                                layout.subtabs.len(),
+                                self.expanded.m4.stock_subtab,
+                                steps,
+                            ) {
+                                self.expanded.m4.stock_subtab = next;
+                                self.dirty = true;
                             }
-                            self.dirty = true;
+                            continue;
                         }
-                        continue;
-                    }
-                }
-                self.stock_wheel_remainder = 0.0;
-                self.market_wheel_remainder = 0.0;
-                if self.expanded.active_tab == PageKey::Home {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    if let Some(home) = zones.home
-                        && HomeLayout::contains(home.launcher_strip, logical)
-                    {
-                        let max_scroll = home.max_scroll(self.expanded.home.launcher.len());
-                        if max_scroll > 0.0 {
-                            let next = (self.expanded.home.launcher_scroll - delta * 64.0)
-                                .clamp(0.0, max_scroll);
-                            if (next - self.expanded.home.launcher_scroll).abs() > 0.1 {
-                                self.expanded.home.launcher_scroll = next;
+                        if let Some(tabs) = zones
+                            .stocks_layout
+                            .as_ref()
+                            .and_then(|layout| layout.market_tabs.as_ref())
+                            && on_tab_strip(tabs, logical)
+                        {
+                            self.wheel_remainder = 0.0;
+                            self.stock_wheel_remainder = 0.0;
+                            let steps = wheel_steps(&mut self.market_wheel_remainder, delta);
+                            if let Some(next) =
+                                wheel_index(tabs.len(), self.expanded.m4.stock_market, steps)
+                            {
+                                self.expanded.m4.select_market(next);
                                 self.dirty = true;
                             }
                             continue;
                         }
                     }
-                }
-                if logical.y >= body.y && logical.y <= body.y + PAD - 2.0 + NAV_H + 8.0 {
-                    let steps = wheel_steps(&mut self.wheel_remainder, delta);
-                    if let Some(next) =
-                        wheel_tab(&self.expanded.visible_tabs, self.expanded.active_tab, steps)
-                    {
-                        self.expanded.active_tab = next;
-                        self.dirty = true;
-                    }
-                    continue;
-                }
-                if self.expanded.active_tab == PageKey::Translate {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    if zones.translate_result_max_scroll > 0.0 {
-                        let next = (self.expanded.translate.result_scroll - delta * 40.0)
-                            .clamp(0.0, zones.translate_result_max_scroll);
-                        if (next - self.expanded.translate.result_scroll).abs() > 0.1 {
-                            self.expanded.translate.result_scroll = next;
-                            self.dirty = true;
-                        }
-                    }
-                    continue;
-                }
-                if self.expanded.active_tab == PageKey::Clipboard {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    if zones.clipboard_max_scroll > 0.0 {
-                        let next = (self.expanded.clipboard_scroll - delta * 64.0)
-                            .clamp(0.0, zones.clipboard_max_scroll);
-                        if (next - self.expanded.clipboard_scroll).abs() > 0.1 {
-                            self.expanded.clipboard_scroll = next;
-                            self.dirty = true;
-                        }
-                    }
-                    continue;
-                }
-                if self.expanded.active_tab == PageKey::Knowledge {
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    if zones.knowledge_max_scroll > 0.0 {
-                        let next = (self.expanded.knowledge_scroll - delta * 64.0)
-                            .clamp(0.0, zones.knowledge_max_scroll);
-                        if (next - self.expanded.knowledge_scroll).abs() > 0.1 {
-                            self.expanded.knowledge_scroll = next;
-                            self.dirty = true;
-                        }
-                    }
-                    continue;
-                }
-                if let PageKey::Plugin(plugin_id) = self.expanded.active_tab {
-                    self.handle_plugin_event(
-                        plugin_id,
-                        wisland_sdk::PluginEvent::Scroll { delta },
-                        now,
-                    );
-                    continue;
-                }
-                continue;
-            }
-            WinEvent::MouseUp {
-                button: MouseButton::Right,
-                logical,
-                ..
-            } => {
-                self.handle_right_click(logical, now);
-            }
-            WinEvent::MouseDown {
-                button: MouseButton::Left,
-                screen,
-                logical,
-            } => {
-                let local = self.placement.to_client(&self.geom);
-                if self.geom.mode != IslandMode::Dragging && local.hit_test(logical) {
-                    let logical = if self.geom.expanded {
-                        let point = self.expanded.layout_point(body_bounds(&local), logical);
-                        self.expanded.pointer_down = true;
-                        self.expanded.hover_pos = Some(point);
-                        self.dirty = true;
-                        point
-                    } else {
-                        logical
-                    };
-                    let mut nav_hit = false;
-                    let mut in_content = false;
-                    if self.geom.expanded {
-                        let body = body_bounds(&local);
-                        in_content = logical.y >= body.y + PAD - 2.0 + NAV_H + 8.0;
+                    if self.expanded.active_tab == PageKey::Knowledge {
                         let zones = layout_expanded_hit_zones(body, &self.expanded);
-                        if let Some(tab) = zones.hit_tab(logical) {
-                            nav_hit = true;
-                            if let Some((_, tab_r)) =
-                                zones.tabs.iter().find(|(k, _)| *k == tab)
+                        let rects: Vec<RectF> =
+                            zones.knowledge_filters.iter().map(|(_, r)| *r).collect();
+                        if on_tab_strip(&rects, logical) {
+                            self.wheel_remainder = 0.0;
+                            self.market_wheel_remainder = 0.0;
+                            let steps = wheel_steps(&mut self.stock_wheel_remainder, delta);
+                            let current = zones
+                                .knowledge_filters
+                                .iter()
+                                .position(|(f, _)| *f == self.expanded.knowledge_filter)
+                                .unwrap_or(0);
+                            if let Some(next) =
+                                wheel_index(zones.knowledge_filters.len(), current, steps)
                             {
-                                self.expanded.active_tab = tab;
-                                self.tab_drag = Some(TabDragState {
-                                    key: tab,
-                                    press_x: screen.x,
-                                    offset_x: logical.x - tab_r.x,
-                                    active: false,
-                                    start_order: self.expanded.visible_tabs.clone(),
-                                });
-                                self.dirty = true;
-                            }
-                        } else if zones.hit_onboarding_skip(logical) {
-                            self.expanded.onboarding_step = None;
-                            self.config
-                                .set("island.onboarding_done", serde_json::json!(true));
-                            let _ = self.config.save(&self.config_path);
-                            self.dirty = true;
-                        } else if zones.hit_onboarding_next(logical) {
-                            if let Some(step) = self.expanded.onboarding_step {
-                                if step + 1 < 3 {
-                                    self.expanded.onboarding_step = Some(step + 1);
-                                } else {
-                                    self.expanded.onboarding_step = None;
-                                    self.config
-                                        .set("island.onboarding_done", serde_json::json!(true));
-                                    let _ = self.config.save(&self.config_path);
+                                self.expanded.knowledge_filter =
+                                    zones.knowledge_filters[next].0.to_owned();
+                                self.expanded.knowledge_offset = 0;
+                                self.expanded.knowledge_scroll = 0.0;
+                                if let Some(store) = &self.knowledge_store {
+                                    sync_knowledge_views(store, &mut self.expanded);
                                 }
                                 self.dirty = true;
                             }
-                        } else if zones.hit_settings(logical) {
-                            nav_hit = true;
-                        } else if let Some(track) = zones.media_timeline
-                            && let Some(ratio) = zones.hit_media_timeline(logical)
+                            continue;
+                        }
+                    }
+                    self.stock_wheel_remainder = 0.0;
+                    self.market_wheel_remainder = 0.0;
+                    if self.expanded.active_tab == PageKey::Home {
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        if let Some(home) = zones.home
+                            && HomeLayout::contains(home.launcher_strip, logical)
                         {
-                            self.active_slider = Some(crate::frame_loop::ActiveSlider::MediaSeek {
-                                track, generation: self.lyric_generation,
-                            });
-                            self.expanded.home.seek_preview = Some(ratio);
-                            self.window.set_mouse_capture();
-                            in_content = true;
-                        } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab
-                            && let Some((slider_id, ratio)) = zones.hit_plugin_slider(logical)
-                            && let Some((_, track)) = zones
-                                .plugin_sliders
-                                .iter()
-                                .rev()
-                                .find(|(id, _)| id == slider_id)
-                        {
-                            let slider_id = slider_id.to_owned();
-                            self.active_slider = Some(crate::frame_loop::ActiveSlider::Plugin {
-                                plugin_id,
-                                slider_id: slider_id.clone(),
-                                track: *track,
-                            });
-                            self.window.set_mouse_capture();
-                            self.handle_plugin_event(
-                                plugin_id,
-                                wisland_sdk::PluginEvent::SliderChange {
-                                    id: slider_id,
-                                    value: ratio,
-                                },
-                                now,
-                            );
-                        } else if self.expanded.active_tab == PageKey::Controls
-                            && let Some(ctrl) = zones.controls
-                        {
-                            let in_rect = |r: RectF| {
-                                logical.x >= r.x
-                                    && logical.x <= r.x + r.w
-                                    && logical.y >= r.y
-                                    && logical.y <= r.y + r.h
-                            };
-                            if in_rect(ctrl.vol_slider) && !in_rect(ctrl.vol_icon) && ctrl.vol_slider.w > 1.0 {
-                                let ratio = wisland_render::ControlsLayout::slider_ratio(
-                                    ctrl.vol_slider,
-                                    logical.x,
-                                );
-                                self.active_slider =
-                                    Some(crate::frame_loop::ActiveSlider::Volume(ctrl.vol_slider));
-                                self.window.set_mouse_capture();
-                                self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
-                            } else if in_rect(ctrl.bri_slider)
-                                && ctrl.bri_slider.w > 1.0
-                                && self.expanded.m4.brightness_pct.is_some()
-                            {
-                                let ratio = wisland_render::ControlsLayout::slider_ratio(
-                                    ctrl.bri_slider,
-                                    logical.x,
-                                );
-                                self.active_slider =
-                                    Some(crate::frame_loop::ActiveSlider::Brightness(ctrl.bri_slider));
-                                self.window.set_mouse_capture();
-                                self.handle_control_action(wisland_render::ControlAction::Brightness(ratio));
+                            let max_scroll = home.max_scroll(self.expanded.home.launcher.len());
+                            if max_scroll > 0.0 {
+                                let next = (self.expanded.home.launcher_scroll - delta * 64.0)
+                                    .clamp(0.0, max_scroll);
+                                if (next - self.expanded.home.launcher_scroll).abs() > 0.1 {
+                                    self.expanded.home.launcher_scroll = next;
+                                    self.dirty = true;
+                                }
+                                continue;
                             }
                         }
                     }
-                    self.pointer_press = Some(PointerPress {
-                        at: now,
-                        screen,
-                        offset: PointF::new(
-                            self.geom.cx.x - screen.x / self.placement.dpi,
-                            self.geom.cy.x - screen.y / self.placement.dpi,
-                        ),
-                        dpi: self.placement.dpi,
-                        foreground: IslandWindow::foreground_window(),
-                        play: if self.minimized_for_maximize
-                            && !self.show_normal_compact
-                            && !self.geom.expanded
+                    if logical.y >= body.y && logical.y <= body.y + PAD - 2.0 + NAV_H + 8.0 {
+                        let steps = wheel_steps(&mut self.wheel_remainder, delta);
+                        if let Some(next) =
+                            wheel_tab(&self.expanded.visible_tabs, self.expanded.active_tab, steps)
                         {
-                            None
-                        } else {
-                            play_target(&local, &self.expanded, &self.compact, logical).map(|target| {
-                                (target, self.media_app_id.clone(), self.compact.media_title.clone())
-                            })
-                        },
-                        no_drag: nav_hit || in_content,
-                    });
-                    // The contour can retract from under a stationary press.
-                    // Keep receiving the release until this gesture ends.
-                    if !self.geom.expanded {
-                        self.window.set_mouse_capture();
-                    }
-                    if self.pointer_press.as_ref().is_some_and(PointerPress::compact_play) {
-                        self.compact.play_pressed=true;
-                        self.dirty=true;
-                    }
-                    let compact_pet = !self.geom.expanded
-                        && !(self.minimized_for_maximize && !self.show_normal_compact)
-                        && self.compact.in_pet_zone(body_bounds(&local), local.edge, logical);
-                    if compact_pet != self.compact.pet_pressed {
-                        self.compact.pet_pressed = compact_pet;
-                        self.dirty = true;
-                    }
-                    self.hover_enter_at = None;
-                    self.hover_leave_at = None;
-                    if self.geom.expanded && self.expanded.active_tab == PageKey::Home {
-                        let zones = layout_expanded_hit_zones(body_bounds(&local), &self.expanded);
-                        let pressed = zones
-                            .home
-                            .and_then(|home| home.hit(logical, &self.expanded.home));
-                        if pressed != self.expanded.home.pressed {
-                            self.expanded.home.pressed = pressed;
+                            self.expanded.active_tab = next;
                             self.dirty = true;
                         }
+                        continue;
                     }
-                }
-            }
-            WinEvent::MouseMove {
-                logical, screen, left_down,
-            } => {
-                self.hover_leave_at = None;
-                if self.active_slider.is_some() {
-                    if !left_down {
-                        self.active_slider = None;
-                        self.dirty |= self.expanded.home.seek_preview.take().is_some();
-                        self.expanded.home.pressed = None;
-                        self.expanded.pointer_down = false;
-                        self.pointer_press = None;
-                        self.window.release_mouse_capture();
-                        if self.geom.expanded
-                            && self.isl_cfg.expand_mode == "hover"
-                            && !self.expanded.translate.editing
-                            && !self.expanded.knowledge_search_open
-                            && !self.placement.to_client(&self.geom).hit_test(logical)
-                        {
-                            self.hover_leave_at = Some(now);
-                        }
-                    } else if let Some(slider) = self.active_slider.as_ref() {
-                        match slider {
-                            crate::frame_loop::ActiveSlider::MediaSeek { track, generation } => {
-                                let body = body_bounds(&self.placement.to_client(&self.geom));
-                                self.expanded.home.seek_preview = seek_ratio(
-                                    &self.expanded, body, *track, logical, *generation, self.lyric_generation,
-                                );
+                    if self.expanded.active_tab == PageKey::Translate {
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        if zones.translate_result_max_scroll > 0.0 {
+                            let next = (self.expanded.translate.result_scroll - delta * 40.0)
+                                .clamp(0.0, zones.translate_result_max_scroll);
+                            if (next - self.expanded.translate.result_scroll).abs() > 0.1 {
+                                self.expanded.translate.result_scroll = next;
                                 self.dirty = true;
                             }
-                            crate::frame_loop::ActiveSlider::Volume(track) if track.w > 1.0 => {
-                                let ratio = wisland_render::ControlsLayout::slider_ratio(*track, logical.x);
-                                self.handle_control_action(wisland_render::ControlAction::Volume(ratio));
+                        }
+                        continue;
+                    }
+                    if self.expanded.active_tab == PageKey::Clipboard {
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        if zones.clipboard_max_scroll > 0.0 {
+                            let next = (self.expanded.clipboard_scroll - delta * 64.0)
+                                .clamp(0.0, zones.clipboard_max_scroll);
+                            if (next - self.expanded.clipboard_scroll).abs() > 0.1 {
+                                self.expanded.clipboard_scroll = next;
+                                self.dirty = true;
                             }
-                            crate::frame_loop::ActiveSlider::Brightness(track) if track.w > 1.0 => {
-                                let ratio = wisland_render::ControlsLayout::slider_ratio(*track, logical.x);
-                                self.handle_control_action(wisland_render::ControlAction::Brightness(ratio));
+                        }
+                        continue;
+                    }
+                    if self.expanded.active_tab == PageKey::Knowledge {
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        if zones.knowledge_max_scroll > 0.0 {
+                            let next = (self.expanded.knowledge_scroll - delta * 64.0)
+                                .clamp(0.0, zones.knowledge_max_scroll);
+                            if (next - self.expanded.knowledge_scroll).abs() > 0.1 {
+                                self.expanded.knowledge_scroll = next;
+                                self.dirty = true;
                             }
-                            crate::frame_loop::ActiveSlider::Plugin {
-                                plugin_id,
-                                slider_id,
-                                track,
-                            } if track.w > 1.0 => {
-                                let pid = *plugin_id;
-                                let sid = slider_id.clone();
-                                let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                        }
+                        continue;
+                    }
+                    if let PageKey::Plugin(plugin_id) = self.expanded.active_tab {
+                        self.handle_plugin_event(
+                            plugin_id,
+                            wisland_sdk::PluginEvent::Scroll { delta },
+                            now,
+                        );
+                        continue;
+                    }
+                    continue;
+                }
+                WinEvent::MouseUp {
+                    button: MouseButton::Right,
+                    logical,
+                    ..
+                } => {
+                    self.handle_right_click(logical, now);
+                }
+                WinEvent::MouseDown {
+                    button: MouseButton::Left,
+                    screen,
+                    logical,
+                } => {
+                    let local = self.placement.to_client(&self.geom);
+                    if self.geom.mode != IslandMode::Dragging && local.hit_test(logical) {
+                        let logical = if self.geom.expanded {
+                            let point = self.expanded.layout_point(body_bounds(&local), logical);
+                            self.expanded.pointer_down = true;
+                            self.expanded.hover_pos = Some(point);
+                            self.dirty = true;
+                            point
+                        } else {
+                            logical
+                        };
+                        let mut nav_hit = false;
+                        let mut in_content = false;
+                        if self.geom.expanded {
+                            let body = body_bounds(&local);
+                            in_content = logical.y >= body.y + PAD - 2.0 + NAV_H + 8.0;
+                            let zones = layout_expanded_hit_zones(body, &self.expanded);
+                            if let Some(tab) = zones.hit_tab(logical) {
+                                nav_hit = true;
+                                if let Some((_, tab_r)) = zones.tabs.iter().find(|(k, _)| *k == tab)
+                                {
+                                    self.expanded.active_tab = tab;
+                                    self.tab_drag = Some(TabDragState {
+                                        key: tab,
+                                        press_x: screen.x,
+                                        offset_x: logical.x - tab_r.x,
+                                        active: false,
+                                        start_order: self.expanded.visible_tabs.clone(),
+                                    });
+                                    self.dirty = true;
+                                }
+                            } else if zones.hit_onboarding_skip(logical) {
+                                self.expanded.onboarding_step = None;
+                                self.config
+                                    .set("island.onboarding_done", serde_json::json!(true));
+                                let _ = self.config.save(&self.config_path);
+                                self.dirty = true;
+                            } else if zones.hit_onboarding_next(logical) {
+                                if let Some(step) = self.expanded.onboarding_step {
+                                    if step + 1 < 3 {
+                                        self.expanded.onboarding_step = Some(step + 1);
+                                    } else {
+                                        self.expanded.onboarding_step = None;
+                                        self.config
+                                            .set("island.onboarding_done", serde_json::json!(true));
+                                        let _ = self.config.save(&self.config_path);
+                                    }
+                                    self.dirty = true;
+                                }
+                            } else if zones.hit_settings(logical) {
+                                nav_hit = true;
+                            } else if let Some(track) = zones.media_timeline
+                                && let Some(ratio) = zones.hit_media_timeline(logical)
+                            {
+                                self.active_slider =
+                                    Some(crate::frame_loop::ActiveSlider::MediaSeek {
+                                        track,
+                                        generation: self.lyric_generation,
+                                    });
+                                self.expanded.home.seek_preview = Some(ratio);
+                                self.window.set_mouse_capture();
+                                in_content = true;
+                            } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab
+                                && let Some((slider_id, ratio)) = zones.hit_plugin_slider(logical)
+                                && let Some((_, track)) = zones
+                                    .plugin_sliders
+                                    .iter()
+                                    .rev()
+                                    .find(|(id, _)| id == slider_id)
+                            {
+                                let slider_id = slider_id.to_owned();
+                                self.active_slider =
+                                    Some(crate::frame_loop::ActiveSlider::Plugin {
+                                        plugin_id,
+                                        slider_id: slider_id.clone(),
+                                        track: *track,
+                                    });
+                                self.window.set_mouse_capture();
                                 self.handle_plugin_event(
-                                    pid,
+                                    plugin_id,
                                     wisland_sdk::PluginEvent::SliderChange {
-                                        id: sid,
+                                        id: slider_id,
                                         value: ratio,
                                     },
                                     now,
                                 );
+                            } else if self.expanded.active_tab == PageKey::Controls
+                                && let Some(ctrl) = zones.controls
+                            {
+                                let in_rect = |r: RectF| {
+                                    logical.x >= r.x
+                                        && logical.x <= r.x + r.w
+                                        && logical.y >= r.y
+                                        && logical.y <= r.y + r.h
+                                };
+                                if in_rect(ctrl.vol_slider)
+                                    && !in_rect(ctrl.vol_icon)
+                                    && ctrl.vol_slider.w > 1.0
+                                {
+                                    let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                        ctrl.vol_slider,
+                                        logical.x,
+                                    );
+                                    self.active_slider = Some(
+                                        crate::frame_loop::ActiveSlider::Volume(ctrl.vol_slider),
+                                    );
+                                    self.window.set_mouse_capture();
+                                    self.handle_control_action(
+                                        wisland_render::ControlAction::Volume(ratio),
+                                    );
+                                } else if in_rect(ctrl.bri_slider)
+                                    && ctrl.bri_slider.w > 1.0
+                                    && self.expanded.m4.brightness_pct.is_some()
+                                {
+                                    let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                        ctrl.bri_slider,
+                                        logical.x,
+                                    );
+                                    self.active_slider =
+                                        Some(crate::frame_loop::ActiveSlider::Brightness(
+                                            ctrl.bri_slider,
+                                        ));
+                                    self.window.set_mouse_capture();
+                                    self.handle_control_action(
+                                        wisland_render::ControlAction::Brightness(ratio),
+                                    );
+                                }
                             }
-                            _ => {}
+                        }
+                        self.pointer_press = Some(PointerPress {
+                            at: now,
+                            screen,
+                            offset: PointF::new(
+                                self.geom.cx.x - screen.x / self.placement.dpi,
+                                self.geom.cy.x - screen.y / self.placement.dpi,
+                            ),
+                            dpi: self.placement.dpi,
+                            foreground: IslandWindow::foreground_window(),
+                            play: if self.minimized_for_maximize
+                                && !self.show_normal_compact
+                                && !self.geom.expanded
+                            {
+                                None
+                            } else {
+                                play_target(&local, &self.expanded, &self.compact, logical).map(
+                                    |target| {
+                                        (
+                                            target,
+                                            self.media_app_id.clone(),
+                                            self.compact.media_title.clone(),
+                                        )
+                                    },
+                                )
+                            },
+                            no_drag: nav_hit || in_content,
+                        });
+                        // The contour can retract from under a stationary press.
+                        // Keep receiving the release until this gesture ends.
+                        if !self.geom.expanded {
+                            self.window.set_mouse_capture();
+                        }
+                        if self
+                            .pointer_press
+                            .as_ref()
+                            .is_some_and(PointerPress::compact_play)
+                        {
+                            self.compact.play_pressed = true;
+                            self.dirty = true;
+                        }
+                        let compact_pet = !self.geom.expanded
+                            && !(self.minimized_for_maximize && !self.show_normal_compact)
+                            && self
+                                .compact
+                                .in_pet_zone(body_bounds(&local), local.edge, logical);
+                        if compact_pet != self.compact.pet_pressed {
+                            self.compact.pet_pressed = compact_pet;
+                            self.dirty = true;
+                        }
+                        self.hover_enter_at = None;
+                        self.hover_leave_at = None;
+                        if self.geom.expanded && self.expanded.active_tab == PageKey::Home {
+                            let zones =
+                                layout_expanded_hit_zones(body_bounds(&local), &self.expanded);
+                            let pressed = zones
+                                .home
+                                .and_then(|home| home.hit(logical, &self.expanded.home));
+                            if pressed != self.expanded.home.pressed {
+                                self.expanded.home.pressed = pressed;
+                                self.dirty = true;
+                            }
+                        }
+                    }
+                }
+                WinEvent::MouseMove {
+                    logical,
+                    screen,
+                    left_down,
+                } => {
+                    self.hover_leave_at = None;
+                    if self.active_slider.is_some() {
+                        if !left_down {
+                            self.active_slider = None;
+                            self.dirty |= self.expanded.home.seek_preview.take().is_some();
+                            self.expanded.home.pressed = None;
+                            self.expanded.pointer_down = false;
+                            self.pointer_press = None;
+                            self.window.release_mouse_capture();
+                            if self.geom.expanded
+                                && self.isl_cfg.expand_mode == "hover"
+                                && !self.expanded.translate.editing
+                                && !self.expanded.knowledge_search_open
+                                && !self.placement.to_client(&self.geom).hit_test(logical)
+                            {
+                                self.hover_leave_at = Some(now);
+                            }
+                        } else if let Some(slider) = self.active_slider.as_ref() {
+                            match slider {
+                                crate::frame_loop::ActiveSlider::MediaSeek {
+                                    track,
+                                    generation,
+                                } => {
+                                    let body = body_bounds(&self.placement.to_client(&self.geom));
+                                    self.expanded.home.seek_preview = seek_ratio(
+                                        &self.expanded,
+                                        body,
+                                        *track,
+                                        logical,
+                                        *generation,
+                                        self.lyric_generation,
+                                    );
+                                    self.dirty = true;
+                                }
+                                crate::frame_loop::ActiveSlider::Volume(track) if track.w > 1.0 => {
+                                    let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                        *track, logical.x,
+                                    );
+                                    self.handle_control_action(
+                                        wisland_render::ControlAction::Volume(ratio),
+                                    );
+                                }
+                                crate::frame_loop::ActiveSlider::Brightness(track)
+                                    if track.w > 1.0 =>
+                                {
+                                    let ratio = wisland_render::ControlsLayout::slider_ratio(
+                                        *track, logical.x,
+                                    );
+                                    self.handle_control_action(
+                                        wisland_render::ControlAction::Brightness(ratio),
+                                    );
+                                }
+                                crate::frame_loop::ActiveSlider::Plugin {
+                                    plugin_id,
+                                    slider_id,
+                                    track,
+                                } if track.w > 1.0 => {
+                                    let pid = *plugin_id;
+                                    let sid = slider_id.clone();
+                                    let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                    self.handle_plugin_event(
+                                        pid,
+                                        wisland_sdk::PluginEvent::SliderChange {
+                                            id: sid,
+                                            value: ratio,
+                                        },
+                                        now,
+                                    );
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(drag) = self.tab_drag.as_mut() {
+                        if !left_down {
+                            if drag.active {
+                                self.window.release_mouse_capture();
+                                self.expanded.drag_tab = None;
+                                self.expanded.drag_tab_lift = 0.0;
+                                if self.expanded.visible_tabs != drag.start_order {
+                                    save_tab_order(
+                                        &mut self.config,
+                                        &self.config_path,
+                                        &self.expanded.visible_tabs,
+                                    );
+                                }
+                                self.dirty = true;
+                            }
+                            self.tab_drag = None;
+                        } else if self.geom.expanded && self.expanded.visible_tabs.len() > 1 {
+                            if !drag.active
+                                && (screen.x - drag.press_x).abs() >= DRAG_SLOP * self.placement.dpi
+                            {
+                                drag.active = true;
+                                self.window.set_mouse_capture();
+                            }
+                            if drag.active {
+                                let zones = layout_expanded_hit_zones(
+                                    body_bounds(&self.placement.to_client(&self.geom)),
+                                    &self.expanded,
+                                );
+                                if let Some(idx) = self
+                                    .expanded
+                                    .visible_tabs
+                                    .iter()
+                                    .position(|&k| k == drag.key)
+                                    && let Some((_, cur_r)) = zones.tabs.get(idx)
+                                    && let (Some((_, first_r)), Some((_, last_r))) =
+                                        (zones.tabs.first(), zones.tabs.last())
+                                {
+                                    let lo = first_r.x - 6.0;
+                                    let hi = (last_r.x + last_r.w - cur_r.w + 6.0).max(lo);
+                                    let drag_x = (logical.x - drag.offset_x).clamp(lo, hi);
+                                    let cx = drag_x + cur_r.w * 0.5;
+                                    if idx > 0 && cx < zones.tabs[idx - 1].1.center().x {
+                                        self.expanded.visible_tabs.swap(idx, idx - 1);
+                                    } else if idx + 1 < zones.tabs.len()
+                                        && cx > zones.tabs[idx + 1].1.center().x
+                                    {
+                                        self.expanded.visible_tabs.swap(idx, idx + 1);
+                                    }
+                                    self.expanded.drag_tab = Some(drag.key);
+                                    self.expanded.drag_tab_x = drag_x;
+                                    self.expanded.drag_tab_lift = 1.0;
+                                    self.dirty = true;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if !left_down
+                        && self.geom.mode != IslandMode::Dragging
+                        && !self.compact.play_pressed
+                    {
+                        self.pointer_press = None;
+                        if std::mem::take(&mut self.compact.pet_pressed) {
+                            self.dirty = true;
+                        }
+                        if self.expanded.home.pressed.take().is_some() {
+                            self.dirty = true;
+                        }
+                    }
+                    if self.pointer_press.is_none() && self.geom.expanded {
+                        let body = body_bounds(&self.placement.to_client(&self.geom));
+                        let logical = self.expanded.layout_point(body, logical);
+                        let zones = layout_expanded_hit_zones(body, &self.expanded);
+                        let home_hover = zones
+                            .home
+                            .and_then(|home| home.hit(logical, &self.expanded.home));
+                        if home_hover != self.expanded.home.hover {
+                            self.expanded.home.hover = home_hover;
+                            self.dirty = true;
+                        }
+                        let over_media = zones
+                            .home
+                            .is_some_and(|home| HomeLayout::contains(home.media, logical));
+                        self.cover_hover
+                            .to(if over_media { 1.0 } else { 0.0 }, None, None);
+                        let weather_hover = zones.hit_weather(logical);
+                        if weather_hover != self.expanded.m4.weather_hover {
+                            self.expanded.m4.weather_hover = weather_hover;
+                            self.dirty = true;
+                        }
+                        let clip_hover = zones.hit_clipboard_target(logical);
+                        if clip_hover != self.expanded.clipboard_hover {
+                            self.expanded.clipboard_hover = clip_hover;
+                            self.dirty = true;
+                        }
+                        let hover = zones.hit_tab(logical);
+                        if hover != self.expanded.hover_tab {
+                            self.expanded.hover_tab = hover;
+                            self.dirty = true;
+                        }
+                        // Movement inside a single button does not change its
+                        // appearance. Invalidate only on a target boundary.
+                        if self.expanded.hover_pos != Some(logical)
+                            || self.expanded.pointer_down != left_down
+                        {
+                            let hovered = |p: PointF| {
+                                (
+                                    (
+                                        zones.hit_settings(p),
+                                        zones.hit_onboarding_skip(p),
+                                        zones.hit_onboarding_next(p),
+                                        zones.hit_search(p),
+                                        zones.hit_knowledge_search_clear(p),
+                                        zones.hit_message(p),
+                                        zones.hit_message_action(p),
+                                        zones.hit_knowledge_filter(p),
+                                        zones.hit_knowledge_card(p),
+                                        (
+                                            zones.hit_translate_src_lang(p),
+                                            zones.hit_translate_swap(p),
+                                            zones.hit_translate_dst_lang(p),
+                                            zones.hit_translate_engine(p),
+                                            zones.hit_translate_submit(p),
+                                            zones.hit_translate_source(p),
+                                            zones.hit_translate_clipboard(p),
+                                            zones.hit_translate_copy(p),
+                                        ),
+                                    ),
+                                    (
+                                        zones.hit_stocks(p),
+                                        zones.hit_stock_subtab(p),
+                                        zones.hit_stock_action(p),
+                                        zones.hit_stock_research_report(p),
+                                        zones.hit_control(p, &self.expanded.m4),
+                                        zones.hit_volume_ratio(p).is_some(),
+                                        zones.hit_clash_mode(p),
+                                        zones.hit_media_prev(p),
+                                        zones.hit_media_play(p),
+                                        zones.hit_media_next(p),
+                                        zones.hit_media_timeline(p).is_some(),
+                                        (
+                                            zones.hit_plugin_button(p),
+                                            zones.hit_plugin_slider(p).is_some(),
+                                        ),
+                                    ),
+                                )
+                            };
+                            self.dirty |= self.expanded.pointer_down != left_down
+                                || self
+                                    .expanded
+                                    .hover_pos
+                                    .is_none_or(|old| hovered(old) != hovered(logical));
+                            self.expanded.hover_pos = Some(logical);
+                            self.expanded.pointer_down = left_down;
+                        }
+                    } else if self.pointer_press.is_none()
+                        && self.hover_expand
+                        && !self.minimized_for_maximize
+                        && self.isl_cfg.expand_mode == "hover"
+                        && self.geom.mode == IslandMode::Anchored
+                        && self
+                            .geom
+                            .hit_test(self.placement.client_to_display(logical))
+                    {
+                        let local = self.placement.to_client(&self.geom);
+                        update_compact_hover(
+                            &mut self.compact,
+                            &local,
+                            logical,
+                            &mut self.hover_enter_at,
+                            now,
+                        );
+                    }
+                }
+                WinEvent::MouseUp {
+                    button: MouseButton::Left,
+                    logical,
+                    screen,
+                } => {
+                    if std::mem::take(&mut self.expanded.pointer_down) {
+                        self.dirty = true;
+                    }
+                    if let Some(slider) = self.active_slider.take() {
+                        self.pointer_press = None;
+                        self.window.release_mouse_capture();
+                        let local = self.placement.to_client(&self.geom);
+                        if let crate::frame_loop::ActiveSlider::MediaSeek { track, generation } =
+                            slider
+                        {
+                            self.expanded.home.seek_preview = None;
+                            self.expanded.home.pressed = None;
+                            self.expanded.home.hover = None;
+                            self.dirty = true;
+                            let body = body_bounds(&local);
+                            if self.geom.expanded
+                                && !self.fs_hidden
+                                && let Some(ratio) = seek_ratio(
+                                    &self.expanded,
+                                    body,
+                                    track,
+                                    logical,
+                                    generation,
+                                    self.lyric_generation,
+                                )
+                            {
+                                self.media_timeline.optimistic_seek(ratio, now);
+                                self.expanded.home.position =
+                                    self.media_timeline.current_position(now);
+                                let _ = self.media_tx.send(MediaCommand::Seek {
+                                    app: self.media_app_id.clone(),
+                                    title: self.compact.media_title.clone(),
+                                    ratio,
+                                });
+                            }
+                        }
+                        if self.geom.expanded
+                            && self.isl_cfg.expand_mode == "hover"
+                            && !self.expanded.translate.editing
+                            && !self.expanded.knowledge_search_open
+                            && !local.hit_test(logical)
+                        {
+                            self.hover_leave_at = Some(now);
                         }
                         continue;
                     }
-                }
-                if let Some(drag) = self.tab_drag.as_mut() {
-                    if !left_down {
+                    if let Some(drag) = self.tab_drag.take() {
+                        // The pressed tab has already been selected. During its spring,
+                        // a different tab can move beneath the same screen coordinate.
+                        self.pointer_press = None;
                         if drag.active {
                             self.window.release_mouse_capture();
                             self.expanded.drag_tab = None;
                             self.expanded.drag_tab_lift = 0.0;
                             if self.expanded.visible_tabs != drag.start_order {
-                                save_tab_order(&mut self.config, &self.config_path, &self.expanded.visible_tabs);
+                                save_tab_order(
+                                    &mut self.config,
+                                    &self.config_path,
+                                    &self.expanded.visible_tabs,
+                                );
                             }
                             self.dirty = true;
                         }
-                        self.tab_drag = None;
-                    } else if self.geom.expanded && self.expanded.visible_tabs.len() > 1 {
-                        if !drag.active && (screen.x - drag.press_x).abs() >= DRAG_SLOP * self.placement.dpi {
-                            drag.active = true;
-                            self.window.set_mouse_capture();
-                        }
-                        if drag.active {
-                            let zones = layout_expanded_hit_zones(
-                                body_bounds(&self.placement.to_client(&self.geom)),
-                                &self.expanded,
-                            );
-                            if let Some(idx) =
-                                self.expanded.visible_tabs.iter().position(|&k| k == drag.key)
-                                && let Some((_, cur_r)) = zones.tabs.get(idx)
-                                && let (Some((_, first_r)), Some((_, last_r))) =
-                                    (zones.tabs.first(), zones.tabs.last())
-                            {
-                                let lo = first_r.x - 6.0;
-                                let hi = (last_r.x + last_r.w - cur_r.w + 6.0).max(lo);
-                                let drag_x = (logical.x - drag.offset_x).clamp(lo, hi);
-                                let cx = drag_x + cur_r.w * 0.5;
-                                if idx > 0 && cx < zones.tabs[idx - 1].1.center().x {
-                                    self.expanded.visible_tabs.swap(idx, idx - 1);
-                                } else if idx + 1 < zones.tabs.len()
-                                    && cx > zones.tabs[idx + 1].1.center().x
-                                {
-                                    self.expanded.visible_tabs.swap(idx, idx + 1);
-                                }
-                                self.expanded.drag_tab = Some(drag.key);
-                                self.expanded.drag_tab_x = drag_x;
-                                self.expanded.drag_tab_lift = 1.0;
-                                self.dirty = true;
-                            }
-                            continue;
-                        }
+                        continue;
                     }
-                }
-                if !left_down && self.geom.mode != IslandMode::Dragging && !self.compact.play_pressed {
-                    self.pointer_press = None;
-                    if std::mem::take(&mut self.compact.pet_pressed) {
+                    let Some(press) = self.pointer_press.take() else {
+                        continue;
+                    };
+                    if !self.geom.expanded && self.geom.mode != IslandMode::Dragging {
+                        self.window.release_mouse_capture();
+                    }
+                    if self.compact.play_pressed {
+                        self.compact.play_pressed = false;
+                        self.dirty = true;
+                    }
+                    let was_pet_pressed = std::mem::take(&mut self.compact.pet_pressed);
+                    if was_pet_pressed {
                         self.dirty = true;
                     }
                     if self.expanded.home.pressed.take().is_some() {
                         self.dirty = true;
                     }
-                }
-                if self.pointer_press.is_none() && self.geom.expanded {
-                    let body = body_bounds(&self.placement.to_client(&self.geom));
-                    let logical = self.expanded.layout_point(body, logical);
-                    let zones = layout_expanded_hit_zones(body, &self.expanded);
-                    let home_hover = zones
-                        .home
-                        .and_then(|home| home.hit(logical, &self.expanded.home));
-                    if home_hover != self.expanded.home.hover {
-                        self.expanded.home.hover = home_hover;
-                        self.dirty = true;
-                    }
-                    let over_media = zones
-                        .home
-                        .is_some_and(|home| HomeLayout::contains(home.media, logical));
-                    self.cover_hover.to(if over_media { 1.0 } else { 0.0 }, None, None);
-                    let weather_hover = zones.hit_weather(logical);
-                    if weather_hover != self.expanded.m4.weather_hover {
-                        self.expanded.m4.weather_hover = weather_hover;
-                        self.dirty = true;
-                    }
-                    let clip_hover = zones.hit_clipboard_target(logical);
-                    if clip_hover != self.expanded.clipboard_hover {
-                        self.expanded.clipboard_hover = clip_hover;
-                        self.dirty = true;
-                    }
-                    let hover = zones.hit_tab(logical);
-                    if hover != self.expanded.hover_tab {
-                        self.expanded.hover_tab = hover;
-                        self.dirty = true;
-                    }
-                    // Movement inside a single button does not change its
-                    // appearance. Invalidate only on a target boundary.
-                    if self.expanded.hover_pos != Some(logical) || self.expanded.pointer_down != left_down {
-                        let hovered = |p: PointF| (
-                            (
-                                zones.hit_settings(p),
-                                zones.hit_onboarding_skip(p),
-                                zones.hit_onboarding_next(p),
-                                zones.hit_search(p),
-                                zones.hit_knowledge_search_clear(p),
-                                zones.hit_message(p),
-                                zones.hit_message_action(p),
-                                zones.hit_knowledge_filter(p),
-                                zones.hit_knowledge_card(p),
-                                (
-                                    zones.hit_translate_src_lang(p),
-                                    zones.hit_translate_swap(p),
-                                    zones.hit_translate_dst_lang(p),
-                                    zones.hit_translate_engine(p),
-                                    zones.hit_translate_submit(p),
-                                    zones.hit_translate_source(p),
-                                    zones.hit_translate_clipboard(p),
-                                    zones.hit_translate_copy(p),
-                                ),
-                            ),
-                            (
-                                zones.hit_stocks(p),
-                                zones.hit_stock_subtab(p),
-                                zones.hit_stock_action(p),
-                                zones.hit_stock_research_report(p),
-                                zones.hit_control(p, &self.expanded.m4),
-                                zones.hit_volume_ratio(p).is_some(),
-                                zones.hit_clash_mode(p),
-                                zones.hit_media_prev(p),
-                                zones.hit_media_play(p),
-                                zones.hit_media_next(p),
-                                zones.hit_media_timeline(p).is_some(),
-                                (
-                                    zones.hit_plugin_button(p),
-                                    zones.hit_plugin_slider(p).is_some(),
-                                ),
-                            ),
+                    if self.geom.mode == IslandMode::Dragging {
+                        self.window.release_mouse_capture();
+                        self.placement.drag_to(&mut self.geom, screen, press.offset);
+                        self.placement.finish_drag(
+                            &mut self.geom,
+                            &mut self.config,
+                            &self.config_path,
                         );
-                        self.dirty |= self.expanded.pointer_down != left_down
-                            || self.expanded.hover_pos.is_none_or(|old| hovered(old) != hovered(logical));
-                        self.expanded.hover_pos = Some(logical);
-                        self.expanded.pointer_down = left_down;
-                    }
-                } else if self.pointer_press.is_none()
-                    && self.hover_expand
-                    && !self.minimized_for_maximize
-                    && self.isl_cfg.expand_mode == "hover"
-                    && self.geom.mode == IslandMode::Anchored
-                    && self.geom.hit_test(self.placement.client_to_display(logical))
-                {
-                    let local=self.placement.to_client(&self.geom);
-                    update_compact_hover(&mut self.compact,&local,logical,&mut self.hover_enter_at,now);
-                }
-            }
-            WinEvent::MouseUp {
-                button: MouseButton::Left,
-                logical,
-                screen,
-            } => {
-                if std::mem::take(&mut self.expanded.pointer_down) {
-                    self.dirty = true;
-                }
-                if let Some(slider) = self.active_slider.take() {
-                    self.pointer_press = None;
-                    self.window.release_mouse_capture();
-                    let local = self.placement.to_client(&self.geom);
-                    if let crate::frame_loop::ActiveSlider::MediaSeek { track, generation } = slider {
-                        self.expanded.home.seek_preview = None;
-                        self.expanded.home.pressed = None;
-                        self.expanded.home.hover = None;
                         self.dirty = true;
-                        let body = body_bounds(&local);
-                        if self.geom.expanded && !self.fs_hidden
-                            && let Some(ratio) = seek_ratio(&self.expanded, body, track, logical, generation, self.lyric_generation)
+                        continue;
+                    }
+                    let mut local = self.placement.to_client(&self.geom);
+                    // A click that began on the rim still counts if the animated
+                    // rim pulled back while the button was held.
+                    if !self.geom.expanded && !local.hit_test(logical) {
+                        local.poke.snap(0.);
+                    }
+                    let foreground = IslandWindow::foreground_window();
+                    if (!press.compact_play()
+                        && !press.no_drag
+                        && !press.is_click(screen, foreground))
+                        || press.foreground != foreground
+                        || !local.hit_test(logical)
+                    {
+                        continue;
+                    }
+                    let logical = if self.geom.expanded {
+                        self.expanded.layout_point(body_bounds(&local), logical)
+                    } else {
+                        logical
+                    };
+                    let release = if self.minimized_for_maximize
+                        && !self.show_normal_compact
+                        && !self.geom.expanded
+                    {
+                        None
+                    } else {
+                        play_target(&local, &self.expanded, &self.compact, logical)
+                    };
+                    if press.play.is_some() {
+                        if let Some((app, title)) = press.play_command(
+                            release,
+                            &self.media_app_id,
+                            &self.compact.media_title,
+                        ) {
+                            self.request_playback(app, title, now);
+                        }
+                        continue;
+                    }
+                    if release.is_none() {
+                        if self.geom.expanded {
+                            let bb = body_bounds(&local);
+                            let zones = layout_expanded_hit_zones(bb, &self.expanded);
+                            self.handle_expanded_click(&zones, logical, now);
+                        } else if self.compact.mode == CompactViewMode::Activity
+                            && self.pending_update.is_some()
+                            && !self.update_installing
+                            && self.activity_open_path.is_none()
                         {
-                            self.media_timeline.optimistic_seek(ratio, now);
-                            self.expanded.home.position = self.media_timeline.current_position(now);
-                            let _ = self.media_tx.send(MediaCommand::Seek {
-                                app: self.media_app_id.clone(),
-                                title: self.compact.media_title.clone(),
-                                ratio,
-                            });
+                            self.start_pending_update(now);
+                        } else if self.compact.mode == CompactViewMode::Activity
+                            && let Some(path) = self.activity_open_path.take()
+                        {
+                            let _ = launch_app(&path.to_string_lossy());
+                            self.activity_until = None;
+                            self.dirty = true;
+                        } else if self.minimized_for_maximize && !self.show_normal_compact {
+                            self.show_normal_compact = true;
+                            self.dirty = true;
+                        } else if was_pet_pressed
+                            && self
+                                .compact
+                                .in_pet_zone(body_bounds(&local), local.edge, logical)
+                        {
+                            self.pet.tap(now);
+                            self.rotation_elapsed = Duration::ZERO;
+                            self.dirty = true;
+                        } else if self.isl_cfg.expand_mode != "never"
+                            && !self
+                                .compact
+                                .in_play_zone(body_bounds(&local), local.edge, logical)
+                            && !self
+                                .compact
+                                .in_pet_zone(body_bounds(&local), local.edge, logical)
+                        {
+                            self.geom.set_expanded(
+                                true,
+                                page_content_height(&self.expanded) * self.scale,
+                            );
+                            self.dirty = true;
                         }
                     }
-                    if self.geom.expanded
-                        && self.isl_cfg.expand_mode == "hover"
-                        && !self.expanded.translate.editing
-                        && !self.expanded.knowledge_search_open
-                        && !local.hit_test(logical)
-                    {
-                        self.hover_leave_at = Some(now);
-                    }
-                    continue;
                 }
-                if let Some(drag) = self.tab_drag.take() {
-                    // The pressed tab has already been selected. During its spring,
-                    // a different tab can move beneath the same screen coordinate.
-                    self.pointer_press = None;
-                    if drag.active {
+                WinEvent::CancelPointer => {
+                    self.dirty |= self.expanded.home.seek_preview.take().is_some();
+                    self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
+                    if self.active_slider.take().is_some() {
+                        self.window.release_mouse_capture();
+                    }
+                    if let Some(drag) = self.tab_drag.take()
+                        && drag.active
+                    {
                         self.window.release_mouse_capture();
                         self.expanded.drag_tab = None;
                         self.expanded.drag_tab_lift = 0.0;
                         if self.expanded.visible_tabs != drag.start_order {
-                            save_tab_order(&mut self.config, &self.config_path, &self.expanded.visible_tabs);
+                            save_tab_order(
+                                &mut self.config,
+                                &self.config_path,
+                                &self.expanded.visible_tabs,
+                            );
                         }
                         self.dirty = true;
                     }
-                    continue;
-                }
-                let Some(press) = self.pointer_press.take() else {
-                    continue;
-                };
-                if !self.geom.expanded && self.geom.mode != IslandMode::Dragging {
-                    self.window.release_mouse_capture();
-                }
-                if self.compact.play_pressed {
-                    self.compact.play_pressed=false;
-                    self.dirty=true;
-                }
-                let was_pet_pressed = std::mem::take(&mut self.compact.pet_pressed);
-                if was_pet_pressed {
-                    self.dirty = true;
-                }
-                if self.expanded.home.pressed.take().is_some() {
-                    self.dirty = true;
-                }
-                if self.geom.mode == IslandMode::Dragging {
-                    self.window.release_mouse_capture();
-                    self.placement.drag_to(&mut self.geom, screen, press.offset);
-                    self.placement.finish_drag(&mut self.geom, &mut self.config, &self.config_path);
-                    self.dirty = true;
-                    continue;
-                }
-                let mut local = self.placement.to_client(&self.geom);
-                // A click that began on the rim still counts if the animated
-                // rim pulled back while the button was held.
-                if !self.geom.expanded && !local.hit_test(logical) {
-                    local.poke.snap(0.);
-                }
-                let foreground = IslandWindow::foreground_window();
-                if (!press.compact_play() && !press.no_drag && !press.is_click(screen, foreground))
-                    || press.foreground != foreground
-                    || !local.hit_test(logical)
-                {
-                    continue;
-                }
-                let logical = if self.geom.expanded {
-                    self.expanded.layout_point(body_bounds(&local), logical)
-                } else {
-                    logical
-                };
-                let release = if self.minimized_for_maximize
-                    && !self.show_normal_compact
-                    && !self.geom.expanded
-                {
-                    None
-                } else {
-                    play_target(&local, &self.expanded, &self.compact, logical)
-                };
-                if press.play.is_some() {
-                    if let Some((app, title)) =
-                        press.play_command(release, &self.media_app_id, &self.compact.media_title)
-                    {
-                        self.request_playback(app, title, now);
+                    self.dirty |= std::mem::take(&mut self.compact.play_pressed);
+                    self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
+                    self.pointer_press = None;
+                    self.hover_enter_at = None;
+                    if self.expanded.home.pressed.take().is_some() {
+                        self.dirty = true;
                     }
-                    continue;
-                }
-                if release.is_none() {
-                    if self.geom.expanded {
-                        let bb = body_bounds(&local);
-                        let zones = layout_expanded_hit_zones(bb, &self.expanded);
-                        self.handle_expanded_click(&zones, logical, now);
-                    } else if self.compact.mode == CompactViewMode::Activity
-                        && self.pending_update.is_some()
-                        && !self.update_installing
-                        && self.activity_open_path.is_none()
-                    {
-                        self.start_pending_update(now);
-                    } else if self.compact.mode == CompactViewMode::Activity
-                        && let Some(path) = self.activity_open_path.take()
-                    {
-                        let _ = launch_app(&path.to_string_lossy());
-                        self.activity_until = None;
-                        self.dirty = true;
-                    } else if self.minimized_for_maximize && !self.show_normal_compact {
-                        self.show_normal_compact = true;
-                        self.dirty = true;
-                    } else if was_pet_pressed
-                        && self.compact.in_pet_zone(body_bounds(&local), local.edge, logical)
-                    {
-                        self.pet.tap(now);
-                        self.rotation_elapsed = Duration::ZERO;
-                        self.dirty = true;
-                    } else if self.isl_cfg.expand_mode != "never"
-                        && !self.compact.in_play_zone(body_bounds(&local), local.edge, logical)
-                        && !self.compact.in_pet_zone(body_bounds(&local), local.edge, logical)
-                    {
-                        self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
+                    if self.geom.mode == IslandMode::Dragging {
+                        self.placement.finish_drag(
+                            &mut self.geom,
+                            &mut self.config,
+                            &self.config_path,
+                        );
                         self.dirty = true;
                     }
                 }
-            }
-            WinEvent::CancelPointer => {
-                self.dirty |= self.expanded.home.seek_preview.take().is_some();
-                self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
-                if self.active_slider.take().is_some() {
-                    self.window.release_mouse_capture();
+                WinEvent::MouseLeave => {
+                    self.dirty |= std::mem::take(&mut self.compact.play_hover);
+                    self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
+                    self.dirty |= self.expanded.hover_tab.take().is_some();
+                    self.dirty |= self.expanded.hover_pos.take().is_some();
+                    self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
+                    self.dirty |= self.expanded.m4.weather_hover.take().is_some();
+                    self.dirty |= self.expanded.clipboard_hover.take().is_some();
+                    self.dirty |= self.expanded.home.hover.take().is_some();
+                    self.dirty |= self.expanded.home.pressed.take().is_some();
+                    self.cover_hover.to(0.0, None, None);
+                    self.hover_enter_at = None;
+                    if (self.geom.expanded
+                        || (self.minimized_for_maximize && self.show_normal_compact))
+                        && self.geom.mode != IslandMode::Dragging
+                        && !self.expanded.translate.editing
+                        && !self.expanded.knowledge_search_open
+                        && self.isl_cfg.expand_mode == "hover"
+                    {
+                        self.hover_leave_at = Some(now);
+                    }
                 }
-                if let Some(drag) = self.tab_drag.take()
-                    && drag.active
-                {
-                    self.window.release_mouse_capture();
-                    self.expanded.drag_tab = None;
-                    self.expanded.drag_tab_lift = 0.0;
-                    if self.expanded.visible_tabs != drag.start_order {
-                        save_tab_order(&mut self.config, &self.config_path, &self.expanded.visible_tabs);
+                WinEvent::ClockChanged => self.service_events.invalidate(now),
+                WinEvent::DisplayChanged => {
+                    self.service_events.invalidate(now);
+                    self.refresh_display_timing();
+                    if let Some(surface) = &mut self.composition {
+                        surface.adapter.schedule(now);
+                    }
+                    self.backdrop_needs_refresh = true;
+                    self.dirty = true;
+                }
+                WinEvent::DpiChanged { scale: new_dpi } => {
+                    self.service_events.invalidate(now);
+                    if self.geom.mode == IslandMode::Anchored {
+                        self.placement.dpi = new_dpi;
+                    }
+                    self.backdrop_needs_refresh = true;
+                    self.refresh_display_timing();
+                    if self.renderer.is_layered() {
+                        let (pw, ph) = self.window.physical_size();
+                        self.renderer.resize(pw, ph, new_dpi);
                     }
                     self.dirty = true;
                 }
-                self.dirty |= std::mem::take(&mut self.compact.play_pressed);
-                self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
-                self.pointer_press = None;
-                self.hover_enter_at = None;
-                if self.expanded.home.pressed.take().is_some() {
-                    self.dirty = true;
-                }
-                if self.geom.mode == IslandMode::Dragging {
-                    self.placement.finish_drag(&mut self.geom, &mut self.config, &self.config_path);
-                    self.dirty = true;
-                }
-            }
-            WinEvent::MouseLeave => {
-                self.dirty|=std::mem::take(&mut self.compact.play_hover);
-                self.dirty |= std::mem::take(&mut self.compact.pet_pressed);
-                self.dirty |= self.expanded.hover_tab.take().is_some();
-                self.dirty |= self.expanded.hover_pos.take().is_some();
-                self.dirty |= std::mem::take(&mut self.expanded.pointer_down);
-                self.dirty |= self.expanded.m4.weather_hover.take().is_some();
-                self.dirty |= self.expanded.clipboard_hover.take().is_some();
-                self.dirty |= self.expanded.home.hover.take().is_some();
-                self.dirty |= self.expanded.home.pressed.take().is_some();
-                self.cover_hover.to(0.0, None, None);
-                self.hover_enter_at = None;
-                if (self.geom.expanded || (self.minimized_for_maximize && self.show_normal_compact))
-                    && self.geom.mode != IslandMode::Dragging
-                    && !self.expanded.translate.editing
-                    && !self.expanded.knowledge_search_open
-                    && self.isl_cfg.expand_mode == "hover"
-                {
-                    self.hover_leave_at = Some(now);
-                }
-            }
-            WinEvent::ClockChanged => self.service_events.invalidate(now),
-            WinEvent::DisplayChanged => {
-                self.service_events.invalidate(now);
-                self.refresh_display_timing();
-                if let Some(surface) = &mut self.composition {
-                    surface.adapter.schedule(now);
-                }
-                self.backdrop_needs_refresh = true;
-                self.dirty = true;
-            }
-            WinEvent::DpiChanged { scale: new_dpi } => {
-                self.service_events.invalidate(now);
-                if self.geom.mode == IslandMode::Anchored {
-                    self.placement.dpi = new_dpi;
-                }
-                self.backdrop_needs_refresh = true;
-                self.refresh_display_timing();
-                if self.renderer.is_layered() {
-                    let (pw, ph) = self.window.physical_size();
-                    self.renderer.resize(pw, ph, new_dpi);
-                }
-                self.dirty = true;
-            }
-            WinEvent::ShellFlash { hwnd } => {
-                if !is_shell_flash_candidate(hwnd) {
-                    continue;
-                }
-                let exe = exe_name_of_hwnd(hwnd);
-                if let Some(app) = self.flash_processes.get(&exe) {
-                    let deduped = self.last_flash_by_kind
-                        .get(&app.kind)
-                        .is_some_and(|prev| now.duration_since(*prev) < Duration::from_secs(8));
-                    if !deduped {
-                        self.last_flash_by_kind.insert(app.kind.clone(), now);
-                        let ts = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs_f64();
-                        let _ = self.tx.send(AsyncMsg::Notifications(vec![NotificationItem {
-                            id: 0,
-                            kind: app.kind.clone(),
-                            name: app.name.clone(),
-                            sender: String::new(),
-                            body: String::new(),
-                            app_id: exe,
-                            timestamp: ts,
-                        }]));
+                WinEvent::ShellFlash { hwnd } => {
+                    if !is_shell_flash_candidate(hwnd) {
+                        continue;
+                    }
+                    let exe = exe_name_of_hwnd(hwnd);
+                    if let Some(app) = self.flash_processes.get(&exe) {
+                        let deduped = self
+                            .last_flash_by_kind
+                            .get(&app.kind)
+                            .is_some_and(|prev| now.duration_since(*prev) < Duration::from_secs(8));
+                        if !deduped {
+                            self.last_flash_by_kind.insert(app.kind.clone(), now);
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs_f64();
+                            let _ = self.tx.send(AsyncMsg::Notifications(vec![NotificationItem {
+                                id: 0,
+                                kind: app.kind.clone(),
+                                name: app.name.clone(),
+                                sender: String::new(),
+                                body: String::new(),
+                                app_id: exe,
+                                timestamp: ts,
+                            }]));
+                        }
                     }
                 }
-            }
-            WinEvent::PowerChanged => {
-                if self.config.get_bool("system.hardware_capsules").unwrap_or(true)
-                    && let Some(power) = wisland_win32::query_power_status()
-                {
-                    let prev = self.last_power;
-                    self.last_power = Some(power);
-                    let pct = power.percent;
-                    let sub = pct.map_or_else(String::new, |v| format!("{v}%"));
-                    let progress = pct.map(|v| v as f32 / 100.0);
-                    let ac_changed = prev.is_some_and(|p| p.ac_online != power.ac_online);
-                    if power.ac_online || pct.is_some_and(|v| v > 25) {
-                        self.low_battery_notified = false;
-                    }
-                    if ac_changed {
-                        let (title, accent, dur_ms) = if power.ac_online {
-                            let label = if pct == Some(100) { "已充满" } else { "正在充电" };
-                            let green = wisland_core::theme::Rgba::rgb(0x30d158);
-                            self.breath_color = green;
-                            self.breath_until = Some(now + Duration::from_millis(2400));
-                            self.geom.breath_alpha.to(1.0, None, None);
-                            (label, green, 3200)
-                        } else {
-                            let col = if pct.is_some_and(|v| v <= 20) {
-                                wisland_core::theme::Rgba::rgb(0xff9f0a)
+                WinEvent::PowerChanged => {
+                    if self
+                        .config
+                        .get_bool("system.hardware_capsules")
+                        .unwrap_or(true)
+                        && let Some(power) = wisland_win32::query_power_status()
+                    {
+                        let prev = self.last_power;
+                        self.last_power = Some(power);
+                        let pct = power.percent;
+                        let sub = pct.map_or_else(String::new, |v| format!("{v}%"));
+                        let progress = pct.map(|v| v as f32 / 100.0);
+                        let ac_changed = prev.is_some_and(|p| p.ac_online != power.ac_online);
+                        if power.ac_online || pct.is_some_and(|v| v > 25) {
+                            self.low_battery_notified = false;
+                        }
+                        if ac_changed {
+                            let (title, accent, dur_ms) = if power.ac_online {
+                                let label = if pct == Some(100) {
+                                    "已充满"
+                                } else {
+                                    "正在充电"
+                                };
+                                let green = wisland_core::theme::Rgba::rgb(0x30d158);
+                                self.breath_color = green;
+                                self.breath_until = Some(now + Duration::from_millis(2400));
+                                self.geom.breath_alpha.to(1.0, None, None);
+                                (label, green, 3200)
                             } else {
-                                self.theme.palette().on
+                                let col = if pct.is_some_and(|v| v <= 20) {
+                                    wisland_core::theme::Rgba::rgb(0xff9f0a)
+                                } else {
+                                    self.theme.palette().on
+                                };
+                                ("使用电池", col, 2600)
                             };
-                            ("使用电池", col, 2600)
+                            self.compact.activity = Some(wisland_render::ActivityBanner {
+                                glyph: wisland_core::theme::Glyphs::BOLT,
+                                title: title.into(),
+                                sub,
+                                accent: Some(accent),
+                                progress,
+                            });
+                            self.activity_until = Some(now + Duration::from_millis(dur_ms));
+                            self.dirty = true;
+                        } else if !power.ac_online
+                            && pct.is_some_and(|v| v <= 20)
+                            && !self.low_battery_notified
+                        {
+                            self.low_battery_notified = true;
+                            let warn_col = wisland_core::theme::Rgba::rgb(0xff453a);
+                            self.breath_color = warn_col;
+                            self.breath_until = Some(now + Duration::from_millis(3200));
+                            self.geom.breath_alpha.to(1.0, None, None);
+                            self.compact.activity = Some(wisland_render::ActivityBanner {
+                                glyph: wisland_core::theme::Glyphs::BOLT,
+                                title: "电量偏低".into(),
+                                sub,
+                                accent: Some(warn_col),
+                                progress,
+                            });
+                            self.activity_until = Some(now + Duration::from_millis(4500));
+                            self.dirty = true;
+                        }
+                    }
+                }
+                WinEvent::DeviceChanged { arrived, bluetooth } => {
+                    let debounced = self
+                        .last_device_event
+                        .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(1800));
+                    if !debounced
+                        && self
+                            .config
+                            .get_bool("system.hardware_capsules")
+                            .unwrap_or(true)
+                    {
+                        self.last_device_event = Some(now);
+                        let kind = if bluetooth {
+                            "蓝牙设备"
+                        } else {
+                            "USB 外设"
                         };
                         self.compact.activity = Some(wisland_render::ActivityBanner {
-                            glyph: wisland_core::theme::Glyphs::BOLT,
-                            title: title.into(),
-                            sub,
-                            accent: Some(accent),
-                            progress,
+                            glyph: if bluetooth {
+                                wisland_core::theme::Glyphs::BT
+                            } else {
+                                wisland_core::theme::Glyphs::OPEN
+                            },
+                            title: format!("{kind}{}", if arrived { "已连接" } else { "已断开" }),
+                            sub: String::new(),
+                            accent: Some(if arrived {
+                                wisland_core::theme::Rgba::rgb(0x30d158)
+                            } else {
+                                self.theme.palette().on
+                            }),
+                            progress: None,
                         });
-                        self.activity_until = Some(now + Duration::from_millis(dur_ms));
-                        self.dirty = true;
-                    } else if !power.ac_online
-                        && pct.is_some_and(|v| v <= 20)
-                        && !self.low_battery_notified
-                    {
-                        self.low_battery_notified = true;
-                        let warn_col = wisland_core::theme::Rgba::rgb(0xff453a);
-                        self.breath_color = warn_col;
-                        self.breath_until = Some(now + Duration::from_millis(3200));
-                        self.geom.breath_alpha.to(1.0, None, None);
-                        self.compact.activity = Some(wisland_render::ActivityBanner {
-                            glyph: wisland_core::theme::Glyphs::BOLT,
-                            title: "电量偏低".into(),
-                            sub,
-                            accent: Some(warn_col),
-                            progress,
-                        });
-                        self.activity_until = Some(now + Duration::from_millis(4500));
+                        self.activity_until = Some(now + Duration::from_millis(2400));
                         self.dirty = true;
                     }
                 }
-            }
-            WinEvent::DeviceChanged { arrived, bluetooth } => {
-                let debounced = self
-                    .last_device_event
-                    .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(1800));
-                if !debounced
-                    && self.config.get_bool("system.hardware_capsules").unwrap_or(true)
-                {
-                    self.last_device_event = Some(now);
-                    let kind = if bluetooth { "蓝牙设备" } else { "USB 外设" };
-                    self.compact.activity = Some(wisland_render::ActivityBanner {
-                        glyph: if bluetooth {
-                            wisland_core::theme::Glyphs::BT
-                        } else {
-                            wisland_core::theme::Glyphs::OPEN
-                        },
-                        title: format!("{kind}{}", if arrived { "已连接" } else { "已断开" }),
-                        sub: String::new(),
-                        accent: Some(if arrived {
-                            wisland_core::theme::Rgba::rgb(0x30d158)
-                        } else {
-                            self.theme.palette().on
-                        }),
-                        progress: None,
-                    });
-                    self.activity_until = Some(now + Duration::from_millis(2400));
+                WinEvent::Wake => {
+                    if self.fs_hidden {
+                        self.window.show();
+                        self.fs_hidden = false;
+                    }
+                    self.show_normal_compact = true;
+                    if self.passthrough {
+                        self.passthrough = false;
+                        self.window.set_passthrough(false);
+                        self.expanded.home.passthrough = false;
+                        self.config
+                            .set("island.passthrough", serde_json::Value::Bool(false));
+                        let _ = self.config.save(&self.config_path);
+                    }
+                    self.hover_enter_at = None;
+                    self.hover_leave_at = None;
+                    self.geom
+                        .set_expanded(true, page_content_height(&self.expanded) * self.scale);
                     self.dirty = true;
                 }
-            }
-            WinEvent::Wake => {
-                if self.fs_hidden {
-                    self.window.show();
-                    self.fs_hidden = false;
+                WinEvent::ImePreedit(preedit) if self.expanded.knowledge_search_open => {
+                    if !preedit.is_empty() && self.expanded.knowledge_search_select_all {
+                        self.expanded.knowledge_query.clear();
+                        self.expanded.knowledge_search_select_all = false;
+                    }
+                    self.expanded.knowledge_ime_preedit = preedit;
+                    self.dirty = true;
                 }
-                self.show_normal_compact = true;
-                if self.passthrough {
-                    self.passthrough = false;
-                    self.window.set_passthrough(false);
-                    self.expanded.home.passthrough = false;
-                    self.config.set("island.passthrough", serde_json::Value::Bool(false));
-                    let _ = self.config.save(&self.config_path);
+                WinEvent::ImePreedit(preedit) if self.expanded.translate.editing => {
+                    if !preedit.is_empty() && self.expanded.translate.select_all {
+                        self.expanded.translate.source_text.clear();
+                        self.expanded.translate.select_all = false;
+                    }
+                    self.expanded.translate.ime_preedit = preedit;
+                    self.dirty = true;
                 }
-                self.hover_enter_at = None;
-                self.hover_leave_at = None;
-                self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
-                self.dirty = true;
-            }
-            WinEvent::ImePreedit(preedit) if self.expanded.knowledge_search_open => {
-                if !preedit.is_empty() && self.expanded.knowledge_search_select_all {
-                    self.expanded.knowledge_query.clear();
+                WinEvent::TextInput(unit) if self.expanded.knowledge_search_open => {
+                    self.handle_knowledge_search_char(unit);
+                }
+                WinEvent::Escape if self.expanded.knowledge_search_open => {
+                    self.expanded.knowledge_search_open = false;
                     self.expanded.knowledge_search_select_all = false;
+                    self.expanded.knowledge_ime_preedit.clear();
+                    self.window.set_text_focus(false);
+                    self.dirty = true;
                 }
-                self.expanded.knowledge_ime_preedit = preedit;
-                self.dirty = true;
-            }
-            WinEvent::ImePreedit(preedit) if self.expanded.translate.editing => {
-                if !preedit.is_empty() && self.expanded.translate.select_all {
-                    self.expanded.translate.source_text.clear();
+                WinEvent::TextInput(unit) if self.expanded.translate.editing => {
+                    self.handle_translate_char(unit);
+                }
+                WinEvent::Escape if self.expanded.translate.editing => {
+                    self.expanded.translate.editing = false;
                     self.expanded.translate.select_all = false;
+                    self.expanded.translate.ime_preedit.clear();
+                    self.window.set_text_focus(false);
+                    self.dirty = true;
                 }
-                self.expanded.translate.ime_preedit = preedit;
-                self.dirty = true;
+                _ => {}
             }
-            WinEvent::TextInput(unit) if self.expanded.knowledge_search_open => {
-                self.handle_knowledge_search_char(unit);
-            }
-            WinEvent::Escape if self.expanded.knowledge_search_open => {
-                self.expanded.knowledge_search_open = false;
-                self.expanded.knowledge_search_select_all = false;
-                self.expanded.knowledge_ime_preedit.clear();
-                self.window.set_text_focus(false);
-                self.dirty = true;
-            }
-            WinEvent::TextInput(unit) if self.expanded.translate.editing => {
-                self.handle_translate_char(unit);
-            }
-            WinEvent::Escape if self.expanded.translate.editing => {
-                self.expanded.translate.editing = false;
-                self.expanded.translate.select_all = false;
-                self.expanded.translate.ime_preedit.clear();
-                self.window.set_text_focus(false);
-                self.dirty = true;
-            }
-            _ => {}
         }
-    }
-
     }
 }

@@ -20,7 +20,9 @@ pub fn temperature(value: f64) -> String {
 
 #[test]
 fn temperature_rounds_without_negative_zero() {
-    for value in [-0.5, -0.3, 0., 0.3] { assert_eq!(temperature(value), "0°"); }
+    for value in [-0.5, -0.3, 0., 0.3] {
+        assert_eq!(temperature(value), "0°");
+    }
     assert_eq!(temperature(-0.6), "-1°");
 }
 

@@ -37,9 +37,9 @@ impl CloudPlayback {
 
     /// True when the player is likely in the opposite state despite SMTC reporting `desired`.
     pub fn should_toggle_when_reported_matches(&mut self, desired: bool, now: Instant) -> bool {
-        let recently_sent_opposite = self
-            .last_command
-            .is_some_and(|(prev, at)| prev != desired && now.duration_since(at) < Duration::from_secs(5));
+        let recently_sent_opposite = self.last_command.is_some_and(|(prev, at)| {
+            prev != desired && now.duration_since(at) < Duration::from_secs(5)
+        });
         if recently_sent_opposite {
             return true;
         }
@@ -148,17 +148,8 @@ mod tests {
         let mut cloud = CloudPlayback::default();
         assert!(!cloud.should_toggle_when_reported_matches(false, start));
         cloud.record_command(false, start);
-        assert!(cloud.should_toggle_when_reported_matches(
-            true,
-            start + Duration::from_secs(2)
-        ));
-        assert!(!cloud.should_toggle_when_reported_matches(
-            false,
-            start + Duration::from_secs(2)
-        ));
-        assert!(!cloud.should_toggle_when_reported_matches(
-            true,
-            start + Duration::from_secs(6)
-        ));
+        assert!(cloud.should_toggle_when_reported_matches(true, start + Duration::from_secs(2)));
+        assert!(!cloud.should_toggle_when_reported_matches(false, start + Duration::from_secs(2)));
+        assert!(!cloud.should_toggle_when_reported_matches(true, start + Duration::from_secs(6)));
     }
 }

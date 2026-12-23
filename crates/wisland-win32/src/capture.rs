@@ -114,8 +114,7 @@ pub fn capture_screen_region_for_window(
         resources.previous = SelectObject(resources.memory, resources.bitmap);
         // COLORONCOLOR is 5x-10x faster than HALFTONE on 1.7M-pixel screen DCs
         // and is visually identical after the 3-pass frosted-glass blur.
-        if resources.previous.is_invalid()
-            || SetStretchBltMode(resources.memory, COLORONCOLOR) == 0
+        if resources.previous.is_invalid() || SetStretchBltMode(resources.memory, COLORONCOLOR) == 0
         {
             return None;
         }

@@ -17,9 +17,7 @@ use wisland_win32::{
 use crate::knowledge_config::{self, KnowledgeMode};
 use crate::typography;
 
-use crate::{
-    HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID,
-};
+use crate::{HOTKEY_CLIPBOARD_ID, HOTKEY_KNOWLEDGE_ID, HOTKEY_TOGGLE_ID, HOTKEY_TRANSLATE_ID};
 
 const HOTKEYS: &[(&str, &str, i32)] = &[
     ("hotkeys.toggle", "展开 / 收起", HOTKEY_TOGGLE_ID),
@@ -112,7 +110,6 @@ const LOOK: &[Field] = &[
             ("high_performance", "独显高性能"),
         ]),
     ),
-
     ("island.exclude_from_capture", "防截屏", Bool),
     ("island.blur_fps", "背景刷新率（帧/秒）", Integer(2, 30)),
     (
@@ -158,7 +155,11 @@ const LOOK: &[Field] = &[
             ("music", "正在播放"),
         ]),
     ),
-    ("island.compact_cycle_durations", "各内容停留时间（秒）", Action),
+    (
+        "island.compact_cycle_durations",
+        "各内容停留时间（秒）",
+        Action,
+    ),
     ("island.pet_pack", "小形象表情包", Action),
     (
         "island.pet_fit",
@@ -578,8 +579,14 @@ fn build_category_rows(
 ) -> Vec<(SettingRowView, String)> {
     if selected == "about" {
         return vec![
-            (row("", "版本", view.version_label.clone(), false), String::new()),
-            (row("", "当前渲染器", view.gpu_label.clone(), false), String::new()),
+            (
+                row("", "版本", view.version_label.clone(), false),
+                String::new(),
+            ),
+            (
+                row("", "当前渲染器", view.gpu_label.clone(), false),
+                String::new(),
+            ),
             (
                 row(
                     "",
@@ -610,7 +617,10 @@ fn build_category_rows(
         install_row.description =
             "选择插件目录中的 manifest.json，验证后立即热加载到导航栏，无需重启。".into();
         install_row.control = SettingControl::Action;
-        out.push((install_row, "install 安装 导入 外部插件 rhai manifest".into()));
+        out.push((
+            install_row,
+            "install 安装 导入 外部插件 rhai manifest".into(),
+        ));
 
         let ext_count = view.plugins.iter().filter(|m| m.external).count();
         let mut uninstall_row = row(
@@ -620,8 +630,7 @@ fn build_category_rows(
             true,
         );
         uninstall_row.group = "外部插件管理".into();
-        uninstall_row.description =
-            "彻底删除已安装的外部插件目录并立即从导航栏移除。".into();
+        uninstall_row.description = "彻底删除已安装的外部插件目录并立即从导航栏移除。".into();
         uninstall_row.control = SettingControl::Action;
         out.push((uninstall_row, "uninstall remove 删除 卸载 外部插件".into()));
 
@@ -632,7 +641,12 @@ fn build_category_rows(
         reload_row.control = SettingControl::Action;
         out.push((reload_row, "reload 刷新 热重载 脚本".into()));
 
-        let mut open_dir = row("!open_plugins_dir", "打开 plugins 目录", "打开".into(), true);
+        let mut open_dir = row(
+            "!open_plugins_dir",
+            "打开 plugins 目录",
+            "打开".into(),
+            true,
+        );
         open_dir.group = "外部插件管理".into();
         open_dir.description = "在资源管理器中查看外部插件存放目录。".into();
         open_dir.control = SettingControl::Action;
@@ -646,7 +660,11 @@ fn build_category_rows(
         } else {
             for meta in &view.plugins {
                 let enabled = !hidden.iter().any(|h| h == meta.id);
-                let kind_tag = if meta.external { "外部插件" } else { "内置插件" };
+                let kind_tag = if meta.external {
+                    "外部插件"
+                } else {
+                    "内置插件"
+                };
                 let mut item = row(
                     &format!("!plugin_toggle:{}", meta.id),
                     &format!("{}  ({})", meta.name, meta.id),
@@ -666,9 +684,15 @@ fn build_category_rows(
                 out.push((item, extra));
             }
         }
-        let mut guide = row("!open_plugin_guide", "打开插件开发指南", "打开".into(), true);
+        let mut guide = row(
+            "!open_plugin_guide",
+            "打开插件开发指南",
+            "打开".into(),
+            true,
+        );
         guide.group = "开发者工具".into();
-        guide.description = "查看 docs/PLUGIN_DEV.md，了解如何编写热插拔 Rhai 插件或源码插件。".into();
+        guide.description =
+            "查看 docs/PLUGIN_DEV.md，了解如何编写热插拔 Rhai 插件或源码插件。".into();
         guide.control = SettingControl::Action;
         out.push((guide, "sdk plugin 二创 文档 开发指南 rhai".into()));
         return out;
@@ -864,9 +888,7 @@ fn description(key: &str) -> &'static str {
         "island.renderer" => {
             "自动模式优先 GPU 硬件加速；WARP / 软件渲染内存极低，但高分屏动画可能掉帧。"
         }
-        "island.gpu_preference" => {
-            "自动模式跟随桌面主显示显卡，可避免双显卡同时加载与跨卡拷贝。"
-        }
+        "island.gpu_preference" => "自动模式跟随桌面主显示显卡，可避免双显卡同时加载与跨卡拷贝。",
         "island.font_family" => "更改灵动岛字体，可预览或手动填写本机字体名称。",
         "island.font_color" => "更改灵动岛文字颜色。默认黑色在深色主题下自动反白。",
         "island.blur_fps" => "背景变化的采样频率。",
@@ -875,15 +897,29 @@ fn description(key: &str) -> &'static str {
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",
         "island.pet_pack" => "收起态和主页共用。可选内置原版表情、侧眸追视包或本地自定义表情包。",
         "island.pet_fit" => "自定义表情图片在灵动岛胶囊和主页卡片里的显示方式，默认拉伸铺满。",
-        "island.pet_cycle_s" => "多图表情包默认每 10 秒切换一张，点击也会立即换下一张；填 0 仅手动切换。",
-        "!pet_pack_manage" => "直接选图片制作新表情包、追加图片、导入 .wisp 追视包，或打开目录手动替换。",
-        "island.compact_cycle_items" => "勾选要在收起态自动轮播的视图；取消全部或只留 1 项即停止轮播。",
-        "island.compact_cycle_durations" => "分别设置每个轮播视图的停留秒数（1–600 秒），也可一键停用自动轮播。",
+        "island.pet_cycle_s" => {
+            "多图表情包默认每 10 秒切换一张，点击也会立即换下一张；填 0 仅手动切换。"
+        }
+        "!pet_pack_manage" => {
+            "直接选图片制作新表情包、追加图片、导入 .wisp 追视包，或打开目录手动替换。"
+        }
+        "island.compact_cycle_items" => {
+            "勾选要在收起态自动轮播的视图；取消全部或只留 1 项即停止轮播。"
+        }
+        "island.compact_cycle_durations" => {
+            "分别设置每个轮播视图的停留秒数（1–600 秒），也可一键停用自动轮播。"
+        }
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
-        "media.online_details" => "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。",
-        "media.bilibili_bridge" => "同步浏览器 B 站 CC/AI 字幕到灵动岛；无字幕的音乐视频自动清洗歌名匹配歌词。",
-        "media.bilibili_subtitle_mode" => "多轨字幕时的显示方式；单语最简洁美观，双语超宽时会自动平滑滚动。",
+        "media.online_details" => {
+            "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。"
+        }
+        "media.bilibili_bridge" => {
+            "同步浏览器 B 站 CC/AI 字幕到灵动岛；无字幕的音乐视频自动清洗歌名匹配歌词。"
+        }
+        "media.bilibili_subtitle_mode" => {
+            "多轨字幕时的显示方式；单语最简洁美观，双语超宽时会自动平滑滚动。"
+        }
         "!bilibili_bridge_setup" => "打开本地引导页一键安装油猴脚本并查看实时连接状态。",
         "media.lyrics_sources" => "按先后顺序尝试歌词源，可用 kugou、netease、lrclib 和 custom。",
         "media.priority" => "播放器同时播放时，优先显示列表里靠前的播放器。",
@@ -891,15 +927,21 @@ fn description(key: &str) -> &'static str {
         "notify.body_preview" => "选择可以在提醒中显示正文的来源。",
         "notify.popup.position" => "桌面弹窗从指定位置向内堆叠。",
         "stocks.watchlist" => "支持沪深京 A 股、港股及美股代码，每行一项。",
-        "stocks.research.api_url" => "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。",
+        "stocks.research.api_url" => {
+            "留空时由本机计算行情和分时指标。填写 TradingAgents HTTP 基址可获取多智能体研报。"
+        }
         "stocks.pct_alert" => "当天涨跌幅达到设定值时提醒，0 表示关闭。",
         "weather.api_key" => "留空使用无需密钥的 Open-Meteo。",
         "weather.city" => "未绑定收起态城市时显示这里设置的城市。",
         "weather.cities" => "可增删城市，也可选填纬度、经度。",
         "weather.pinned_city" => "绑定后，收起态持续显示这座城市的天气。",
-        "translate.engine" => "无需 API Key，自动模式优先走极速 Google，失败自动回退国内直连的 Bing 微软翻译与 MyMemory。",
+        "translate.engine" => {
+            "无需 API Key，自动模式优先走极速 Google，失败自动回退国内直连的 Bing 微软翻译与 MyMemory。"
+        }
         "translate.source_language" => "通常保持「自动检测」即可，也可在翻译页顶部一键切换。",
-        "translate.target_language" => "支持简体中文、英语、日语、韩语、法语、德语等 20 种常用语种。",
+        "translate.target_language" => {
+            "支持简体中文、英语、日语、韩语、法语、德语等 20 种常用语种。"
+        }
         "translate.smart_flip" => "源语言为自动检测时，输入中文自动翻英语，输入外文自动翻中文。",
         "clipboard.max" => "置顶记录不计入保留条数。",
         "launcher" => "添加应用、快捷方式或文件到主页启动器。",
@@ -1013,12 +1055,8 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
         ("island.pet_pack", _) => pet_pack_label(raw.as_str().unwrap_or("classic")),
         ("!pet_pack_manage", _) => "选择图片 / 打开目录".into(),
         ("island.compact_cycle_durations", _) => compact_cycle_durations_label(config),
-        ("translate.source_language", _) => {
-            language_label(raw.as_str().unwrap_or("auto"))
-        }
-        ("translate.target_language", _) => {
-            language_label(raw.as_str().unwrap_or("zh-CN"))
-        }
+        ("translate.source_language", _) => language_label(raw.as_str().unwrap_or("auto")),
+        ("translate.target_language", _) => language_label(raw.as_str().unwrap_or("zh-CN")),
         ("knowledge.mode", _) => {
             let m = knowledge_config::mode(config).as_str();
             KNOWLEDGE_MODES
@@ -1287,7 +1325,9 @@ pub fn edit(
             }
         }
         "island.font_family" => {
-            if let Some(name) = typography::choose_font(owner, cfg.get_str(key).unwrap_or_default())? {
+            if let Some(name) =
+                typography::choose_font(owner, cfg.get_str(key).unwrap_or_default())?
+            {
                 cfg.set(key, json!(name));
             }
         }
@@ -1377,7 +1417,9 @@ pub fn edit(
                 return Ok(());
             };
             if let Some(value) = field_value(owner, cfg, key, label, input)? {
-                if !crate::knowledge_setup::allow_change(owner,key,&value,cfg){return Ok(());}
+                if !crate::knowledge_setup::allow_change(owner, key, &value, cfg) {
+                    return Ok(());
+                }
                 knowledge_config::set_field(cfg, key, value);
                 if key == "island.expand_mode" {
                     cfg.set("island.pinned", json!(cfg.get_str(key) == Some("always")));
@@ -1455,20 +1497,16 @@ fn field_value(
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join("\r\n");
-            Ok(
-                prompt_list(owner.hwnd(), label, &initial).map(
-                    |value| {
-                        let mut seen = BTreeSet::new();
-                        json!(
-                            value
-                                .lines()
-                                .map(str::trim)
-                                .filter(|line| !line.is_empty() && seen.insert(*line))
-                                .collect::<Vec<_>>()
-                        )
-                    },
-                ),
-            )
+            Ok(prompt_list(owner.hwnd(), label, &initial).map(|value| {
+                let mut seen = BTreeSet::new();
+                json!(
+                    value
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty() && seen.insert(*line))
+                        .collect::<Vec<_>>()
+                )
+            }))
         }
         Json(array) => {
             let initial = if current.is_null() {
@@ -1485,8 +1523,7 @@ fn field_value(
             }
             Ok(Some(value))
         }
-        Secret => Ok(prompt_secret(owner.hwnd(), label)
-            .map(|value| json!(value.trim()))),
+        Secret => Ok(prompt_secret(owner.hwnd(), label).map(|value| json!(value.trim()))),
         Text | Integer(..) | Decimal(..) => {
             let initial = if current.is_number() {
                 current.to_string()
@@ -1560,8 +1597,10 @@ pub fn apply(
             let store = if let Some(store) = knowledge {
                 store
             } else {
-                temporary = wisland_knowledge::KnowledgeStore::open_queue(Path::new(crate::resources::KNOWLEDGE_DIR))
-                    .map_err(|error| format!("无法检查待上传的知识库队列：{error}"))?;
+                temporary = wisland_knowledge::KnowledgeStore::open_queue(Path::new(
+                    crate::resources::KNOWLEDGE_DIR,
+                ))
+                .map_err(|error| format!("无法检查待上传的知识库队列：{error}"))?;
                 &temporary
             };
             let mut written = false;
@@ -1883,14 +1922,8 @@ fn copy_images_into_pack(target_dir: &Path, files: &[String]) -> Result<usize, S
         if !src.is_file() || !wisland_render::pet_pack::is_supported_image_ext(src) {
             continue;
         }
-        let stem = src
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("expr");
-        let ext = src
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("png");
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("expr");
+        let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("png");
         let mut dest = target_dir.join(format!("{stem}.{ext}"));
         let mut suffix = 1u32;
         while dest.exists() {
@@ -1913,9 +1946,9 @@ fn manage_pet_packs(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String
         .trim()
         .to_owned();
     let packs = wisland_render::pet_pack::list_packs();
-    let current_is_image_pack = packs.iter().any(|p| {
-        p.id == current && p.kind == wisland_render::pet_pack::PetPackKind::Images
-    });
+    let current_is_image_pack = packs
+        .iter()
+        .any(|p| p.id == current && p.kind == wisland_render::pet_pack::PetPackKind::Images);
     let mut actions = vec![
         "从图片创建新表情包（支持多选）".to_owned(),
         "导入 .wisp 追视表情包".to_owned(),
@@ -1972,15 +2005,13 @@ fn manage_pet_packs(owner: &IslandWindow, cfg: &mut Config) -> Result<(), String
                 .and_then(|s| s.to_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("custom_gaze");
-            let Some(name_input) =
-                prompt_text(owner.hwnd(), "追视表情包名称", default_name, false)
+            let Some(name_input) = prompt_text(owner.hwnd(), "追视表情包名称", default_name, false)
             else {
                 return Ok(());
             };
             let name = validate_pack_name(&name_input)?;
             let target_dir = dir.join(&name);
-            std::fs::create_dir_all(&target_dir)
-                .map_err(|e| format!("无法创建表情包目录：{e}"))?;
+            std::fs::create_dir_all(&target_dir).map_err(|e| format!("无法创建表情包目录：{e}"))?;
             std::fs::copy(src, target_dir.join("gaze.wisp"))
                 .map_err(|e| format!("复制 .wisp 失败：{e}"))?;
             wisland_render::pet_pack::mark_dirty();
@@ -2133,12 +2164,19 @@ mod tests {
         let mut cfg = Config::default();
         cfg.set("stocks.research.api_token", json!("test-secret"));
         let mut view = SettingsViewState {
-            category_idx: SETTINGS_CATEGORIES.iter().position(|c| c.0 == "stocks").unwrap(),
+            category_idx: SETTINGS_CATEGORIES
+                .iter()
+                .position(|c| c.0 == "stocks")
+                .unwrap(),
             ..Default::default()
         };
         sync(None, &cfg, &mut view);
         let draft = Draft::new(&cfg);
-        for key in ["stocks.research.api_token", "stocks.watchlist", "stocks.alerts"] {
+        for key in [
+            "stocks.research.api_token",
+            "stocks.watchlist",
+            "stocks.alerts",
+        ] {
             let row = view.rows.iter().find(|r| r.key == key).unwrap();
             assert_eq!(row.control, SettingControl::Dialog);
             assert!(inline_text(key, &view, &draft).is_none());
@@ -2191,7 +2229,11 @@ mod tests {
         view.search = "WARP".into();
         sync(None, &cfg, &mut view);
         assert!(view.rows.iter().any(|r| r.key == "island.renderer"));
-        assert!(view.matched_categories.as_ref().is_some_and(|c| !c.is_empty()));
+        assert!(
+            view.matched_categories
+                .as_ref()
+                .is_some_and(|c| !c.is_empty())
+        );
 
         // Deep search matches plugin name & description.
         view.search = "饮水".into();

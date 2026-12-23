@@ -84,10 +84,10 @@ impl ClashClient {
         if let Some(ep) = endpoint
             && http_request(&ep.base_url, "GET", "/version", &ep.secret, None, 600)
                 .is_ok_and(|(status, _)| status < 500)
-            {
-                self.transport = Some(Transport::Http(ep));
-                return;
-            }
+        {
+            self.transport = Some(Transport::Http(ep));
+            return;
+        }
         let configured_pipe = read_pipe_config(config_dir);
         if let Some(pipe) = find_clash_pipe(configured_pipe.as_deref().unwrap_or("")) {
             self.transport = Some(Transport::Pipe { path: pipe, secret });
@@ -108,9 +108,14 @@ impl ClashClient {
         let transport = self.transport.clone()?;
         let body = payload.map(|v| serde_json::to_vec(v).unwrap_or_default());
         let resp = match &transport {
-            Transport::Http(ep) => {
-                http_request(&ep.base_url, method, path, &ep.secret, body.as_deref(), timeout_ms)
-            }
+            Transport::Http(ep) => http_request(
+                &ep.base_url,
+                method,
+                path,
+                &ep.secret,
+                body.as_deref(),
+                timeout_ms,
+            ),
             Transport::Pipe { path: pipe, secret } => {
                 pipe_request(pipe, method, path, secret, body.as_deref(), timeout_ms)
             }
@@ -171,20 +176,25 @@ impl ClashClient {
             self.last_totals = Some((now, up_total, down_total));
         }
 
-        let need_proxies = self.last_proxies_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        let need_proxies = self
+            .last_proxies_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
             || self.last_proxy_mode != mode;
-        if need_proxies
-            && let Some(data) = self.request(config_dir, "GET", "/proxies", None, 2000) {
-                let (group, node, nodes, delay) = parse_proxies(&data, &mode);
-                self.proxy_group = group;
-                self.proxy_node = node;
-                self.proxy_nodes = nodes;
-                self.proxy_delay = delay;
-                self.last_proxy_mode = mode.clone();
-                self.last_proxies_at = Some(now);
-            }
+        if need_proxies && let Some(data) = self.request(config_dir, "GET", "/proxies", None, 2000)
+        {
+            let (group, node, nodes, delay) = parse_proxies(&data, &mode);
+            self.proxy_group = group;
+            self.proxy_node = node;
+            self.proxy_nodes = nodes;
+            self.proxy_delay = delay;
+            self.last_proxy_mode = mode.clone();
+            self.last_proxies_at = Some(now);
+        }
 
-        if self.last_sub_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+        if self
+            .last_sub_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
             self.sub_quota = read_clash_subscription(config_dir);
             self.last_sub_at = Some(now);
         }
@@ -211,7 +221,13 @@ impl ClashClient {
             return false;
         }
         let ok = self
-            .request(config_dir, "PATCH", "/configs", Some(&json!({ "mode": mode })), 2000)
+            .request(
+                config_dir,
+                "PATCH",
+                "/configs",
+                Some(&json!({ "mode": mode })),
+                2000,
+            )
             .is_some();
         if ok {
             self.last_proxies_at = None;
@@ -236,7 +252,13 @@ impl ClashClient {
         }
         let path = format!("/proxies/{}", percent_encode(group));
         let ok = self
-            .request(config_dir, "PUT", &path, Some(&json!({ "name": node })), 2000)
+            .request(
+                config_dir,
+                "PUT",
+                &path,
+                Some(&json!({ "name": node })),
+                2000,
+            )
             .is_some();
         if ok {
             self.last_proxies_at = None;
@@ -346,11 +368,7 @@ fn parse_proxies(data: &Value, mode: &str) -> (String, String, Vec<String>, Opti
     (group, node, nodes, delay)
 }
 
-fn last_delay(
-    proxies: &serde_json::Map<String, Value>,
-    name: &str,
-    depth: u8,
-) -> Option<u32> {
+fn last_delay(proxies: &serde_json::Map<String, Value>, name: &str, depth: u8) -> Option<u32> {
     if name.is_empty() || depth >= 4 {
         return None;
     }
@@ -448,13 +466,11 @@ fn http_request(
         .trim_start_matches("http://")
         .trim_start_matches("https://")
         .trim_end_matches('/');
-    let addr: SocketAddr = host_port
-        .parse()
-        .or_else(|_| {
-            std::net::ToSocketAddrs::to_socket_addrs(&host_port)?
-                .next()
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad host"))
-        })?;
+    let addr: SocketAddr = host_port.parse().or_else(|_| {
+        std::net::ToSocketAddrs::to_socket_addrs(&host_port)?
+            .next()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad host"))
+    })?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(800)))?;
     let dur = Some(Duration::from_millis(timeout_ms));
     let _ = stream.set_read_timeout(dur);
@@ -484,14 +500,18 @@ fn pipe_request(
             }
             Err(err) if err.raw_os_error() == Some(231) => {
                 if Instant::now() >= deadline {
-                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "pipe busy"));
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "pipe busy",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(50 * (attempt + 1)));
             }
             Err(err) => return Err(err),
         }
     }
-    let mut file = file.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, "pipe busy"))?;
+    let mut file =
+        file.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, "pipe busy"))?;
     file.write_all(&req)?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 16384];
@@ -556,7 +576,10 @@ fn response_complete(buf: &[u8]) -> bool {
             return body.len() >= n;
         }
     }
-    let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1));
     matches!(status, Some("204" | "304"))
 }
 
@@ -564,7 +587,9 @@ fn parse_http_response(raw: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
     let pos = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete response"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete response")
+        })?;
     let head = String::from_utf8_lossy(&raw[..pos]);
     let status: u16 = head
         .lines()
@@ -662,15 +687,24 @@ fn parse_profiles_subscription(text: &str) -> (u64, u64) {
             if let Some(rest) = trimmed.strip_prefix("current:") {
                 current_uid = parse_uid(rest);
                 in_items = false;
-            } else { in_items = trimmed.starts_with("items:"); }
+            } else {
+                in_items = trimmed.starts_with("items:");
+            }
             continue;
         }
         if !in_items {
             continue;
         }
         if let Some(after_dash) = trimmed.strip_prefix('-') {
-            let uid = after_dash.trim().strip_prefix("uid:").map(parse_uid).unwrap_or_default();
-            items.push(Subscription { uid, ..Default::default() });
+            let uid = after_dash
+                .trim()
+                .strip_prefix("uid:")
+                .map(parse_uid)
+                .unwrap_or_default();
+            items.push(Subscription {
+                uid,
+                ..Default::default()
+            });
             in_extra = false;
             continue;
         }
@@ -688,7 +722,12 @@ fn parse_profiles_subscription(text: &str) -> (u64, u64) {
             if indent <= 2 {
                 in_extra = false;
             } else if let Some((k, v)) = trimmed.split_once(':') {
-                let num = v.trim().parse::<f64>().ok().filter(|n| *n >= 0.0).map(|n| n as u64);
+                let num = v
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| *n >= 0.0)
+                    .map(|n| n as u64);
                 match k.trim() {
                     "upload" => last.upload = num,
                     "download" => last.download = num,
@@ -805,7 +844,14 @@ pub fn write_sysproxy(enable: bool, port: u16) -> bool {
     let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
     let mut key: isize = 0;
     unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut key) != 0 {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut key,
+        ) != 0
+        {
             return false;
         }
         let val: u32 = u32::from(enable);

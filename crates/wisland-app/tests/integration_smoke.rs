@@ -276,7 +276,10 @@ fn end_to_end_workspace_smoke_with_temp_storage() {
         .unwrap()
         .to_path_buf();
     assert!(root.join("CUSTOM_BUILD").exists());
-    assert!(root.join("crates/wisland-knowledge-server/src/main.rs").is_file());
+    assert!(
+        root.join("crates/wisland-knowledge-server/src/main.rs")
+            .is_file()
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

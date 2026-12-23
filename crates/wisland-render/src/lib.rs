@@ -9,9 +9,9 @@ mod home_images;
 mod layered;
 pub use layered::blur_backdrop_in_place;
 mod home_view;
-mod paint;
 pub mod pages;
 pub mod pages_m4;
+mod paint;
 pub mod popup;
 pub mod settings_view;
 mod weather_view;
@@ -23,11 +23,11 @@ pub use compact::{
 pub use d2d::{
     GlassFrame, GpuPreference, LiquidGlassRenderer, RenderError, blur_backdrop, probe_adapter_name,
 };
-pub use home_images::{DecodedIcon, decode_launcher_icons};
 pub use expanded::{
     CardTone, ClipboardCardView, ClipboardTarget, ExpandedHitZones, ExpandedRenderState,
     KnowledgeCardView, PageKey, TranslatePageView, layout_expanded_hit_zones,
 };
+pub use home_images::{DecodedIcon, decode_launcher_icons};
 pub use home_view::{HomeLayout, HomeTarget, HomeView, LauncherTileView, PetFace, PetMood};
 pub use pages_m4::{
     ControlAction, ControlsLayout, FundWatchView, M4PagesData, MessageHistoryRow, StockRowView,
@@ -40,8 +40,8 @@ pub use settings_view::{
 };
 
 pub use weather_view::{
-    temperature as format_temperature,
     WeatherAction, WeatherCityView, WeatherDayView, WeatherHourView, WeatherPageView,
+    temperature as format_temperature,
 };
 
 #[cfg(test)]
@@ -172,10 +172,15 @@ mod tests {
             w: 640.0,
             h: 400.0,
         };
-        let state = ExpandedRenderState { active_tab: PageKey::Knowledge, ..Default::default() };
+        let state = ExpandedRenderState {
+            active_tab: PageKey::Knowledge,
+            ..Default::default()
+        };
         let zones = layout_expanded_hit_zones(body, &state);
         assert!(zones.search_btn.is_none());
-        let search = zones.knowledge_search_btn.expect("inline search button on knowledge filter row");
+        let search = zones
+            .knowledge_search_btn
+            .expect("inline search button on knowledge filter row");
         let (label, rect) = zones.knowledge_filters.last().unwrap();
         assert_eq!(*label, "回收站");
         assert!(rect.x + rect.w < search.x);
@@ -202,7 +207,10 @@ mod tests {
         let r1 = popup_slot_rect(work, PopupPosition::BottomRight, 1.0, 1);
         assert_eq!(r0.w, POPUP_CARD_W + POPUP_PAD_X * 2.0);
         assert_eq!(r0.h, POPUP_CARD_H + POPUP_PAD_Y * 2.0);
-        assert!(r1.y < r0.y, "second bottom popup should stack above the first");
+        assert!(
+            r1.y < r0.y,
+            "second bottom popup should stack above the first"
+        );
 
         let mut item = PopupItem::new("wechat".into(), "微信".into(), "你好".into());
         assert_eq!(item.opacity(), 0.0);

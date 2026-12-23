@@ -190,7 +190,8 @@ pub(super) fn layout_translate(
         });
     }
     let main_h = result_main_height(result, &state.translate);
-    let content_h = estimate_wrapped_height(&state.translate.result_text, (result.w - 28.0).max(40.0));
+    let content_h =
+        estimate_wrapped_height(&state.translate.result_text, (result.w - 28.0).max(40.0));
     zones.translate_result_max_scroll = (content_h - main_h).max(0.0);
 }
 
@@ -203,7 +204,13 @@ fn engine_dot_color(engine_id: &str) -> Rgba {
     }
 }
 
-fn stroke_rounded(ctx: &ID2D1DeviceContext, rect: RectF, radius: f32, color: D2D1_COLOR_F, width: f32) {
+fn stroke_rounded(
+    ctx: &ID2D1DeviceContext,
+    rect: RectF,
+    radius: f32,
+    color: D2D1_COLOR_F,
+    width: f32,
+) {
     if let Some(brush) = solid_brush(ctx, &color) {
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -310,7 +317,11 @@ pub(super) fn paint_translate_page(
         }
         draw_text_aligned(
             ctx,
-            if is_swap { &formats.body_medium } else { &formats.body_sub },
+            if is_swap {
+                &formats.body_medium
+            } else {
+                &formats.body_sub
+            },
             label,
             rect,
             if is_swap || hov { text1 } else { text2 },
@@ -369,7 +380,11 @@ pub(super) fn paint_translate_page(
     draw_text_aligned(
         ctx,
         &formats.body_sub,
-        if tr.busy { "翻译中…" } else { "翻译剪贴板" },
+        if tr.busy {
+            "翻译中…"
+        } else {
+            "翻译剪贴板"
+        },
         clip_btn,
         if clip_hov { text1 } else { text2 },
         DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -412,7 +427,12 @@ pub(super) fn paint_translate_page(
         RectF {
             x: src_r.x + 14.0,
             y: src_r.y + 8.0,
-            w: src_r.w - if zones.translate_submit_btn.is_some() { 86.0 } else { 28.0 },
+            w: src_r.w
+                - if zones.translate_submit_btn.is_some() {
+                    86.0
+                } else {
+                    28.0
+                },
             h: 16.0,
         },
         if tr.editing { text2 } else { text3 },
@@ -481,13 +501,20 @@ pub(super) fn paint_translate_page(
             src_display,
             src_clip,
             0.0,
-            if tr.source_text.is_empty() { text3 } else { text2 },
+            if tr.source_text.is_empty() {
+                text3
+            } else {
+                text2
+            },
         );
     }
 
     // Result card header: effective target + actual engine used
     let dst_meta = {
-        let tgt = tr.effective_target.as_deref().unwrap_or(&tr.target_lang_label);
+        let tgt = tr
+            .effective_target
+            .as_deref()
+            .unwrap_or(&tr.target_lang_label);
         match &tr.engine_used {
             Some(eng) if !tr.result_text.is_empty() => format!("译文 · {tgt} · {eng}"),
             _ => format!("译文 · {tgt}"),
@@ -540,7 +567,11 @@ pub(super) fn paint_translate_page(
         draw_text_aligned(
             ctx,
             &formats.label_sm,
-            if tr.copied { "✓ 已复制" } else { "复制译文" },
+            if tr.copied {
+                "✓ 已复制"
+            } else {
+                "复制译文"
+            },
             button,
             if tr.copied {
                 d2d_color(ok_green, alpha)
@@ -557,7 +588,9 @@ pub(super) fn paint_translate_page(
     let has_dict = !tr.dict_lines.is_empty();
     let body_top = dst_r.y + 34.0;
     let main_h = result_main_height(dst_r, tr);
-    let scroll_y = tr.result_scroll.clamp(0.0, zones.translate_result_max_scroll);
+    let scroll_y = tr
+        .result_scroll
+        .clamp(0.0, zones.translate_result_max_scroll);
 
     let dst_display = if tr.result_text.is_empty() {
         "译文将显示在这里（支持 130+ 语种与单词释义）"
@@ -575,7 +608,11 @@ pub(super) fn paint_translate_page(
             h: main_h,
         },
         scroll_y,
-        if tr.result_text.is_empty() { text3 } else { text1 },
+        if tr.result_text.is_empty() {
+            text3
+        } else {
+            text1
+        },
     );
 
     let mut cur_y = body_top + main_h;

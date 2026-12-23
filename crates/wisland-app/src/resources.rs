@@ -76,7 +76,10 @@ impl AppState<'_> {
         let should_open_knowledge = knowledge
             && (self.resources.knowledge.0.is_none()
                 || (self.knowledge_store.is_none()
-                    && self.resources.knowledge_retry_at.is_some_and(|at| now >= at)));
+                    && self
+                        .resources
+                        .knowledge_retry_at
+                        .is_some_and(|at| now >= at)));
         if should_open_knowledge {
             self.resources.knowledge_retry_at = None;
             // Opening SQLite can run migrations. Never block the expansion spring.
@@ -113,7 +116,11 @@ impl AppState<'_> {
         }
         // The displayed track lives independently of the service's lookup cache.
         let busy = self.compact.media_playing || self.lyrics_job.is_some();
-        if self.resources.lyrics.expired(now, busy, Duration::from_secs(60)) {
+        if self
+            .resources
+            .lyrics
+            .expired(now, busy, Duration::from_secs(60))
+        {
             self.lyrics_service = None;
         }
     }

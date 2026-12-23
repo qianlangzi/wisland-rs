@@ -88,7 +88,12 @@ fn online_details_respects_legacy_opt_out_and_independent_choice() {
     assert_eq!(cfg.get_bool("media.online_details"), Some(false));
     cfg.set("media.online_details", json!(true));
     cfg.save(&path).unwrap();
-    assert_eq!(Config::read(&path).unwrap().get_bool("media.online_details"), Some(true));
+    assert_eq!(
+        Config::read(&path)
+            .unwrap()
+            .get_bool("media.online_details"),
+        Some(true)
+    );
 }
 
 #[test]
@@ -104,7 +109,10 @@ fn config_recovers_from_missing_corrupt_and_non_object_json() {
         assert!(recovered.save(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
         recovered.replace_file(&path).unwrap();
-        assert_eq!(Config::read(&path).unwrap().get_str("island.theme"), Some("sky"));
+        assert_eq!(
+            Config::read(&path).unwrap().get_str("island.theme"),
+            Some("sky")
+        );
     }
     let mut config = Config::default();
     config.set("island.blur_fps", json!("fast"));
@@ -316,7 +324,12 @@ fn settle(island: &mut IslandGeometry) {
 
 #[test]
 fn drag_tracks_each_sample_and_release_still_animates() {
-    let bounds = RectF { x: -1920., y: -100., w: 1920., h: 1080. };
+    let bounds = RectF {
+        x: -1920.,
+        y: -100.,
+        w: 1920.,
+        h: 1080.,
+    };
     for motion in [MotionMode::Full, MotionMode::Standard, MotionMode::Quiet] {
         for hz in [30., 60., 90., 120., 144., 165., 240., 360.] {
             let mut island = IslandGeometry::new(bounds, Edge::Top, 0.5, 160., 36.);
@@ -346,9 +359,18 @@ fn drag_tracks_each_sample_and_release_still_animates() {
 
 #[test]
 fn hovering_compact_island_squashes_it_toward_its_edge_and_springs_back() {
-    let bounds = RectF { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 };
+    let bounds = RectF {
+        x: 0.0,
+        y: 0.0,
+        w: 1200.0,
+        h: 800.0,
+    };
     for edge in EDGES {
-        let (w, h) = if edge.is_horizontal() { (160.0, 36.0) } else { (50.0, 100.0) };
+        let (w, h) = if edge.is_horizontal() {
+            (160.0, 36.0)
+        } else {
+            (50.0, 100.0)
+        };
         let mut island = IslandGeometry::new(bounds, edge, 0.5, w, h);
         let line = edge.line(bounds);
         let extent = |island: &IslandGeometry| {
@@ -366,7 +388,10 @@ fn hovering_compact_island_squashes_it_toward_its_edge_and_springs_back() {
         island.poke_to(1.0);
         settle(&mut island);
         let (pressed_depth, pressed_span) = extent(&island);
-        assert!(pressed_depth < rest_depth * 0.9, "{edge:?} {pressed_depth} vs {rest_depth}");
+        assert!(
+            pressed_depth < rest_depth * 0.9,
+            "{edge:?} {pressed_depth} vs {rest_depth}"
+        );
         assert!(pressed_span > rest_span, "{edge:?}");
         island.poke_to(0.0);
         let mut bulged = false;
@@ -391,11 +416,26 @@ fn hovering_compact_island_squashes_it_toward_its_edge_and_springs_back() {
 
 #[test]
 fn moving_the_press_changes_the_local_contour_without_moving_the_anchor() {
-    let bounds = RectF { x: -1200., y: -600., w: 1200., h: 800. };
+    let bounds = RectF {
+        x: -1200.,
+        y: -600.,
+        w: 1200.,
+        h: 800.,
+    };
     for edge in EDGES {
-        let (w, h) = if edge.is_horizontal() { (180., 36.) } else { (36., 180.) };
+        let (w, h) = if edge.is_horizontal() {
+            (180., 36.)
+        } else {
+            (36., 180.)
+        };
         let mut island = IslandGeometry::new(bounds, edge, 0.5, w, h);
-        let point = |offset, depth| edge.map(edge.line(bounds), edge.along(bounds.center()) + offset, depth);
+        let point = |offset, depth| {
+            edge.map(
+                edge.line(bounds),
+                edge.along(bounds.center()) + offset,
+                depth,
+            )
+        };
         for side in [-1., 1.] {
             island.poke_at(point(side * 60., 16.), 1.);
             settle(&mut island);

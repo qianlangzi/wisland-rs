@@ -16,9 +16,8 @@ use windows::{
         },
         Graphics::Gdi::{
             ClientToScreen, CreatePolygonRgn, CreateRectRgn, DeleteObject, EnumDisplayMonitors,
-            GetMonitorInfoW, HDC, WINDING,
-            HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
-            MonitorFromWindow, ScreenToClient, SetWindowRgn,
+            GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW,
+            MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, WINDING,
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -92,9 +91,8 @@ unsafe fn read_ime_string(himc: isize, index: u32) -> Vec<u16> {
         return Vec::new();
     }
     let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
-    let written = unsafe {
-        ImmGetCompositionStringW(himc, index, buf.as_mut_ptr() as *mut u8, bytes as u32)
-    };
+    let written =
+        unsafe { ImmGetCompositionStringW(himc, index, buf.as_mut_ptr() as *mut u8, bytes as u32) };
     if written <= 0 {
         return Vec::new();
     }
@@ -494,16 +492,26 @@ impl IslandWindow {
     }
 
     pub fn refresh_hz(&self) -> u32 {
-        use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+        use windows::Win32::Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+        };
         let monitor = unsafe { MonitorFromWindow(self.state.hwnd.get(), MONITOR_DEFAULTTONEAREST) };
-        let Some((info, _)) = monitor_info(monitor) else { return 60 };
+        let Some((info, _)) = monitor_info(monitor) else {
+            return 60;
+        };
         let mut mode = DEVMODEW {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
         if unsafe {
-            EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode)
-        }.as_bool() {
+            EnumDisplaySettingsW(
+                PCWSTR(info.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+        }
+        .as_bool()
+        {
             mode.dmDisplayFrequency
         } else {
             60
@@ -665,7 +673,8 @@ impl IslandWindow {
         }
         // Check immediately on focus/maximize changes, then at most once per second.
         if let Some((hwnd, maximized, at)) = last.get()
-            && hwnd == fg.hwnd && maximized == fg.is_maximized
+            && hwnd == fg.hwnd
+            && maximized == fg.is_maximized
             && now.duration_since(at) < Duration::from_secs(1)
         {
             return;
@@ -700,7 +709,9 @@ impl IslandWindow {
     }
 
     pub fn set_text_focus(&self, active: bool) {
-        if !active { self.state.high_surrogate.set(None); }
+        if !active {
+            self.state.high_surrogate.set(None);
+        }
         if self.state.panel {
             return;
         }
@@ -796,8 +807,12 @@ impl IslandWindow {
 
     /// Wake immediately on input even if the island has no pending animation.
     pub fn wait_for_input(timeout_ms: u32) {
-        use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, QS_ALLINPUT, MWMO_INPUTAVAILABLE};
-        unsafe { MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
+        };
+        unsafe {
+            MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
     }
 
     /// Drains the calling thread's message queue and returns this window's events.
@@ -827,9 +842,14 @@ impl IslandWindow {
         }
     }
 
-    pub fn choose_color(&self, initial: wisland_core::theme::Rgba) -> Option<wisland_core::theme::Rgba> {
+    pub fn choose_color(
+        &self,
+        initial: wisland_core::theme::Rgba,
+    ) -> Option<wisland_core::theme::Rgba> {
         use windows::Win32::Foundation::COLORREF;
-        use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+        use windows::Win32::UI::Controls::Dialogs::{
+            CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
+        };
         let mut custom = [COLORREF(0xffffff); 16];
         let mut dialog = CHOOSECOLORW {
             lStructSize: size_of::<CHOOSECOLORW>() as u32,
@@ -1017,8 +1037,9 @@ fn classify_device_event(lparam: LPARAM) -> Option<bool> {
             while len < 512 && unsafe { *name_ptr.add(len) } != 0 {
                 len += 1;
             }
-            let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_ptr, len) })
-                .to_ascii_uppercase();
+            let path =
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_ptr, len) })
+                    .to_ascii_uppercase();
             if path.contains("BTHENUM") || path.contains("BTHLE") || path.contains("BTH") {
                 Some(true)
             } else if path.contains("USB") || path.contains("HID") || path.contains("USBSTOR") {
@@ -1142,7 +1163,10 @@ unsafe extern "system" fn window_proc(
                 state.high_surrogate.set(Some(unit));
                 return LRESULT(0);
             }
-            let Some(ch) = char::decode_utf16(high.into_iter().chain([unit])).flatten().next() else {
+            let Some(ch) = char::decode_utf16(high.into_iter().chain([unit]))
+                .flatten()
+                .next()
+            else {
                 return LRESULT(0);
             };
             WinEvent::TextInput(ch as u32)
@@ -1384,9 +1408,19 @@ unsafe extern "system" fn window_proc(
     let mut events = state.events.borrow_mut();
     // Preserve all button, wheel and drag boundaries. Intermediate hover
     // coordinates cannot be displayed before the next render anyway.
-    if matches!(event, WinEvent::MouseMove { left_down: false, .. })
-        && matches!(events.last(), Some(WinEvent::MouseMove { left_down: false, .. }))
-    {
+    if matches!(
+        event,
+        WinEvent::MouseMove {
+            left_down: false,
+            ..
+        }
+    ) && matches!(
+        events.last(),
+        Some(WinEvent::MouseMove {
+            left_down: false,
+            ..
+        })
+    ) {
         events.pop();
     }
     events.push(event);
@@ -1511,7 +1545,14 @@ mod tests {
         let panel = IslandWindow::new_panel(80., 60., "unicode test").unwrap();
         let mut text = String::new();
         for unit in "A𠮷😄中".encode_utf16() {
-            unsafe { SendMessageW(panel.state.hwnd.get(), WM_CHAR, WPARAM(unit as usize), LPARAM(1)); }
+            unsafe {
+                SendMessageW(
+                    panel.state.hwnd.get(),
+                    WM_CHAR,
+                    WPARAM(unit as usize),
+                    LPARAM(1),
+                );
+            }
             for event in panel.pump_events() {
                 if let WinEvent::TextInput(scalar) = event {
                     text.push(char::from_u32(scalar).unwrap());
@@ -1575,15 +1616,20 @@ mod tests {
                 assert_eq!(result.0, 1);
             }
         }
-        let events: Vec<_> = window.pump_events().into_iter()
+        let events: Vec<_> = window
+            .pump_events()
+            .into_iter()
             .filter(|e| matches!(e, WinEvent::DisplayChanged | WinEvent::PowerChanged))
             .collect();
-        assert_eq!(events, [
-            WinEvent::DisplayChanged,
-            WinEvent::DisplayChanged,
-            WinEvent::DisplayChanged,
-            WinEvent::PowerChanged,
-        ]);
+        assert_eq!(
+            events,
+            [
+                WinEvent::DisplayChanged,
+                WinEvent::DisplayChanged,
+                WinEvent::DisplayChanged,
+                WinEvent::PowerChanged,
+            ]
+        );
     }
 
     #[test]
@@ -1602,7 +1648,12 @@ mod tests {
                 } else {
                     (MINI_DEPTH, MINI_LENGTH)
                 };
-                let bounds = RectF { x: 0., y: 0., w: 180., h: 180. };
+                let bounds = RectF {
+                    x: 0.,
+                    y: 0.,
+                    w: 180.,
+                    h: 180.,
+                };
                 let geom = IslandGeometry::new(bounds, edge, 0.5, w, h);
                 assert!(window.set_compact_region(&geom.build_paths().body));
                 unsafe {
@@ -1615,12 +1666,26 @@ mod tests {
                             Edge::Left => PointF::new(depth, along),
                             Edge::Right => PointF::new(bounds.w - depth, along),
                         };
-                        PtInRegion(rgn, (p.x * scale).round() as i32, (p.y * scale).round() as i32).as_bool()
+                        PtInRegion(
+                            rgn,
+                            (p.x * scale).round() as i32,
+                            (p.y * scale).round() as i32,
+                        )
+                        .as_bool()
                     };
-                    let hits = [inside(90., 5.), inside(90., 12.), inside(111., 9.), inside(122., 4.)];
+                    let hits = [
+                        inside(90., 5.),
+                        inside(90., 12.),
+                        inside(111., 9.),
+                        inside(122., 4.),
+                    ];
                     let _ = DeleteObject(rgn);
                     assert_ne!(kind.0, 0);
-                    assert_eq!(hits, [true, false, false, false], "{edge:?}, layered={layered}");
+                    assert_eq!(
+                        hits,
+                        [true, false, false, false],
+                        "{edge:?}, layered={layered}"
+                    );
                 }
             }
         }
@@ -1630,7 +1695,8 @@ mod tests {
     fn click_through_toggles_transparency_without_clearing_passthrough() {
         let window = IslandWindow::new(120., 40., "click through").unwrap();
         let transparent = || unsafe {
-            GetWindowLongPtrW(window.state.hwnd.get(), GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0
+            GetWindowLongPtrW(window.state.hwnd.get(), GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0
+                != 0
         };
         assert!(!transparent());
         window.set_click_through(true);

@@ -91,31 +91,60 @@ fn unit_level(value: f32) -> f32 {
 // Some players have an audible WASAPI stream but no Windows media controls.
 // Ignore silent browser renderers, muted sessions and system notifications.
 pub(crate) fn audible_process() -> Option<String> {
-    use windows::Win32::Media::Audio::{AudioSessionStateActive, IAudioSessionManager2, IAudioSessionControl2, ISimpleAudioVolume};
+    use windows::Win32::Media::Audio::{
+        AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume,
+    };
     use windows::core::Interface;
-    with_default_endpoint(|device|unsafe{
-        let manager:IAudioSessionManager2=device.Activate(CLSCTX_ALL,None)?;
-        let sessions=manager.GetSessionEnumerator()?;
-        let mut loudest=0.001;
-        let mut process=None;
-        for i in 0..sessions.GetCount()?{
-            let Ok(control)=sessions.GetSession(i).and_then(|s|s.cast::<IAudioSessionControl2>()) else {continue};
-            if control.GetState()!=Ok(AudioSessionStateActive) || control.IsSystemSoundsSession()==windows::Win32::Foundation::S_OK {continue}
-            let Ok(pid)=control.GetProcessId() else {continue};
-            if pid==0 || pid==std::process::id(){continue}
-            let Ok(meter)=control.cast::<IAudioMeterInformation>() else {continue};
-            let Ok(peak)=meter.GetPeakValue() else {continue};
-            if peak<=loudest || !peak.is_finite(){continue}
-            if let Ok(volume)=control.cast::<ISimpleAudioVolume>()
-                && (volume.GetMute().is_ok_and(|v|v.as_bool()) || volume.GetMasterVolume()==Ok(0.)){continue}
-            if let Some(path)=crate::notify::exe_path_of_pid(pid)
-                && let Some(name)=std::path::Path::new(&path).file_stem().and_then(|name|name.to_str()){
-                loudest=peak;
-                process=Some(name.to_owned());
+    with_default_endpoint(|device| unsafe {
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let sessions = manager.GetSessionEnumerator()?;
+        let mut loudest = 0.001;
+        let mut process = None;
+        for i in 0..sessions.GetCount()? {
+            let Ok(control) = sessions
+                .GetSession(i)
+                .and_then(|s| s.cast::<IAudioSessionControl2>())
+            else {
+                continue;
+            };
+            if control.GetState() != Ok(AudioSessionStateActive)
+                || control.IsSystemSoundsSession() == windows::Win32::Foundation::S_OK
+            {
+                continue;
+            }
+            let Ok(pid) = control.GetProcessId() else {
+                continue;
+            };
+            if pid == 0 || pid == std::process::id() {
+                continue;
+            }
+            let Ok(meter) = control.cast::<IAudioMeterInformation>() else {
+                continue;
+            };
+            let Ok(peak) = meter.GetPeakValue() else {
+                continue;
+            };
+            if peak <= loudest || !peak.is_finite() {
+                continue;
+            }
+            if let Ok(volume) = control.cast::<ISimpleAudioVolume>()
+                && (volume.GetMute().is_ok_and(|v| v.as_bool())
+                    || volume.GetMasterVolume() == Ok(0.))
+            {
+                continue;
+            }
+            if let Some(path) = crate::notify::exe_path_of_pid(pid)
+                && let Some(name) = std::path::Path::new(&path)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+            {
+                loudest = peak;
+                process = Some(name.to_owned());
             }
         }
         Ok(process)
-    }).flatten()
+    })
+    .flatten()
 }
 
 /// A single player's own stream. Keep these interfaces on the media worker's MTA.
@@ -140,17 +169,35 @@ impl PlayerMeter {
             let mut inactive = None;
             let mut inactive_count = 0usize;
             for i in 0..sessions.GetCount()? {
-                let Ok(session) = sessions.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
-                let Ok(state) = session.GetState() else { continue };
+                let Ok(session) = sessions
+                    .GetSession(i)
+                    .and_then(|s| s.cast::<IAudioSessionControl2>())
+                else {
+                    continue;
+                };
+                let Ok(state) = session.GetState() else {
+                    continue;
+                };
                 if state == AudioSessionStateExpired {
                     continue;
                 }
-                let Ok(pid) = session.GetProcessId() else { continue };
-                let Some(path) = crate::notify::exe_path_of_pid(pid) else { continue };
-                if !std::path::Path::new(&path).file_name().is_some_and(|name| name.eq_ignore_ascii_case(exe)) {
+                let Ok(pid) = session.GetProcessId() else {
+                    continue;
+                };
+                let Some(path) = crate::notify::exe_path_of_pid(pid) else {
+                    continue;
+                };
+                if !std::path::Path::new(&path)
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(exe))
+                {
                     continue;
                 }
-                let meter = Self { meter: session.cast()?, volume: session.cast()?, session };
+                let meter = Self {
+                    meter: session.cast()?,
+                    volume: session.cast()?,
+                    session,
+                };
                 if state == AudioSessionStateActive {
                     active_count += 1;
                     if active_count > 1 {
@@ -172,12 +219,17 @@ impl PlayerMeter {
             } else {
                 Ok(None)
             }
-        }).flatten()
+        })
+        .flatten()
     }
 
     pub(crate) fn is_live(&self) -> bool {
         use windows::Win32::Media::Audio::AudioSessionStateExpired;
-        unsafe { self.session.GetState().is_ok_and(|state| state != AudioSessionStateExpired) }
+        unsafe {
+            self.session
+                .GetState()
+                .is_ok_and(|state| state != AudioSessionStateExpired)
+        }
     }
 
     pub(crate) fn audible(&self) -> Option<bool> {

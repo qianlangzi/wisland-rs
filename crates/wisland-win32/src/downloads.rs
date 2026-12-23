@@ -21,7 +21,9 @@ use windows::{
         },
         System::{
             Com::CoTaskMemFree,
-            Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+            Threading::{
+                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+            },
         },
         UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
     },
@@ -157,7 +159,10 @@ impl Drop for DownloadWatcher {
 }
 
 fn wide_null(p: &Path) -> Vec<u16> {
-    OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(p)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn run_watcher(folder: PathBuf, stop_event: HANDLE, tx: mpsc::Sender<DownloadSnapshot>) {
@@ -256,7 +261,9 @@ fn scan_downloads(
             seen_temps.insert(name.clone());
             match tracked.get_mut(&name) {
                 Some(item) => {
-                    let dt = now.saturating_duration_since(item.last_sample).as_secs_f64();
+                    let dt = now
+                        .saturating_duration_since(item.last_sample)
+                        .as_secs_f64();
                     if len > item.bytes && dt >= 0.1 {
                         let inst_speed = ((len - item.bytes) as f64 / dt).round() as u64;
                         item.speed_bps = if item.speed_bps == 0 {
@@ -267,7 +274,8 @@ fn scan_downloads(
                         item.bytes = len;
                         item.last_growth = now;
                         item.confirmed = true;
-                    } else if now.saturating_duration_since(item.last_growth) > Duration::from_secs(2)
+                    } else if now.saturating_duration_since(item.last_growth)
+                        > Duration::from_secs(2)
                     {
                         item.speed_bps = 0;
                     }
@@ -311,7 +319,9 @@ fn scan_downloads(
 
     // Also prune stale unconfirmed `.tmp` entries that never grew for >6s.
     tracked.retain(|_, v| {
-        !(v.is_generic_tmp && !v.confirmed && now.saturating_duration_since(v.last_growth) > Duration::from_secs(6))
+        !(v.is_generic_tmp
+            && !v.confirmed
+            && now.saturating_duration_since(v.last_growth) > Duration::from_secs(6))
     });
 
     let mut completed = None;

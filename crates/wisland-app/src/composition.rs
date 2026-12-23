@@ -176,7 +176,10 @@ mod tests {
             assert!(!check.take_if_ready(later, true));
             let ready = later + Duration::from_secs(1);
             assert!(!check.take_if_ready(ready, false));
-            assert_eq!(check.take_if_ready(ready, true), preference == GpuPreference::Auto);
+            assert_eq!(
+                check.take_if_ready(ready, true),
+                preference == GpuPreference::Auto
+            );
             assert!(!check.pending());
             assert!(!check.take_if_ready(ready, true));
         }

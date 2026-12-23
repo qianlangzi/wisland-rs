@@ -218,7 +218,10 @@ pub fn find_language(query: &str) -> Option<&'static LanguageOption> {
         return None;
     }
     let lower = q.to_ascii_lowercase();
-    if matches!(lower.as_str(), "zh" | "zh-cn" | "zh-hans" | "zh_cn" | "中文") {
+    if matches!(
+        lower.as_str(),
+        "zh" | "zh-cn" | "zh-hans" | "zh_cn" | "中文"
+    ) {
         return Some(&LANGUAGES[0]);
     }
     if matches!(lower.as_str(), "zh-tw" | "zh-hant" | "zh_tw" | "zh-hk") {
@@ -363,13 +366,23 @@ impl TranslateService {
             return Err(TranslateError::EmptyText);
         }
         let source_code = normalize_source(&req.source_lang);
-        let target_opt = resolve_effective_target(&source_code, &req.target_lang, trimmed, req.smart_flip);
+        let target_opt =
+            resolve_effective_target(&source_code, &req.target_lang, trimmed, req.smart_flip);
 
         match req.engine {
-            TranslateEngine::Google => self.translate_google(&source_code, target_opt, trimmed).await,
+            TranslateEngine::Google => {
+                self.translate_google(&source_code, target_opt, trimmed)
+                    .await
+            }
             TranslateEngine::Bing => self.translate_bing(&source_code, target_opt, trimmed).await,
-            TranslateEngine::MyMemory => self.translate_mymemory(&source_code, target_opt, trimmed).await,
-            TranslateEngine::Auto => self.translate_auto_race(&source_code, target_opt, trimmed).await,
+            TranslateEngine::MyMemory => {
+                self.translate_mymemory(&source_code, target_opt, trimmed)
+                    .await
+            }
+            TranslateEngine::Auto => {
+                self.translate_auto_race(&source_code, target_opt, trimmed)
+                    .await
+            }
         }
     }
 
@@ -464,11 +477,15 @@ impl TranslateService {
         };
         let tl = target.google_code;
 
-        match self.translate_google_single(sl, tl, target.label, text).await {
+        match self
+            .translate_google_single(sl, tl, target.label, text)
+            .await
+        {
             Ok(res) => Ok(res),
             Err(primary_err) => {
                 tracing::debug!("Google single endpoint failed ({primary_err}), trying clients5");
-                self.translate_google_clients5(sl, tl, target.label, text).await
+                self.translate_google_clients5(sl, tl, target.label, text)
+                    .await
             }
         }
     }
@@ -547,7 +564,10 @@ impl TranslateService {
         parse_google_clients5(&body, target_label).ok_or(TranslateError::MissingText)
     }
 
-    async fn fetch_bing_auth(&self, force_refresh: bool) -> Result<(String, String, String, String), TranslateError> {
+    async fn fetch_bing_auth(
+        &self,
+        force_refresh: bool,
+    ) -> Result<(String, String, String, String), TranslateError> {
         let mut guard = self.bing_auth.lock().await;
         if !force_refresh
             && let Some(cached) = guard.as_ref()
@@ -814,8 +834,16 @@ pub fn parse_google_single(body: &Value, target_label: &str) -> Option<Translati
                 translated.push_str(piece);
             } else {
                 // Phonetic / transliteration row often appears as [null, null, "tgt_phonetic", "src_phonetic"]
-                let src_ph = arr.get(3).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                let tgt_ph = arr.get(2).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let src_ph = arr
+                    .get(3)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let tgt_ph = arr
+                    .get(2)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 if phonetic.is_none() {
                     phonetic = src_ph.or(tgt_ph).map(str::to_owned);
                 }
@@ -1030,9 +1058,12 @@ mod tests {
                 ["偶然性", "serendipity", null, null, 1],
                 [null, null, "ǒuránxìng", "ˌserənˈdipədē"]
             ],
-            [
-                ["noun", ["偶然性", "机缘凑巧", "意外发现珍奇事物的本领"], null, 1]
-            ],
+            [[
+                "noun",
+                ["偶然性", "机缘凑巧", "意外发现珍奇事物的本领"],
+                null,
+                1
+            ]],
             "en"
         ]);
         let res = parse_google_single(&body, "简体中文").unwrap();
@@ -1041,7 +1072,10 @@ mod tests {
         assert_eq!(res.phonetic.as_deref(), Some("ˌserənˈdipədē"));
         assert_eq!(res.dict.len(), 1);
         assert_eq!(res.dict[0].pos, "n.");
-        assert_eq!(res.dict[0].terms, vec!["偶然性", "机缘凑巧", "意外发现珍奇事物的本领"]);
+        assert_eq!(
+            res.dict[0].terms,
+            vec!["偶然性", "机缘凑巧", "意外发现珍奇事物的本领"]
+        );
     }
 
     #[test]

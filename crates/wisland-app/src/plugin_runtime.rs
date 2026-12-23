@@ -337,18 +337,17 @@ pub(crate) fn install_plugin_from_manifest(
     target_root: &Path,
     builtin_ids: &[&str],
 ) -> Result<RhaiPlugin, String> {
-    let src_dir = manifest_path
-        .parent()
-        .ok_or("无效的 manifest.json 路径")?;
+    let src_dir = manifest_path.parent().ok_or("无效的 manifest.json 路径")?;
     // Dry-run compile & validate before copying anything.
     let validated = RhaiPlugin::load_from_dir(src_dir)?;
     let id = validated.meta.id;
     if builtin_ids.contains(&id) {
-        return Err(format!("插件 id \"{id}\" 与内置插件冲突，请修改 manifest.json 中的 id"));
+        return Err(format!(
+            "插件 id \"{id}\" 与内置插件冲突，请修改 manifest.json 中的 id"
+        ));
     }
 
-    std::fs::create_dir_all(target_root)
-        .map_err(|e| format!("无法创建 plugins 目录: {e}"))?;
+    std::fs::create_dir_all(target_root).map_err(|e| format!("无法创建 plugins 目录: {e}"))?;
     let dest_dir = target_root.join(id);
 
     // If installing from a different folder than dest_dir, copy cleanly.
@@ -368,8 +367,7 @@ pub(crate) fn uninstall_external_plugin(plugin_id: &str, target_root: &Path) -> 
     validate_plugin_id(plugin_id)?;
     let dir = target_root.join(plugin_id);
     if dir.is_dir() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| format!("删除插件目录失败: {e}"))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("删除插件目录失败: {e}"))?;
     }
     Ok(())
 }
@@ -471,19 +469,16 @@ fn build_engine(effects_buf: Arc<Mutex<Vec<PluginEffect>>>) -> Engine {
         m.insert("child".into(), child.into());
         m
     });
-    engine.register_fn(
-        "titled_card",
-        |title: &str, subtitle: &str, child: Map| {
-            let mut m = Map::new();
-            m.insert("type".into(), "card".into());
-            m.insert("title".into(), title.into());
-            if !subtitle.is_empty() {
-                m.insert("subtitle".into(), subtitle.into());
-            }
-            m.insert("child".into(), child.into());
-            m
-        },
-    );
+    engine.register_fn("titled_card", |title: &str, subtitle: &str, child: Map| {
+        let mut m = Map::new();
+        m.insert("type".into(), "card".into());
+        m.insert("title".into(), title.into());
+        if !subtitle.is_empty() {
+            m.insert("subtitle".into(), subtitle.into());
+        }
+        m.insert("child".into(), child.into());
+        m
+    });
     engine.register_fn("display_text", |text: &str| {
         let mut m = Map::new();
         m.insert("type".into(), "text".into());
@@ -603,15 +598,11 @@ fn dyn_f32(map: &Map, key: &str, default: f32) -> f32 {
 }
 
 fn dyn_str(map: &Map, key: &str) -> Option<String> {
-    map.get(key)
-        .and_then(|v| v.clone().into_string().ok())
+    map.get(key).and_then(|v| v.clone().into_string().ok())
 }
 
 fn parse_plugin_view(val: &Dynamic, default_h: f32) -> Result<PluginView, String> {
-    let map = val
-        .clone()
-        .try_cast::<Map>()
-        .ok_or("view() 必须返回 Map")?;
+    let map = val.clone().try_cast::<Map>().ok_or("view() 必须返回 Map")?;
     if let Some(root_val) = map.get("root") {
         let root = parse_ui_node(root_val)?;
         let h = dyn_f32(&map, "height", default_h);
@@ -623,10 +614,7 @@ fn parse_plugin_view(val: &Dynamic, default_h: f32) -> Result<PluginView, String
 }
 
 fn parse_ui_node(val: &Dynamic) -> Result<UiNode, String> {
-    let map = val
-        .clone()
-        .try_cast::<Map>()
-        .ok_or("UI 节点必须是 Map")?;
+    let map = val.clone().try_cast::<Map>().ok_or("UI 节点必须是 Map")?;
     let kind = dyn_str(&map, "type").ok_or("UI 节点缺少 type 字段")?;
     match kind.as_str() {
         "column" => {
@@ -738,7 +726,10 @@ fn parse_ui_node(val: &Dynamic) -> Result<UiNode, String> {
 }
 
 fn parse_children(map: &Map) -> Result<Vec<UiNode>, String> {
-    let Some(arr) = map.get("children").and_then(|v| v.clone().try_cast::<rhai::Array>()) else {
+    let Some(arr) = map
+        .get("children")
+        .and_then(|v| v.clone().try_cast::<rhai::Array>())
+    else {
         return Ok(Vec::new());
     };
     arr.iter().map(parse_ui_node).collect()
@@ -800,14 +791,13 @@ mod tests {
         plugin.init(&mut init_ctx);
 
         let mut click_ctx = PluginContext::new(1.0, 0.016, true, &cfg);
-        assert!(plugin.on_event(
-            PluginEvent::Click { id: "inc".into() },
-            &mut click_ctx
-        ));
-        assert!(click_ctx
-            .take_effects()
-            .iter()
-            .any(|e| matches!(e, PluginEffect::NotifyBanner { .. })));
+        assert!(plugin.on_event(PluginEvent::Click { id: "inc".into() }, &mut click_ctx));
+        assert!(
+            click_ctx
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, PluginEffect::NotifyBanner { .. }))
+        );
 
         uninstall_external_plugin("demo_counter", &root).unwrap();
         assert!(!root.join("demo_counter").exists());
