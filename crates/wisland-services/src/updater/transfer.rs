@@ -11,6 +11,7 @@ const MAX_SIZE: u64 = 128 * 1024 * 1024;
 struct Stream {
     response: Response,
     prefix: Vec<u8>,
+    content_length: Option<u64>,
 }
 
 fn label(url: &str) -> &'static str {
@@ -33,7 +34,8 @@ async fn start(client: &Client, url: &str, info: &UpdateInfo) -> Result<Stream, 
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    if let Some(len) = response.content_length()
+    let content_length = response.content_length();
+    if let Some(len) = content_length
         && (!(MIN_BINARY_BYTES..=MAX_SIZE).contains(&len) || info.size.is_some_and(|n| n != len))
     {
         return Err("文件大小不匹配".into());
@@ -50,7 +52,11 @@ async fn start(client: &Client, url: &str, info: &UpdateInfo) -> Result<Stream, 
             return Err("不是 Windows 程序".into());
         }
     }
-    Ok(Stream { response, prefix })
+    Ok(Stream {
+        response,
+        prefix,
+        content_length,
+    })
 }
 
 // Race actual bytes including connection setup. Continue on the winning response,
@@ -85,7 +91,7 @@ async fn save(
     source: &'static str,
     report: &mut impl FnMut(&'static str, u64, Option<u64>),
 ) -> Result<(), String> {
-    let total = info.size.or_else(|| stream.response.content_length());
+    let total = info.size.or(stream.content_length);
     let mut hasher = Sha256::new();
     let mut downloaded = 0;
     let mut last = None;
@@ -269,6 +275,35 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("SHA-256") && !path.exists());
+    }
+
+    #[tokio::test]
+    async fn download_succeeds_when_manifest_omits_size_after_prefix_probe() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "wisland-transfer-nosize-{}.new",
+            std::process::id()
+        ));
+        let url = serve(0, false).await;
+        // Simulate an HTTPS fallback where `start` pre-reads `SAMPLE` bytes and
+        // `save` runs with `info.size == None` (e.g. GitHub `/releases/latest` redirect).
+        let stream = start(&client, &url, &info(url.clone(), None)).await.unwrap();
+        let meta = UpdateInfo {
+            version: "v1.0.0".into(),
+            url: String::new(),
+            download_url: url,
+            alternate_url: None,
+            sha256: None,
+            size: None,
+            notes: String::new(),
+        };
+        let mut file = File::create(&path).unwrap();
+        save(stream, &mut file, &meta, "GitHub", &mut |_, _, _| {})
+            .await
+            .unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), binary());
+        fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
