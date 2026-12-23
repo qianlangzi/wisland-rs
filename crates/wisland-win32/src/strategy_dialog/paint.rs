@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
     let pal = DialogPalette::for_theme(state.dark);
-    let s = |v| state.s(v);
+    let s = |v| state.layout.s(v);
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -12,11 +12,15 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
             hdc,
             rc,
             pal.bg,
-            if state.glass { state.header_h } else { 0 },
+            if state.glass {
+                state.layout.header_h
+            } else {
+                0
+            },
             |hdc| {
                 // Footer background + hairline
                 let footer = RECT {
-                    top: state.save_rect.top - s(14.0),
+                    top: state.layout.save_rect.top - s(14.0),
                     ..rc
                 };
                 crate::material::fill(hdc, footer, pal.footer);
@@ -31,16 +35,16 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
 
                 // Header title + subtitle
                 let title_r = RECT {
-                    left: state.list_card.left,
+                    left: state.layout.list_card.left,
                     top: s(10.0),
-                    right: state.close_rect.left - s(8.0),
+                    right: state.layout.close_rect.left - s(8.0),
                     bottom: s(32.0),
                 };
                 draw_centered_text(
                     hdc,
                     title_r,
                     "配置投资策略",
-                    state.title_font,
+                    state.resources.title_font,
                     pal.text,
                     true,
                 );
@@ -48,24 +52,24 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                     hdc,
                     RECT {
                         top: s(31.0),
-                        bottom: state.header_h - s(2.0),
+                        bottom: state.layout.header_h - s(2.0),
                         ..title_r
                     },
                     "连续添加后统一保存，点击清单行可修改，滚轮可翻阅",
-                    state.small_font,
+                    state.resources.small_font,
                     pal.text_muted,
                     true,
                 );
 
                 // Close button
                 if state.hover == Hover::Close {
-                    fill_round_rect(hdc, state.close_rect, s(14.0), pal.close_hover, None);
+                    fill_round_rect(hdc, state.layout.close_rect, s(14.0), pal.close_hover, None);
                 }
                 draw_centered_text(
                     hdc,
-                    state.close_rect,
+                    state.layout.close_rect,
                     "×",
-                    state.title_font,
+                    state.resources.title_font,
                     if state.hover == Hover::Close {
                         pal.text
                     } else {
@@ -75,8 +79,8 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                 );
 
                 // Type selector segmented pills
-                for (i, r) in state.kind_rects.iter().enumerate() {
-                    let active = state.selected_kind == i;
+                for (i, r) in state.layout.kind_rects.iter().enumerate() {
+                    let active = state.selected_kind == Cycle::ALL[i];
                     let hov = !active && state.hover == Hover::Kind(i);
                     let bg = if active {
                         pal.pill_active
@@ -90,8 +94,8 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                     draw_centered_text(
                         hdc,
                         *r,
-                        STRATEGY_KINDS[i],
-                        state.small_font,
+                        kind_label(Cycle::ALL[i]),
+                        state.resources.small_font,
                         if active {
                             pal.pill_active_fg
                         } else if hov {
@@ -104,22 +108,22 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                 }
 
                 // Quick-pick code chips
-                if !state.chip_rects.is_empty() {
-                    let first = state.chip_rects[0];
+                if !state.layout.chip_rects.is_empty() {
+                    let first = state.layout.chip_rects[0];
                     draw_centered_text(
                         hdc,
                         RECT {
-                            left: state.list_card.left,
+                            left: state.layout.list_card.left,
                             top: first.top,
                             right: first.left - s(4.0),
                             bottom: first.bottom,
                         },
                         "快捷填入",
-                        state.small_font,
+                        state.resources.small_font,
                         pal.text_muted,
                         true,
                     );
-                    for (i, r) in state.chip_rects.iter().enumerate() {
+                    for (i, r) in state.layout.chip_rects.iter().enumerate() {
                         let hov = state.hover == Hover::Chip(i);
                         fill_round_rect(
                             hdc,
@@ -136,7 +140,7 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                             hdc,
                             *r,
                             &state.chips[i].0,
-                            state.small_font,
+                            state.resources.small_font,
                             if hov { pal.text } else { pal.text_muted },
                             false,
                         );
@@ -145,28 +149,28 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
 
                 // Form labels & rounded input frames
                 let labels = match state.selected_kind {
-                    0 => [
+                    Cycle::Confirmed => [
                         "基金 / 股票代码（如 019547 / usNVDA）",
                         "持仓总成本",
                         "核对日（YYYY-MM-DD）",
                         "份额 / 股数（可留空）",
                         "",
                     ],
-                    2 => [
+                    Cycle::Sell => [
                         "基金 / 股票代码（如 019547 / sh600519）",
                         "卖出金额",
                         "卖出日（YYYY-MM-DD）",
                         "费率 %（默认 0）",
                         "卖出份额（可留空）",
                     ],
-                    1 => [
+                    Cycle::Once => [
                         "基金 / 股票代码（如 019547 / usNVDA）",
                         "买入金额",
                         "买入日（YYYY-MM-DD）",
                         "费率 %（默认 0）",
                         "",
                     ],
-                    _ => [
+                    Cycle::Daily | Cycle::Weekly | Cycle::Monthly => [
                         "基金 / 股票代码（如 019547 / usNVDA）",
                         "每期定投金额",
                         "起始日（YYYY-MM-DD）",
@@ -175,7 +179,7 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                     ],
                 };
                 let focus_hwnd = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
-                for (i, frame) in state.field_rects.iter().enumerate() {
+                for (i, frame) in state.layout.field_rects.iter().enumerate() {
                     if labels[i].is_empty() {
                         continue;
                     }
@@ -188,7 +192,7 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                             bottom: frame.top - s(2.0),
                         },
                         labels[i],
-                        state.small_font,
+                        state.resources.small_font,
                         pal.text_muted,
                         true,
                     );
@@ -212,13 +216,13 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                     draw_centered_text(
                         hdc,
                         RECT {
-                            left: state.list_card.left,
-                            top: state.add_rect.top,
-                            right: state.add_rect.left - s(10.0),
-                            bottom: state.add_rect.bottom,
+                            left: state.layout.list_card.left,
+                            top: state.layout.add_rect.top,
+                            right: state.layout.add_rect.left - s(10.0),
+                            bottom: state.layout.add_rect.bottom,
                         },
                         &state.error_msg,
-                        state.small_font,
+                        state.resources.small_font,
                         pal.danger,
                         true,
                     );
@@ -228,32 +232,44 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                 } else {
                     pal.btn_secondary
                 };
-                fill_round_rect(hdc, state.add_rect, s(8.0), add_bg, Some(pal.focus_border));
+                fill_round_rect(
+                    hdc,
+                    state.layout.add_rect,
+                    s(8.0),
+                    add_bg,
+                    Some(pal.focus_border),
+                );
                 draw_centered_text(
                     hdc,
-                    state.add_rect,
+                    state.layout.add_rect,
                     if state.editing.is_some() {
                         "更新此条"
                     } else {
                         "+ 添加到清单"
                     },
-                    state.btn_font,
+                    state.resources.btn_font,
                     pal.focus_border,
                     false,
                 );
 
                 // List card container
-                fill_round_rect(hdc, state.list_card, s(10.0), pal.surface, Some(pal.border));
+                fill_round_rect(
+                    hdc,
+                    state.layout.list_card,
+                    s(10.0),
+                    pal.surface,
+                    Some(pal.border),
+                );
                 draw_centered_text(
                     hdc,
                     RECT {
-                        left: state.list_card.left + s(12.0),
-                        top: state.list_card.top + s(4.0),
-                        right: state.list_card.right - s(12.0),
-                        bottom: state.list_card.top + s(26.0),
+                        left: state.layout.list_card.left + s(12.0),
+                        top: state.layout.list_card.top + s(4.0),
+                        right: state.layout.list_card.right - s(12.0),
+                        bottom: state.layout.list_card.top + s(26.0),
                     },
                     &format!("已配置策略（{}）", state.entries.len()),
-                    state.small_font,
+                    state.resources.small_font,
                     pal.text_muted,
                     true,
                 );
@@ -262,22 +278,22 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                     draw_centered_text(
                         hdc,
                         RECT {
-                            top: state.list_card.top + s(28.0),
-                            ..state.list_card
+                            top: state.layout.list_card.top + s(28.0),
+                            ..state.layout.list_card
                         },
                         "暂未添加策略，在上方选择类型并填写后点击「+ 添加到清单」",
-                        state.small_font,
+                        state.resources.small_font,
                         pal.text_muted,
                         false,
                     );
                 } else {
-                    let visible = state.visible_rows();
+                    let visible = state.layout.visible_rows();
                     for slot in 0..visible {
                         let idx = state.scroll + slot;
                         let Some(item) = state.entries.get(idx) else {
                             break;
                         };
-                        let rr = state.row_rect(slot);
+                        let rr = state.layout.row_rect(slot);
                         let row_hov = state.hover == Hover::Row(idx) || state.editing == Some(idx);
                         fill_round_rect(
                             hdc,
@@ -301,14 +317,14 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                         draw_centered_text(
                             hdc,
                             tag_r,
-                            STRATEGY_KINDS.get(item.kind).copied().unwrap_or("策略"),
-                            state.small_font,
+                            kind_label(Cycle::ALL[item.kind]),
+                            state.resources.small_font,
                             pal.focus_border,
                             false,
                         );
                         let summary =
                             format!("{}   金额 {}   {}", item.code, item.amount, item.start);
-                        let del_r = state.del_rect(rr);
+                        let del_r = state.layout.del_rect(rr);
                         draw_centered_text(
                             hdc,
                             RECT {
@@ -318,7 +334,7 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                                 bottom: rr.bottom,
                             },
                             &summary,
-                            state.body_font,
+                            state.resources.body_font,
                             pal.text,
                             true,
                         );
@@ -330,7 +346,7 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                             hdc,
                             del_r,
                             "删除",
-                            state.small_font,
+                            state.resources.small_font,
                             if del_hov { pal.danger } else { pal.text_muted },
                             false,
                         );
@@ -345,16 +361,16 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                 };
                 fill_round_rect(
                     hdc,
-                    state.cancel_rect,
+                    state.layout.cancel_rect,
                     s(8.0),
                     cancel_bg,
                     Some(pal.input_border),
                 );
                 draw_centered_text(
                     hdc,
-                    state.cancel_rect,
+                    state.layout.cancel_rect,
                     "取消",
-                    state.btn_font,
+                    state.resources.btn_font,
                     pal.text,
                     false,
                 );
@@ -363,12 +379,12 @@ pub(super) fn paint(hwnd: HWND, state: &FormState<'_>) {
                 } else {
                     pal.btn_primary
                 };
-                fill_round_rect(hdc, state.save_rect, s(8.0), save_bg, None);
+                fill_round_rect(hdc, state.layout.save_rect, s(8.0), save_bg, None);
                 draw_centered_text(
                     hdc,
-                    state.save_rect,
+                    state.layout.save_rect,
                     &format!("保存 ({})", state.entries.len()),
-                    state.btn_font,
+                    state.resources.btn_font,
                     pal.btn_primary_fg,
                     false,
                 );

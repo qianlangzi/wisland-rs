@@ -29,7 +29,7 @@ use crate::settings_input;
 use crate::settings_panel::{PanelAction, SettingsPanel};
 use crate::translation;
 use crate::weather_ui;
-use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, spawn_notifications, spawn_stocks};
+use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, spawn_notifications};
 
 pub(crate) fn secondary_surface(
     renderer: &LiquidGlassRenderer,
@@ -743,7 +743,7 @@ impl AppState<'_> {
                     &panel.draft,
                     &self.config,
                     &self.config_path,
-                    &self.window,
+                    self.window,
                     &mut self.hotkeys,
                     self.knowledge_store.as_ref(),
                 ) {
@@ -912,7 +912,7 @@ impl AppState<'_> {
             if changed("island.avoid_other_islands")
                 && self.config.get_bool("island.avoid_other_islands") == Some(false)
             {
-                self.placement.adjust_for_blockers(&self.window, &mut self.geom, next.pos as f32, false);
+                self.placement.adjust_for_blockers(self.window, &mut self.geom, next.pos as f32, false);
             }
             if next.font_family != self.isl_cfg.font_family {
                 if let Err(error) = self.renderer.set_font_family(&next.font_family) {
@@ -1032,17 +1032,6 @@ impl AppState<'_> {
             self.weather_reset_cache = changed("weather.units") || changed("weather.api_key");
             self.weather_refresh = true;
         }
-        if changed("stocks") || changed("island.hidden_tabs") {
-            self.stocks_worker.abort();
-            self.expanded.m4.stocks.retain(|row| row.market == "fund");
-            self.stocks_worker = spawn_stocks(
-                &self.rt,
-                &self.config,
-                self.expanded.visible_tabs.contains(&PageKey::Stocks),
-                &self.stocks_wake,
-                &self.tx,
-            );
-        }
         if changed("notify") || changed("dsh") {
             sync_message_modules(
                 &self.config,
@@ -1115,6 +1104,10 @@ impl AppState<'_> {
             if let Some(store) = &self.knowledge_store {
                 sync_knowledge_views(store, &mut self.expanded);
             }
+        }
+        if changed("stocks") || changed("island.hidden_tabs") {
+            self.expanded.m4.stocks.retain(|row| row.market == "fund");
+            self.restart_stocks();
         }
         self.dirty = true;
     }

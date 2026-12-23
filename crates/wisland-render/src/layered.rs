@@ -290,6 +290,6 @@ mod tests {
         assert_eq!(result[0], 0);
         assert_eq!(result[124], 255);
         assert!(result[60] > 0 && result[60] < result[64] && result[64] < 255);
-        assert!(result.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(result.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 }

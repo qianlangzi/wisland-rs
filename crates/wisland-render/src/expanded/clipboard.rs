@@ -1,12 +1,13 @@
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1DeviceContext};
+use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 use wisland_core::shape::RectF;
-use wisland_core::theme::{Glyphs, Palette};
+use wisland_core::theme::Glyphs;
 
-use crate::compact::{TextFormats, d2d_color};
+use crate::paint::PaintContext;
+use crate::compact::d2d_color;
 use crate::home_images::HomeImages;
 
 use super::{
@@ -98,15 +99,13 @@ pub(super) fn layout_clipboard(
 }
 
 pub(super) fn paint_clipboard_page(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     images: &HomeImages,
     content: RectF,
     zones: &ExpandedHitZones,
-    palette: &Palette,
     state: &ExpandedRenderState,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 

@@ -450,11 +450,10 @@ pub fn paint_popup_card(
         }
 
         // 7. Hover accent border indicating click-to-open
-        if item.hovered {
-            if let Ok(hb) = ctx.CreateSolidColorBrush(&d2d_color(accent_rgba, 0.95 * alpha), None) {
+        if item.hovered
+            && let Ok(hb) = ctx.CreateSolidColorBrush(&d2d_color(accent_rgba, 0.95 * alpha), None) {
                 ctx.DrawRoundedRectangle(&inner_rr, &hb, 2.0, None);
             }
-        }
 
         ctx.SetTransform(&Matrix3x2::identity());
     }

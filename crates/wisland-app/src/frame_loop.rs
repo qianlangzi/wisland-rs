@@ -609,9 +609,15 @@ pub(crate) struct AppState<'a> {
 }
 
 impl AppState<'_> {
+    fn cursor_inside_island(&self) -> bool {
+        IslandWindow::cursor_position().is_some_and(|p| {
+            self.geom.hit_test(PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi))
+        })
+    }
+
     pub(crate) fn apply_plugin_effects(
         &mut self,
-        effects: Vec<(&'static str, wisland_sdk::PluginEffect)>,
+        effects: crate::plugins::PluginEffects,
         now: Instant,
     ) {
         for (plugin_id, effect) in effects {
@@ -940,18 +946,16 @@ impl AppState<'_> {
         false
     };
     // Apply debounced hover expand & collapse delays (eliminates border flicker).
-    if let Some(t) = self.hover_enter_at {
-        if !self.geom.expanded && now.duration_since(t) >= Duration::from_millis(self.hover_expand_ms) {
-            self.hover_enter_at = None;
-            if !self.passthrough && !self.fs_hidden && self.pointer_press.is_none()
-                && self.geom.mode == IslandMode::Anchored
-                && IslandWindow::cursor_position().is_some_and(|p| {
-                    self.geom.hit_test(PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi))
-                })
-            {
-                self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
-                self.dirty = true;
-            }
+    if let Some(t) = self.hover_enter_at
+        && !self.geom.expanded
+        && now.duration_since(t) >= Duration::from_millis(self.hover_expand_ms)
+    {
+        self.hover_enter_at = None;
+        if !self.passthrough && !self.fs_hidden && self.pointer_press.is_none()
+            && self.geom.mode == IslandMode::Anchored && self.cursor_inside_island()
+        {
+            self.geom.set_expanded(true, page_content_height(&self.expanded) * self.scale);
+            self.dirty = true;
         }
     }
     if self.expanded.translate.editing
@@ -970,22 +974,17 @@ impl AppState<'_> {
         self.expanded.knowledge_ime_preedit.clear();
         self.window.set_text_focus(false);
     }
-    if let Some(t) = self.hover_leave_at {
-        if self.geom.mode != IslandMode::Dragging
-            && self.pointer_press.is_none()
-            && !self.expanded.translate.editing
-            && !self.expanded.knowledge_search_open
-            && now.duration_since(t) >= Duration::from_millis(self.collapse_delay_ms)
-        {
-            self.hover_leave_at = None;
-            // A viewport change may generate WM_MOUSELEAVE even when the
-            // cursor never left the island. Check the current contour.
-            let still_inside = !self.passthrough && IslandWindow::cursor_position().is_some_and(|p| {
-                self.geom.hit_test(PointF::new(p.x / self.placement.dpi, p.y / self.placement.dpi))
-            });
-            if still_inside {
-                // Cursor is still inside the island; let the next real WM_MOUSELEAVE collapse it.
-            } else if self.geom.expanded {
+    if let Some(t) = self.hover_leave_at
+        && self.geom.mode != IslandMode::Dragging
+        && self.pointer_press.is_none()
+        && !self.expanded.translate.editing
+        && !self.expanded.knowledge_search_open
+        && now.duration_since(t) >= Duration::from_millis(self.collapse_delay_ms)
+    {
+        self.hover_leave_at = None;
+        // Resizing the viewport may deliver WM_MOUSELEAVE while still inside.
+        if self.passthrough || !self.cursor_inside_island() {
+            if self.geom.expanded {
                 self.expanded.hover_tab = None;
                 self.show_normal_compact = false;
                 self.geom.set_expanded(false, page_content_height(&self.expanded) * self.scale);
@@ -1129,7 +1128,7 @@ impl AppState<'_> {
         {
             self.last_blocker_scan = Some(now);
             self.dirty |= self.placement.adjust_for_blockers(
-                &self.window,
+                self.window,
                 &mut self.geom,
                 self.config.get_f64("island.pos").unwrap_or(0.5) as f32,
                 true,

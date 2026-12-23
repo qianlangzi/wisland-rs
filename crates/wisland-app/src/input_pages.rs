@@ -39,7 +39,7 @@ impl<'a> AppState<'a> {
             && let Some(city) = self.weather_cities.get(index)
         {
             let result =
-                weather_ui::pick_city(&self.window, &self.config, city).and_then(|candidate| {
+                weather_ui::pick_city(self.window, &self.config, city).and_then(|candidate| {
                     if candidate != self.config {
                         let pin_changed = candidate.get("weather.pinned_city")
                             != self.config.get("weather.pinned_city");
@@ -92,7 +92,7 @@ impl<'a> AppState<'a> {
             && let Ok(Some(task)) = store.get(id)
         {
             if let Err(error) =
-                knowledge_capture::card_menu(&self.window, store, &task, &self.config)
+                knowledge_capture::card_menu(self.window, store, &task, &self.config)
             {
                 let _ = self.tx.send(AsyncMsg::Captured(error, false));
             }
@@ -127,30 +127,21 @@ impl<'a> AppState<'a> {
                 label: "从启动器移除".into(),
             },
         ]);
-        match action {
+        let changed = match action {
             Some(1) => {
                 let _ = home_state::launch_home_item(&self.config, index);
+                return;
             }
-            Some(2) => {
-                if let Some(name) =
-                    prompt_text(self.window.hwnd(), "重命名应用", &current_name, false)
-                    && home_state::rename_launcher_item(&mut self.config, index, &name)
-                {
-                    let _ = self.config.save(&self.config_path);
-                    self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
-                    self.launcher_icons_pending = true;
-                    self.dirty = true;
-                }
-            }
-            Some(3) => {
-                if home_state::remove_launcher_item(&mut self.config, index) {
-                    let _ = self.config.save(&self.config_path);
-                    self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
-                    self.launcher_icons_pending = true;
-                    self.dirty = true;
-                }
-            }
-            _ => {}
+            Some(2) => prompt_text(self.window.hwnd(), "重命名应用", &current_name, false)
+                .is_some_and(|name| home_state::rename_launcher_item(&mut self.config, index, &name)),
+            Some(3) => home_state::remove_launcher_item(&mut self.config, index),
+            _ => return,
+        };
+        if changed {
+            let _ = self.config.save(&self.config_path);
+            self.expanded.home.launcher = home_state::extract_home_launchers(&self.config);
+            self.launcher_icons_pending = true;
+            self.dirty = true;
         }
     }
 
@@ -189,7 +180,6 @@ impl<'a> AppState<'a> {
             self.dirty = true;
         } else if zones.hit_tab(logical).is_some() {
             // Ignore releases which started outside the navigation strip.
-            return;
         } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab {
             if let Some(btn_id) = zones.hit_plugin_button(logical) {
                 let btn_id = btn_id.to_owned();
@@ -308,7 +298,7 @@ impl<'a> AppState<'a> {
                 }
             }
             WeatherAction::More => {
-                if let Some(city) = weather_ui::choose_city(&self.window, &self.config)
+                if let Some(city) = weather_ui::choose_city(self.window, &self.config)
                     && let Some(index) = self
                         .weather_cities
                         .iter()
@@ -407,30 +397,27 @@ impl<'a> AppState<'a> {
 
     fn handle_home_target(&mut self, target: HomeTarget, now: Instant) {
         match target {
-            HomeTarget::Previous if !self.expanded.home.can_prev => return,
-            HomeTarget::Play if !self.expanded.home.can_play_pause => return,
-            HomeTarget::Next if !self.expanded.home.can_next => return,
-            // Only a captured press on the timeline can commit a seek.
-            HomeTarget::Seek => return,
-            HomeTarget::Previous => {
+            HomeTarget::Previous if self.expanded.home.can_prev => {
                 let _ = self.media_tx.send(MediaCommand::Previous {
                     app: self.media_app_id.clone(),
                     title: self.compact.media_title.clone(),
                 });
             }
-            HomeTarget::Play => {
+            HomeTarget::Play if self.expanded.home.can_play_pause => {
                 self.request_playback(
                     self.media_app_id.clone(),
                     self.compact.media_title.clone(),
                     now,
                 );
             }
-            HomeTarget::Next => {
+            HomeTarget::Next if self.expanded.home.can_next => {
                 let _ = self.media_tx.send(MediaCommand::Next {
                     app: self.media_app_id.clone(),
                     title: self.compact.media_title.clone(),
                 });
             }
+            // Disabled controls and uncaptured timeline clicks have no action.
+            HomeTarget::Previous | HomeTarget::Play | HomeTarget::Next | HomeTarget::Seek => {}
             HomeTarget::Pet => {
                 self.pet.tap(now);
                 self.dirty = true;
@@ -580,7 +567,7 @@ impl<'a> AppState<'a> {
             let mut labels: Vec<String> = Vec::with_capacity(LANGUAGES.len() + 1);
             labels.push("自动检测".to_owned());
             labels.extend(LANGUAGES.iter().map(|l| l.label.to_owned()));
-            if let Some(idx) = crate::settings_input::choose(&self.window, &labels) {
+            if let Some(idx) = crate::settings_input::choose(self.window, &labels) {
                 let code = if idx == 0 {
                     "auto"
                 } else {
@@ -593,7 +580,7 @@ impl<'a> AppState<'a> {
             true
         } else if zones.hit_translate_dst_lang(logical) && !self.expanded.translate.busy {
             let labels: Vec<String> = LANGUAGES.iter().map(|l| l.label.to_owned()).collect();
-            if let Some(idx) = crate::settings_input::choose(&self.window, &labels) {
+            if let Some(idx) = crate::settings_input::choose(self.window, &labels) {
                 let code = LANGUAGES[idx].code;
                 self.config
                     .set("translate.target_language", serde_json::json!(code));

@@ -242,7 +242,7 @@ impl PetController {
             .to(if active_mood == PetMood::Idle { 0.0 } else { 1.0 }, None, None);
 
         let hr = Local::now().hour();
-        let sleep_delay = if hr >= 23 || hr < 6 { 15.0 } else { 60.0 };
+        let sleep_delay = if (6..23).contains(&hr) { 60.0 } else { 15.0 };
         let is_tired = active_mood == PetMood::Idle
             && now.duration_since(self.last_attention).as_secs_f32() > sleep_delay;
         self.tired.to(if is_tired { 0.55 } else { 0.0 }, None, None);

@@ -389,8 +389,6 @@ pub fn subtitles_to_track(mut cues: Vec<SubtitleCue>) -> Option<LyricsTrack> {
         let cue = &cues[i];
         let text = cue
             .text
-            .replace('\r', " ")
-            .replace('\n', " ")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");

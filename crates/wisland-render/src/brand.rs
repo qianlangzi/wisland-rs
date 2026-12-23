@@ -164,7 +164,7 @@ fn cover_color(bgra: &[u8]) -> wisland_core::theme::Rgba {
     // 12-hue-bin weighted accent extraction matching compact.py::extract_accent_color
     let mut bins = [[0.0f64; 4]; 12];
     let mut all = [0.0f64; 4];
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         let a = px[3] as f64 / 255.0;
         if a < 0.2 {
             continue;

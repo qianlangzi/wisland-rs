@@ -91,7 +91,7 @@ unsafe fn read_ime_string(himc: isize, index: u32) -> Vec<u16> {
     if bytes <= 0 {
         return Vec::new();
     }
-    let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
     let written = unsafe {
         ImmGetCompositionStringW(himc, index, buf.as_mut_ptr() as *mut u8, bytes as u32)
     };

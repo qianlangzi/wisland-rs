@@ -8,9 +8,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_TRAILING, IDWriteTextFormat,
 };
 use wisland_core::shape::RectF;
-use wisland_core::theme::{Glyphs, Palette, Rgba};
+use wisland_core::theme::{Glyphs, Rgba};
 
-use crate::compact::{TextFormats, d2d_color};
+use crate::paint::PaintContext;
+use crate::compact::d2d_color;
 use crate::d2d::solid_brush;
 use crate::home_images::HomeImages;
 use crate::pages::primitives::{sliding_rect, stroke_rr};
@@ -176,15 +177,13 @@ fn draw_text_top_clipped(
 }
 
 pub(super) fn paint_knowledge_page(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     images: &HomeImages,
     content: RectF,
     zones: &ExpandedHitZones,
-    palette: &Palette,
     state: &ExpandedRenderState,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);

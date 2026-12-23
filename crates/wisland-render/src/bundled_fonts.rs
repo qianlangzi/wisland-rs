@@ -55,7 +55,8 @@ pub fn ensure_gdi_registered() {
                     font.bytes.as_ptr().cast(),
                     font.bytes.len() as u32,
                     None,
-                    &mut installed,
+                    // GDI writes the count even though the binding uses *const u32.
+                    &raw mut installed,
                 );
             }
         }

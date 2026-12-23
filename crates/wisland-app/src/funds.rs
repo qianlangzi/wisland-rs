@@ -1,4 +1,5 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use crate::{decimal::decimal_units, private_json};
+use std::{collections::BTreeMap, io, path::Path};
 
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -15,13 +16,15 @@ pub struct Contribution {
 pub type Ledger = BTreeMap<String, Vec<Contribution>>;
 
 pub fn read_ledger(path: &Path) -> Result<Ledger, String> {
-    match fs::read(path) {
-        Ok(bytes) => crate::plans::decode_private(&bytes)
-            .or_else(|| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| "定投记录无法读取或解密".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(_) => Err("无法读取定投记录".into()),
-    }
+    private_json::load_with_legacy(path, |bytes| {
+        let ledger = serde_json::from_slice::<Ledger>(bytes).ok()?;
+        // An invalid DPAPI envelope with an empty byte array also parses as a map.
+        (!ledger.contains_key("dpapi_v1")).then_some(ledger)
+    })
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidData => "定投记录无法读取或解密".into(),
+        _ => "无法读取定投记录".into(),
+    })
 }
 
 pub fn edit_text(entries: &[Contribution]) -> String {
@@ -89,8 +92,7 @@ pub fn replace_entries(
     if !entries.is_empty() {
         ledger.insert(code.into(), entries);
     }
-    fs::create_dir_all(path.parent().ok_or("定投记录路径无效")?).map_err(|_| "无法创建数据目录")?;
-    crate::plans::save_private(path, &ledger)?;
+    private_json::save(path, &ledger)?;
     Ok(ledger)
 }
 
@@ -182,21 +184,27 @@ pub fn simulation_lines(code: &str, result: Simulation) -> Vec<String> {
     ]
 }
 
-pub(crate) fn decimal_units(raw: &str, precision: u32) -> Option<u64> {
-    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
-    if whole.is_empty()
-        || whole.len() > 12
-        || fraction.len() > precision as usize
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|byte| byte.is_ascii_digit())
-    {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn legacy_ledger_migrates_only_on_save_and_keeps_other_funds() {
+        let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+        let original =
+            br#"{"000001":[{"id":"keep","date":"2020-01-01","amount":"10","shares":"2"}]}"#;
+        fs::write(&path, original).unwrap();
+        let first = read_ledger(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let saved = replace_entries(&path, "000002", &[], "2020-01-02 30 4").unwrap();
+        assert_eq!(first["000001"], saved["000001"]);
+        assert_eq!(read_ledger(&path).unwrap(), saved);
+        assert!(!fs::read_to_string(&path).unwrap().contains("000001"));
+        assert!(replace_entries(&path, "000002", &[], "").is_err());
+        assert_eq!(read_ledger(&path).unwrap(), saved);
+        fs::write(&path, br#"{"dpapi_v1":[]}"#).unwrap();
+        assert!(read_ledger(&path).is_err());
+        fs::remove_file(path).unwrap();
     }
-    let scale = 10_u64.pow(precision);
-    let integral = whole.parse::<u64>().ok()?.checked_mul(scale)?;
-    let decimals =
-        fraction.parse::<u64>().unwrap_or_default() * 10_u64.pow(precision - fraction.len() as u32);
-    integral.checked_add(decimals)
 }

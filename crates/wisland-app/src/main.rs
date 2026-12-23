@@ -4,6 +4,7 @@ mod backdrop;
 mod bilibili_bridge;
 mod composition;
 mod config_sync;
+mod decimal;
 mod diagnostics;
 mod frame_loop;
 mod frame_render;
@@ -24,12 +25,14 @@ mod placement;
 mod plans;
 mod plugin_runtime;
 mod plugins;
+mod private_json;
 mod research;
 mod resources;
 mod service_events;
 mod settings_input;
 mod settings_panel;
 mod stock_alerts;
+mod stock_watchlist;
 mod translation;
 mod typography;
 mod weather_ui;
@@ -473,12 +476,7 @@ fn main() {
     let fund_quote: Option<PublishedNav> = None;
     let simulation_request_id = 0;
     let research_report: Option<String> = None;
-    let init_utc = chrono::Utc::now();
-    expanded.m4.stock_market_status = [
-        format!("A股 · {}", stock_alerts::market_status("a", init_utc)),
-        format!("港股 · {}", stock_alerts::market_status("hk", init_utc)),
-        format!("美股 · {}", stock_alerts::market_status("us", init_utc)),
-    ];
+    expanded.m4.stock_market_status = stock_watchlist::statuses(chrono::Utc::now());
     expanded.m4.simulation_lines = vec!["用同一笔预算对比每周和每月定投".into()];
     if valid_code(&fund_code) {
         expanded.m4.fund_watch.status = format!("正在查询 {fund_code}…");

@@ -31,8 +31,19 @@ pub struct InvestmentRow {
 }
 
 impl Investments {
+    const PAGE_SIZE: usize = 4;
+
+    fn pages(&self) -> usize {
+        self.watch.len().div_ceil(Self::PAGE_SIZE).max(1)
+    }
+
+    pub fn replace_rows(&mut self, rows: Vec<InvestmentRow>) {
+        self.watch = rows;
+        self.page = self.page.min(self.pages() - 1);
+    }
+
     pub fn turn(&mut self, next: bool) {
-        let last = self.watch.len().saturating_sub(1) / 4;
+        let last = self.pages() - 1;
         self.page = if next {
             self.page.saturating_add(1).min(last)
         } else {
@@ -72,21 +83,21 @@ fn list_card_rect(r: RectF, has_footer: bool) -> RectF {
 }
 
 pub(super) fn layout(r: RectF, m: &M4PagesData) -> Vec<(StocksAction, RectF)> {
-    if m.stock_subtab != 1 {
+    if m.stock_tab() != Some(StockTab::Portfolio) {
         return vec![];
     }
     let v = &m.investments;
     let rows = &v.watch;
     let page = v.page;
-    let has_paging = rows.len() > 4;
+    let has_paging = v.pages() > 1;
     let has_footer = has_paging || !v.status.is_empty();
     let mut buttons = vec![(StocksAction::Reveal, eye_btn_rect(r))];
 
     let card = list_card_rect(r, has_footer);
     let inner_h = (card.h - 10.0).max(120.0);
-    let row_h = (inner_h / 4.0).clamp(38.0, 52.0);
-    for i in 0..4 {
-        let index = page * 4 + i;
+    let row_h = (inner_h / Investments::PAGE_SIZE as f32).clamp(38.0, 52.0);
+    for i in 0..Investments::PAGE_SIZE {
+        let index = page * Investments::PAGE_SIZE + i;
         if index < rows.len() {
             buttons.push((
                 StocksAction::PlanRow(index),
@@ -110,7 +121,7 @@ pub(super) fn layout(r: RectF, m: &M4PagesData) -> Vec<(StocksAction, RectF)> {
             },
         ));
     }
-    if (page + 1) * 4 < rows.len() {
+    if page + 1 < v.pages() {
         buttons.push((
             StocksAction::PlanPage(true),
             RectF {
@@ -381,7 +392,7 @@ pub(super) fn paint(
     );
 
     // 2. Unified Glass Holdings List
-    let has_paging = rows.len() > 4;
+    let has_paging = v.pages() > 1;
     let has_footer = has_paging || !v.status.is_empty();
     let card = list_card_rect(r, has_footer);
     fill_rr(ctx, card, 16.0, d2d_color(p.card, 0.68 * alpha));
@@ -649,7 +660,7 @@ pub(super) fn paint(
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
     } else if has_paging {
-        let total_pages = rows.len().div_ceil(4).max(1);
+        let total_pages = v.pages();
         let page = v.page;
         draw_txt(
             ctx,
@@ -673,7 +684,7 @@ mod tests {
     #[test]
     fn controls_and_paging_match_painted_rows() {
         let mut m = M4PagesData {
-            stock_subtab: 1,
+            stock_subtab: StockTab::Portfolio as usize,
             ..Default::default()
         };
         let r = RectF {
@@ -701,5 +712,12 @@ mod tests {
         m.investments.turn(true);
         assert_eq!(hit(&m, 40., 130.), Some(StocksAction::PlanRow(4)));
         assert_eq!(hit(&m, 470., 15.), Some(StocksAction::ActionBtn));
+        m.investments
+            .replace_rows(m.investments.watch[..4].to_vec());
+        assert_eq!(m.investments.page, 0);
+        assert_eq!(hit(&m, 40., 130.), Some(StocksAction::PlanRow(0)));
+        m.investments.replace_rows(Vec::new());
+        m.investments.turn(true);
+        assert_eq!(m.investments.page, 0);
     }
 }

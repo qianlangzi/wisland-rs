@@ -1190,14 +1190,16 @@ impl LiquidGlassRenderer {
         }
         if let Some(expanded) = frame.expanded {
             paint_expanded(
-                &self.d2d_ctx,
-                &self.formats,
+                crate::paint::PaintContext {
+                    ctx: &self.d2d_ctx,
+                    formats: &self.formats,
+                    palette: &frame.palette,
+                    alpha: frame.expanded_alpha,
+                },
                 &self.brands,
                 &mut self.home_images,
                 frame.body_rect,
-                &frame.palette,
                 expanded,
-                frame.expanded_alpha,
             );
         }
 

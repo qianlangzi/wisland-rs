@@ -15,11 +15,11 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{NAV_H, PAD};
-use wisland_core::theme::{Glyphs, Palette};
+use wisland_core::theme::Glyphs;
 use wisland_sdk::{PluginTabInfo, PluginView};
 
 use crate::brand::BrandIcons;
-use crate::compact::TextFormats;
+use crate::paint::PaintContext;
 use crate::home_images::HomeImages;
 use crate::home_view::{HomeLayout, HomeView, paint_home_page};
 use crate::pages_m4::{
@@ -640,7 +640,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         PageKey::Stocks => {
             let layout = StocksLayout::new(content, &state.m4);
             zones.stock_action_btn = layout.action_btn.map(|(rect, _)| rect);
-            if state.m4.stock_subtab == 3 {
+            if state.m4.stock_tab() == Some(crate::pages::stocks::StockTab::Research) {
                 zones.stock_research_report = Some(RectF {
                     y: content.y + 80.0,
                     h: (content.h - 80.0).max(0.0),
@@ -670,15 +670,13 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
 
 /// Paints the expanded NavBar and active page using Direct2D + DirectWrite.
 pub(crate) fn paint_expanded(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     brands: &BrandIcons,
     images: &mut HomeImages,
     body: RectF,
-    palette: &Palette,
     state: &ExpandedRenderState,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     if alpha <= 0.01 || body.w < 200.0 || body.h < 100.0 {
         return;
     }
@@ -709,7 +707,8 @@ pub(crate) fn paint_expanded(
         right: content.x + content.w,
         bottom: content.y + content.h,
     };
-    let alpha = alpha * (0.35 + 0.65 * progress);
+    let paint = paint.faded(0.35 + 0.65 * progress);
+    let alpha = paint.alpha;
     unsafe {
         ctx.PushAxisAlignedClip(
             &clip,
@@ -720,20 +719,20 @@ pub(crate) fn paint_expanded(
         }
     }
     if let Some(step) = state.onboarding_step {
-        onboarding::paint_onboarding(ctx, formats, content, &zones, palette, state, step, alpha);
+        onboarding::paint_onboarding(paint, content, &zones, state, step);
     } else {
         match state.active_tab {
             PageKey::Knowledge => {
-                paint_knowledge_page(ctx, formats, images, content, &zones, palette, state, alpha)
+                paint_knowledge_page(paint, images, content, &zones, state)
             }
             PageKey::Clipboard => {
-                paint_clipboard_page(ctx, formats, images, content, &zones, palette, state, alpha)
+                paint_clipboard_page(paint, images, content, &zones, state)
             }
             PageKey::Translate => {
                 paint_translate_page(ctx, formats, content, &zones, palette, state, alpha)
             }
             PageKey::Home => {
-                paint_home_page(ctx, formats, images, HomeLayout::new(content), palette, &state.home, alpha)
+                paint_home_page(paint, images, HomeLayout::new(content), &state.home)
             }
             PageKey::Messages => {
                 paint_messages_page(ctx, formats, brands, content, palette, state, alpha)

@@ -99,11 +99,15 @@ cargo build --release -p wisland-app
 .\target\release\wisland-app.exe
 ```
 
-运行工作区测试
+### 开发检查
+
+在 Windows 上运行以下命令，检查 Git 差异中的空白错误、整个工作区的 Rust 格式和 Clippy 警告，并串行运行测试以避免原生窗口互相干扰。脚本遇到失败时会停止，不会改写源码、打包或关闭正在运行的 Wisland。
 
 ```powershell
-cargo test --workspace -- --test-threads=1
+.\scripts\check.ps1
 ```
+
+Git 差异默认与 `HEAD` 比较。使用 `.\scripts\check.ps1 -Base origin/master` 可包含本地提交。仅运行测试时使用 `cargo test --workspace --locked -- --test-threads=1`。
 
 [打包脚本](packaging/build-release.ps1) 会先关闭正在运行的 Wisland，再将发布包写入 `dist/`。默认配置见 [config.example.json](config.example.json)。
 

@@ -273,29 +273,6 @@ pub(crate) fn anchored_contour(
     path
 }
 
-#[cfg(test)]
-mod music_wave_tests {
-    use super::*;
-    #[test]
-    fn only_free_edge_moves_with_audio_and_silence_preserves_the_original_contour(){
-        for edge in [Edge::Top,Edge::Bottom,Edge::Left,Edge::Right]{
-            let (w,h)=if edge.is_horizontal(){(334.,36.)}else{(58.,150.)};
-            let rect=RectF{x:13.,y:23.,w,h};
-            let original=anchored_path(rect,edge,13.,16.);
-            let wave=|level,t|anchored_contour(rect, edge, 13., 16., Some((level,t)), None);
-            assert_eq!(original,wave(0.,0.));
-            let moving=wave(0.9,1.);
-            assert_ne!(moving,wave(0.9,1.2));
-            assert_eq!(original[..6],moving[..6]);
-            assert_eq!(original[7..],moving[moving.len()-4..]);
-            let flat=flatten_path(&moving,0.05);
-            let depth=if edge.is_horizontal(){h}else{w};
-            let far=flat.iter().map(|p|if edge.is_horizontal(){p.y}else{p.x}).map(|v|(v-edge.line(rect)).abs()).fold(0f32,f32::max);
-            assert!(far>depth+1. && far<=depth+2.5);
-        }
-    }
-}
-
 pub fn body_points(rect: RectF, radii: [f32; 4], step: f32) -> Vec<PointF> {
     let step = if step.is_finite() && step > 0.0 {
         step
@@ -653,4 +630,27 @@ pub fn point_in_polygon(point: PointF, poly: &[PointF]) -> bool {
         prev = next;
     }
     inside
+}
+
+#[cfg(test)]
+mod music_wave_tests {
+    use super::*;
+    #[test]
+    fn only_free_edge_moves_with_audio_and_silence_preserves_the_original_contour(){
+        for edge in [Edge::Top,Edge::Bottom,Edge::Left,Edge::Right]{
+            let (w,h)=if edge.is_horizontal(){(334.,36.)}else{(58.,150.)};
+            let rect=RectF{x:13.,y:23.,w,h};
+            let original=anchored_path(rect,edge,13.,16.);
+            let wave=|level,t|anchored_contour(rect, edge, 13., 16., Some((level,t)), None);
+            assert_eq!(original,wave(0.,0.));
+            let moving=wave(0.9,1.);
+            assert_ne!(moving,wave(0.9,1.2));
+            assert_eq!(original[..6],moving[..6]);
+            assert_eq!(original[7..],moving[moving.len()-4..]);
+            let flat=flatten_path(&moving,0.05);
+            let depth=if edge.is_horizontal(){h}else{w};
+            let far=flat.iter().map(|p|if edge.is_horizontal(){p.y}else{p.x}).map(|v|(v-edge.line(rect)).abs()).fold(0f32,f32::max);
+            assert!(far>depth+1. && far<=depth+2.5);
+        }
+    }
 }

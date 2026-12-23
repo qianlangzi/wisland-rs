@@ -9,6 +9,7 @@ use tracing::warn;
 use wisland_core::config::Config;
 use wisland_core::state::IslandMode;
 use wisland_core::theme::{Glyphs, kind_color, kind_light_color};
+use wisland_render::pages::stocks::StockMarket;
 use wisland_render::{
     ActivityBanner, ExpandedRenderState, FundWatchView, MessageHistoryRow,
     PageKey, StockRowView, WeatherPageView,
@@ -36,7 +37,7 @@ use crate::frame_loop::AppState;
 use crate::input::page_content_height;
 use crate::notifications;
 use crate::research;
-use crate::stock_alerts;
+use crate::{stock_alerts, stock_watchlist};
 use crate::translation;
 use crate::weather_ui;
 
@@ -624,7 +625,7 @@ pub(crate) fn spawn_stocks(
     wake: &Arc<PageWake>,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
 ) -> tokio::task::JoinHandle<()> {
-    let watchlist = extract_string_list(config, "stocks.watchlist");
+    let watchlist = stock_watchlist::current(config);
     let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(2);
     let settings = config.clone();
     let wake = Arc::clone(wake);
@@ -644,9 +645,9 @@ pub(crate) fn spawn_stocks(
         let mut svc: Option<StockService> = None;
         loop {
             let clock = chrono::Utc::now();
-            let trading = ["a", "hk", "us"]
+            let trading = StockMarket::EXCHANGES
                 .into_iter()
-                .any(|market| stock_alerts::active_day(market, clock).is_some());
+                .any(|market| stock_alerts::active_day(market.key(), clock).is_some());
             if !wake.is_visible() {
                 if !alerts_enabled {
                     svc = None;
@@ -696,11 +697,7 @@ pub(crate) fn spawn_stocks(
                         is_up: q.pct >= 0.0,
                     })
                     .collect();
-                let statuses = [
-                    format!("A股 · {}", stock_alerts::market_status("a", clock)),
-                    format!("港股 · {}", stock_alerts::market_status("hk", clock)),
-                    format!("美股 · {}", stock_alerts::market_status("us", clock)),
-                ];
+                let statuses = stock_watchlist::statuses(clock);
                 let _ = tx.send(AsyncMsg::Stocks(rows, alerts, statuses));
             }
             if !trading || !wake.is_visible() {
@@ -869,27 +866,11 @@ impl AppState<'_> {
             AsyncMsg::StockSearchAdded(outcome) => {
                 match outcome {
                     Ok((code, name, market)) => {
-                        let mut list = extract_string_list(&self.config, "stocks.watchlist");
-                        if !list.iter().any(|c| c.eq_ignore_ascii_case(&code)) {
-                            list.push(code.clone());
-                            self.config.set("stocks.watchlist", serde_json::json!(list));
-                            if let Err(error) = self.config.save(&self.config_path) {
-                                warn!(%error, "could not save watchlist");
-                            }
-                            self.stocks_worker.abort();
-                            self.stocks_worker = spawn_stocks(
-                                &self.rt,
-                                &self.config,
-                                self.expanded.visible_tabs.contains(&PageKey::Stocks),
-                                &self.stocks_wake,
-                                &self.tx,
-                            );
+                        let mut list = stock_watchlist::current(&self.config);
+                        if stock_watchlist::extend(&mut list, [code.as_str()]) {
+                            self.save_stock_watchlist(list);
                         }
-                        self.expanded.m4.stock_market = match market.as_str() {
-                            "hk" => 1,
-                            "us" => 2,
-                            _ => 0,
-                        };
+                        self.expanded.m4.stock_market = StockMarket::from_key(&market) as usize;
                         self.expanded.m4.stock_status = if name.is_empty() {
                             format!("已添加 {code}")
                         } else {
@@ -905,7 +886,6 @@ impl AppState<'_> {
             AsyncMsg::FundQuote(req_id, result) if req_id == self.fund_request_id => {
                 match result {
                     Ok(quote) => {
-
                         self.expanded.m4.fund_watch = FundWatchView {
                             code: quote.code.clone(),
                             name: quote.name.clone(),
@@ -923,7 +903,7 @@ impl AppState<'_> {
                             self.select_fund(&quote.code);
                             self.minute_request_id += 1;
                             let m = &mut self.expanded.m4;
-                            m.stock_market = 3;
+                            m.stock_market = StockMarket::Fund as usize;
                             m.stock_status.clear();
                             m.stock_selected = Some(quote.code.clone());
                             m.stock_minute_points.clone_from(&quote.recent_navs);

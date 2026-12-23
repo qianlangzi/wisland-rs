@@ -140,7 +140,7 @@ pub fn capture_screen_region_for_window(
         let pixels = slice::from_raw_parts(bits.cast::<u8>(), len);
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(len).ok()?;
-        for pixel in pixels.chunks_exact(4) {
+        for pixel in pixels.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
         }
         let (luminance, signature) = compute_luminance_and_sig(&rgba);
@@ -185,9 +185,9 @@ impl Drop for CaptureResources {
 pub fn compute_luminance_and_sig(rgba: &[u8]) -> (f32, u64) {
     let mut signature = 0xcbf2_9ce4_8422_2325_u64;
     let mut rgb = [0_u64; 3];
-    let mut pixels = rgba.chunks_exact(4);
+    let (pixels, remainder) = rgba.as_chunks::<4>();
     let count = pixels.len();
-    for pixel in &mut pixels {
+    for pixel in pixels {
         rgb[0] += u64::from(pixel[0]);
         rgb[1] += u64::from(pixel[1]);
         rgb[2] += u64::from(pixel[2]);
@@ -195,7 +195,7 @@ pub fn compute_luminance_and_sig(rgba: &[u8]) -> (f32, u64) {
             signature = (signature ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
         }
     }
-    for &byte in pixels.remainder() {
+    for &byte in remainder {
         signature = (signature ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
     }
     let luminance = if count == 0 {
@@ -245,5 +245,23 @@ mod tests {
         assert!(capture_screen_region(0, 0, 0, 10, 1).is_none());
         assert!(capture_screen_region(0, 0, 10, -1, 1).is_none());
         assert!(capture_screen_region(0, 0, 10, 10, 0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::compute_luminance_and_sig;
+
+    #[test]
+    fn incomplete_pixel_bytes_affect_only_the_signature() {
+        let white = [255; 4];
+        let (luminance, sig) = compute_luminance_and_sig(&white);
+        assert!((luminance - 1.).abs() < f32::EPSILON);
+        for extra in 1..4 {
+            let (value, other) = compute_luminance_and_sig(&[255; 7][..4 + extra]);
+            assert_eq!(value, luminance);
+            assert_ne!(sig, other);
+        }
+        assert_eq!(compute_luminance_and_sig(&[255; 3]).0, 0.);
     }
 }

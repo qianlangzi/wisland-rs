@@ -512,7 +512,7 @@ unsafe extern "system" fn wnd_proc(
                 .cols
                 .iter()
                 .position(|r| in_rect(*r, pt.x, pt.y))
-                .or_else(|| match st.hover {
+                .or(match st.hover {
                     Hover::Col(c) => Some(c),
                     _ => None,
                 });

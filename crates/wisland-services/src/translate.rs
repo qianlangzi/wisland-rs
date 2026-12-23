@@ -898,13 +898,12 @@ pub fn parse_google_clients5(body: &Value, target_label: &str) -> Option<Transla
             first_str.trim().to_owned(),
             arr.get(1).and_then(Value::as_str).map(str::to_owned),
         )
-    } else if let Some(inner) = arr.first().and_then(Value::as_array) {
+    } else {
+        let inner = arr.first().and_then(Value::as_array)?;
         (
             inner.first()?.as_str()?.trim().to_owned(),
             inner.get(1).and_then(Value::as_str).map(str::to_owned),
         )
-    } else {
-        return None;
     };
     if translated.is_empty() {
         return None;

@@ -11,9 +11,14 @@ use crate::compact::{TextFormats, d2d_color};
 use crate::expanded::ExpandedRenderState;
 
 use super::M4PagesData;
+mod navigation;
 mod portfolio;
+mod research;
+mod watchlist;
 use super::primitives::{draw_txt, fill_rr, is_hovered, sliding_rect, stroke_rr};
+pub use navigation::{StockMarket, StockTab, stock_market_key};
 pub use portfolio::{InvestmentRow, Investments, PortfolioSummary};
+use research::paint_research_tab;
 
 #[derive(Clone, Debug)]
 pub struct StockRowView {
@@ -55,21 +60,12 @@ pub enum StocksAction {
     ResearchOpenFull,
 }
 
-pub fn stock_market_key(idx: usize) -> &'static str {
-    match idx {
-        1 => "hk",
-        2 => "us",
-        3 => "fund",
-        _ => "a",
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct StocksLayout {
     portfolio: Vec<(StocksAction, RectF)>,
-    pub subtabs: [RectF; 4],
+    pub subtabs: [RectF; StockTab::ALL.len()],
     pub action_btn: Option<(RectF, &'static str)>,
-    pub market_tabs: Option<[RectF; 4]>,
+    pub market_tabs: Option<[RectF; StockMarket::ALL.len()]>,
     pub detail_card: Option<RectF>,
     pub detail_code: Option<String>,
     pub detail_research_btn: Option<RectF>,
@@ -91,7 +87,7 @@ impl StocksLayout {
             h: 28.0,
         });
         let action_btn = stock_action(content, data.stock_subtab);
-        if data.stock_subtab == 3 {
+        if data.stock_tab() == Some(StockTab::Research) {
             let has_report = !data.research_running
                 && (!data.research_summary.is_empty() || !data.research_sections.is_empty());
             let mut research_section_tabs = Vec::new();
@@ -137,7 +133,7 @@ impl StocksLayout {
                 research_full_btn,
             };
         }
-        if data.stock_subtab != 0 {
+        if data.stock_tab() != Some(StockTab::Watchlist) {
             return Self {
                 portfolio: portfolio::layout(content, data),
                 subtabs,
@@ -328,9 +324,9 @@ pub fn paint_stocks_page(
     let layout = StocksLayout::new(content, &state.m4);
 
     // Row 1: Top mode tabs strip + smooth spring-sliding pill + right primary action button
-    let tabs = ["自选盯盘", "持仓账本", "模拟交易", "个股研究"];
+    let tabs = StockTab::ALL.map(|tab| tab.labels().0);
     let first = layout.subtabs[0];
-    let last = layout.subtabs[3];
+    let last = layout.subtabs[tabs.len() - 1];
     let track_r = RectF {
         x: first.x,
         y: first.y,
@@ -440,353 +436,80 @@ fn paint_stocks_body(
     layout: &StocksLayout,
     alpha: f32,
 ) {
+    match state.m4.stock_tab() {
+        Some(StockTab::Portfolio) => {
+            portfolio::paint(ctx, formats, content, palette, state, layout, alpha)
+        }
+        Some(StockTab::Research) => {
+            paint_research_tab(ctx, formats, content, palette, state, layout, alpha)
+        }
+        Some(StockTab::Simulation) => {
+            paint_simulation(ctx, formats, content, palette, state, alpha)
+        }
+        Some(StockTab::Watchlist) => {
+            watchlist::paint(ctx, formats, content, palette, state, layout, alpha)
+        }
+        None => {}
+    }
+}
+
+fn paint_simulation(
+    ctx: &ID2D1DeviceContext,
+    formats: &TextFormats,
+    content: RectF,
+    palette: &Palette,
+    state: &ExpandedRenderState,
+    alpha: f32,
+) {
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
-    let pill_fg = d2d_color(palette.pill_fg.unwrap_or(palette.text), alpha);
-    let _ = pill_fg;
+    let panel_y = content.y + 36.0;
+    let panel_r = RectF {
+        x: content.x,
+        y: panel_y,
+        w: content.w,
+        h: (content.h - 36.0).max(96.0),
+    };
+    fill_rr(ctx, panel_r, 16.0, d2d_color(palette.card, 0.80 * alpha));
 
-    if state.m4.stock_subtab == 1 {
-        portfolio::paint(ctx, formats, content, palette, state, layout, alpha);
-        return;
-    }
-
-    if state.m4.stock_subtab == 3 {
-        paint_research_tab(ctx, formats, content, palette, state, layout, alpha);
-        return;
-    }
-
-    if state.m4.stock_subtab == 2 {
-        let panel_y = content.y + 36.0;
-        let panel_r = RectF {
-            x: content.x,
-            y: panel_y,
-            w: content.w,
-            h: (content.h - 36.0).max(96.0),
-        };
-        fill_rr(ctx, panel_r, 16.0, d2d_color(palette.card, 0.80 * alpha));
-
-        let lines = &state.m4.simulation_lines;
-        if lines.is_empty() {
-            draw_txt(
-                ctx,
-                &formats.body_medium,
-                "暂无数据，请点击右上角按钮操作",
-                panel_r,
-                text3,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-            return;
-        }
-        let mut y = panel_r.y + 10.0;
-        let divider_col = d2d_color(palette.text, 0.08 * alpha);
-        for (idx, line) in lines.iter().take(7).enumerate() {
-            let h = if line.contains('\n') {
-                44.0
-            } else if idx == 0 {
-                30.0
-            } else {
-                28.0
-            };
-            if y + h > panel_r.y + panel_r.h - 6.0 {
-                break;
-            }
-            if idx > 0
-                && let Ok(div_brush) = unsafe { ctx.CreateSolidColorBrush(&divider_col, None) }
-            {
-                unsafe {
-                    ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: panel_r.x + 14.0,
-                            y: y - 2.0,
-                        },
-                        D2D_POINT_2F {
-                            x: panel_r.x + panel_r.w - 14.0,
-                            y: y - 2.0,
-                        },
-                        &div_brush,
-                        1.0,
-                        None,
-                    );
-                }
-            }
-            let fmt = if idx == 0 {
-                &formats.title_sm
-            } else {
-                &formats.body_sub
-            };
-            let col = if idx == 0 { text1 } else { text2 };
-            draw_txt(
-                ctx,
-                fmt,
-                line,
-                RectF {
-                    x: panel_r.x + 14.0,
-                    y,
-                    w: panel_r.w - 28.0,
-                    h,
-                },
-                col,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-            y += h + 4.0;
-        }
-        return;
-    }
-
-    // Row 2: Compact A股 / 港股 / 美股 / 基金 filter chips with sliding spring pill + live status dot
-    if let Some(mtabs) = layout.market_tabs {
-        let mlabels = ["A股", "港股", "美股", "基金"];
-        let active_m = sliding_rect(&mtabs, state.m4.stock_market_anim);
-        fill_rr(ctx, active_m, 12.0, d2d_color(palette.card, 0.94 * alpha));
-        stroke_rr(
-            ctx,
-            active_m,
-            12.0,
-            d2d_color(palette.text, 0.16 * alpha),
-            1.0,
-        );
-        for (i, (lbl, r)) in mlabels.iter().zip(mtabs.iter()).enumerate() {
-            let active = state.m4.stock_market == i;
-            let hov = !active && is_hovered(state, *r);
-            if hov {
-                fill_rr(ctx, *r, 12.0, d2d_color(palette.hover, 0.72 * alpha));
-            }
-            draw_txt(
-                ctx,
-                if active {
-                    &formats.body_sub
-                } else {
-                    &formats.label_sm
-                },
-                lbl,
-                *r,
-                if active || hov { text1 } else { text3 },
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-
-        let status_label = if state.m4.stock_market == 3 {
-            "场外基金"
-        } else {
-            state
-                .m4
-                .stock_market_status
-                .get(state.m4.stock_market)
-                .map(String::as_str)
-                .unwrap_or("")
-        };
-        let is_live = status_label.contains("交易中");
-        let status_text = if !state.m4.stock_status.is_empty() {
-            state.m4.stock_status.as_str()
-        } else {
-            status_label
-        };
-        if !status_text.is_empty() {
-            let right_x = mtabs[3].x + mtabs[3].w + 12.0;
-            let right_w = (content.x + content.w - right_x - 4.0).max(80.0);
-            if is_live
-                && state.m4.stock_status.is_empty()
-                && let Ok(dot_brush) =
-                    unsafe { ctx.CreateSolidColorBrush(&d2d_color(palette.up, alpha), None) }
-            {
-                unsafe {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: content.x + content.w - 86.0,
-                                y: mtabs[0].y + mtabs[0].h * 0.5,
-                            },
-                            radiusX: 3.0,
-                            radiusY: 3.0,
-                        },
-                        &dot_brush,
-                    );
-                }
-            }
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                status_text,
-                RectF {
-                    x: right_x,
-                    y: mtabs[0].y,
-                    w: right_w,
-                    h: mtabs[0].h,
-                },
-                if is_live && state.m4.stock_status.is_empty() {
-                    text2
-                } else {
-                    text3
-                },
-                DWRITE_TEXT_ALIGNMENT_TRAILING,
-            );
-        }
-    }
-
-    // Optional selected stock intraday detail card
-    if let (Some(card), Some(sel_code)) = (layout.detail_card, layout.detail_code.as_deref())
-        && let Some(row) = state
-            .m4
-            .stocks
-            .iter()
-            .find(|s| s.code.eq_ignore_ascii_case(sel_code))
-    {
-        fill_rr(ctx, card, 16.0, d2d_color(palette.card, 0.88 * alpha));
-        let pct_rgba = if row.is_up { palette.up } else { palette.down };
-        let title_w = (card.w - 300.0).max(120.0);
+    let lines = &state.m4.simulation_lines;
+    if lines.is_empty() {
         draw_txt(
             ctx,
             &formats.body_medium,
-            &row.name,
-            RectF {
-                x: card.x + 14.0,
-                y: card.y + 8.0,
-                w: title_w,
-                h: 22.0,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        let quote_str = format!("{}  {}", row.price, row.pct_text);
-        draw_txt(
-            ctx,
-            &formats.body_sub,
-            &quote_str,
-            RectF {
-                x: card.x + 14.0 + title_w + 4.0,
-                y: card.y + 8.0,
-                w: 130.0,
-                h: 22.0,
-            },
-            d2d_color(pct_rgba, alpha),
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-        );
-        if let Some(btn) = layout.detail_research_btn {
-            fill_rr(ctx, btn, 11.0, d2d_color(palette.track, alpha));
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                if row.market == "fund" {
-                    "定投模拟"
-                } else {
-                    "个股研究"
-                },
-                btn,
-                text1,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-        if let Some(btn) = layout.detail_remove_btn {
-            fill_rr(ctx, btn, 11.0, d2d_color(palette.track, alpha));
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                if row.market == "fund" {
-                    "更多"
-                } else {
-                    "删除"
-                },
-                btn,
-                text2,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-        if let Some(btn) = layout.detail_close_btn {
-            draw_txt(
-                ctx,
-                &formats.body_sub,
-                "×",
-                btn,
-                text3,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-        let spark_r = RectF {
-            x: card.x + 14.0,
-            y: card.y + 36.0,
-            w: card.w - 28.0,
-            h: 44.0,
-        };
-        if state.m4.stock_minute_points.len() >= 2 {
-            let baseline = (row.prev_close > 0.0).then_some(row.prev_close);
-            paint_sparkline(
-                ctx,
-                spark_r,
-                &state.m4.stock_minute_points,
-                baseline,
-                pct_rgba,
-                palette,
-                alpha,
-            );
-        } else {
-            let hint = if state.m4.stock_minute_loading {
-                "正在加载走势…"
-            } else if row.market == "fund" {
-                "暂无近期净值走势"
-            } else {
-                "暂无分时走势数据"
-            };
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                hint,
-                spark_r,
-                text3,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-    }
-
-    // Unified glass container for the stock list
-    let list_top = if let Some(card) = layout.detail_card {
-        card.y + card.h + 8.0
-    } else {
-        content.y + 68.0
-    };
-    let list_box = RectF {
-        x: content.x,
-        y: list_top,
-        w: content.w,
-        h: (content.y + content.h - list_top).max(60.0),
-    };
-    fill_rr(ctx, list_box, 16.0, d2d_color(palette.card, 0.68 * alpha));
-
-    if layout.stock_rows.is_empty() {
-        let empty_hint = if state.m4.stock_market == 3 {
-            "暂无自选基金，点击右上角「+ 添加」或在持仓账本中配置"
-        } else {
-            "该市场暂无自选，点击右上角「+ 添加」搜索股票代码或名称"
-        };
-        draw_txt(
-            ctx,
-            &formats.body_sub,
-            empty_hint,
-            list_box,
+            "暂无数据，请点击右上角按钮操作",
+            panel_r,
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
         return;
     }
-
-    // Filtered StockList rows inside the unified glass card (clean non-overlapping columns + hairlines)
-    let divider_col = d2d_color(palette.text, 0.06 * alpha);
-    for (idx, (code, row_r)) in layout.stock_rows.iter().enumerate() {
-        let Some(row) = state.m4.stocks.iter().find(|s| s.code == *code) else {
-            continue;
+    let mut y = panel_r.y + 10.0;
+    let divider_col = d2d_color(palette.text, 0.08 * alpha);
+    for (idx, line) in lines.iter().take(7).enumerate() {
+        let h = if line.contains('\n') {
+            44.0
+        } else if idx == 0 {
+            30.0
+        } else {
+            28.0
         };
+        if y + h > panel_r.y + panel_r.h - 6.0 {
+            break;
+        }
         if idx > 0
             && let Ok(div_brush) = unsafe { ctx.CreateSolidColorBrush(&divider_col, None) }
         {
             unsafe {
                 ctx.DrawLine(
                     D2D_POINT_2F {
-                        x: row_r.x + 14.0,
-                        y: row_r.y,
+                        x: panel_r.x + 14.0,
+                        y: y - 2.0,
                     },
                     D2D_POINT_2F {
-                        x: row_r.x + row_r.w - 14.0,
-                        y: row_r.y,
+                        x: panel_r.x + panel_r.w - 14.0,
+                        y: y - 2.0,
                     },
                     &div_brush,
                     1.0,
@@ -794,600 +517,31 @@ fn paint_stocks_body(
                 );
             }
         }
-        let is_selected = layout
-            .detail_code
-            .as_deref()
-            .is_some_and(|sel| sel.eq_ignore_ascii_case(&row.code));
-        let row_hov = !is_selected && is_hovered(state, *row_r);
-        if is_selected {
-            fill_rr(
-                ctx,
-                RectF {
-                    x: row_r.x + 4.0,
-                    y: row_r.y + 2.0,
-                    w: row_r.w - 8.0,
-                    h: row_r.h - 4.0,
-                },
-                10.0,
-                d2d_color(palette.pill, 0.55 * alpha),
-            );
-        } else if row_hov {
-            fill_rr(
-                ctx,
-                RectF {
-                    x: row_r.x + 4.0,
-                    y: row_r.y + 2.0,
-                    w: row_r.w - 8.0,
-                    h: row_r.h - 4.0,
-                },
-                10.0,
-                d2d_color(
-                    palette.hover,
-                    if state.pointer_down { 1.0 } else { 0.8 } * alpha,
-                ),
-            );
-        }
-        // Name (w=184) + Code (x+202, w=88) -> zero overlap even for long ETF names
-        draw_txt(
-            ctx,
-            &formats.body_medium,
-            &row.name,
-            RectF {
-                x: row_r.x + 14.0,
-                y: row_r.y,
-                w: 184.0,
-                h: row_r.h,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            &row.code,
-            RectF {
-                x: row_r.x + 204.0,
-                y: row_r.y,
-                w: 96.0,
-                h: row_r.h,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        draw_txt(
-            ctx,
-            &formats.title_sm,
-            &row.price,
-            RectF {
-                x: row_r.x + row_r.w - 196.0,
-                y: row_r.y,
-                w: 94.0,
-                h: row_r.h,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-        );
-
-        let pct_rgba = if row.is_up { palette.up } else { palette.down };
-        let pill_r = RectF {
-            x: row_r.x + row_r.w - 92.0,
-            y: row_r.y + (row_r.h - 22.0) * 0.5,
-            w: 78.0,
-            h: 22.0,
-        };
-        let bg = Rgba::new(pct_rgba.r, pct_rgba.g, pct_rgba.b, 46);
-        fill_rr(ctx, pill_r, 11.0, d2d_color(bg, alpha));
-        draw_txt(
-            ctx,
-            &formats.nav_bold,
-            &row.pct_text,
-            pill_r,
-            d2d_color(pct_rgba, alpha),
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-    }
-}
-
-fn paint_research_tab(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
-    content: RectF,
-    palette: &Palette,
-    state: &ExpandedRenderState,
-    layout: &StocksLayout,
-    alpha: f32,
-) {
-    let text1 = d2d_color(palette.text, alpha);
-    let text2 = d2d_color(palette.text, palette.t2 * alpha);
-    let text3 = d2d_color(palette.text, palette.t3 * alpha);
-    let m4 = &state.m4;
-    let top_y = content.y + 36.0;
-    let full_h = (content.h - 36.0).max(120.0);
-
-    // 1. Running state: live progress bar + stage indicator
-    if m4.research_running {
-        let card = RectF {
-            x: content.x,
-            y: top_y,
-            w: content.w,
-            h: full_h,
-        };
-        fill_rr(ctx, card, 16.0, d2d_color(palette.card, 0.84 * alpha));
-        let heading = if m4.research_symbol.is_empty() {
-            "正在启动多智能体研判…".to_owned()
+        let fmt = if idx == 0 {
+            &formats.title_sm
         } else {
-            format!("正在研判 {}", m4.research_symbol)
+            &formats.body_sub
         };
+        let col = if idx == 0 { text1 } else { text2 };
         draw_txt(
             ctx,
-            &formats.title_sm,
-            &heading,
+            fmt,
+            line,
             RectF {
-                x: card.x + 18.0,
-                y: card.y + 26.0,
-                w: card.w - 96.0,
-                h: 26.0,
+                x: panel_r.x + 14.0,
+                y,
+                w: panel_r.w - 28.0,
+                h,
             },
-            text1,
+            col,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let pct_label = format!("{}%", m4.research_progress.min(100));
-        draw_txt(
-            ctx,
-            &formats.title_sm,
-            &pct_label,
-            RectF {
-                x: card.x + card.w - 78.0,
-                y: card.y + 26.0,
-                w: 60.0,
-                h: 26.0,
-            },
-            d2d_color(palette.up, alpha),
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-        );
-        let bar_r = RectF {
-            x: card.x + 18.0,
-            y: card.y + 64.0,
-            w: card.w - 36.0,
-            h: 8.0,
-        };
-        fill_rr(ctx, bar_r, 4.0, d2d_color(palette.track, alpha));
-        let frac = (m4.research_progress.clamp(4, 100) as f32) / 100.0;
-        let fill_r = RectF {
-            w: (bar_r.w * frac).max(10.0),
-            ..bar_r
-        };
-        fill_rr(ctx, fill_r, 4.0, d2d_color(palette.up, 0.9 * alpha));
-        let stage = if m4.research_stage.is_empty() {
-            "正在获取研究数据…".to_owned()
-        } else {
-            format!("当前阶段 · {}", m4.research_stage)
-        };
-        draw_txt(
-            ctx,
-            &formats.body_medium,
-            &stage,
-            RectF {
-                x: card.x + 18.0,
-                y: card.y + 88.0,
-                w: card.w - 36.0,
-                h: 24.0,
-            },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "可先收起灵动岛继续工作，完成后顶部会弹窗提醒",
-            RectF {
-                x: card.x + 18.0,
-                y: card.y + full_h - 42.0,
-                w: card.w - 36.0,
-                h: 24.0,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        return;
-    }
-
-    let has_report = !m4.research_summary.is_empty() || !m4.research_sections.is_empty();
-
-    // 2. Error state (no report)
-    if !has_report && !m4.research_error.is_empty() {
-        let card = RectF {
-            x: content.x,
-            y: top_y,
-            w: content.w,
-            h: full_h,
-        };
-        fill_rr(ctx, card, 16.0, d2d_color(palette.card, 0.82 * alpha));
-        let badge = RectF {
-            x: card.x + 18.0,
-            y: card.y + 22.0,
-            w: 76.0,
-            h: 22.0,
-        };
-        let warn_bg = Rgba::new(palette.down.r, palette.down.g, palette.down.b, 46);
-        fill_rr(ctx, badge, 11.0, d2d_color(warn_bg, alpha));
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "研究未完成",
-            badge,
-            d2d_color(palette.down, alpha),
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-        draw_txt(
-            ctx,
-            &formats.body_medium,
-            &m4.research_error,
-            RectF {
-                x: card.x + 18.0,
-                y: card.y + 56.0,
-                w: card.w - 36.0,
-                h: 64.0,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "提示：可在「设置 → 股票与研究」填写 TradingAgents HTTP 地址与 Token",
-            RectF {
-                x: card.x + 18.0,
-                y: card.y + full_h - 40.0,
-                w: card.w - 36.0,
-                h: 24.0,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        return;
-    }
-
-    // 3. Empty / Ready state
-    if !has_report {
-        let card = RectF {
-            x: content.x,
-            y: top_y,
-            w: content.w,
-            h: full_h,
-        };
-        fill_rr(ctx, card, 16.0, d2d_color(palette.card, 0.80 * alpha));
-        draw_txt(
-            ctx,
-            &formats.title_sm,
-            "个股行情与研究",
-            RectF {
-                x: card.x + 20.0,
-                y: card.y + 48.0,
-                w: card.w - 40.0,
-                h: 26.0,
-            },
-            text1,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-        draw_txt(
-            ctx,
-            &formats.body_sub,
-            "点击右上角「生成研报」输入代码（如 usQQQ / usNVDA），或在自选详情卡点「个股研究」",
-            RectF {
-                x: card.x + 24.0,
-                y: card.y + 84.0,
-                w: card.w - 48.0,
-                h: 40.0,
-            },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "默认分析行情和分时走势，可在设置中接入 TradingAgents 获取多智能体研报",
-            RectF {
-                x: card.x + 24.0,
-                y: card.y + 132.0,
-                w: card.w - 48.0,
-                h: 24.0,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-        return;
-    }
-
-    // 4. Structured Conclusion Card + Section Detail Card
-    let summary_card = RectF {
-        x: content.x,
-        y: top_y,
-        w: content.w,
-        h: 112.0,
-    };
-    fill_rr(
-        ctx,
-        summary_card,
-        16.0,
-        d2d_color(palette.card, 0.84 * alpha),
-    );
-
-    let title_str = if m4.research_date.is_empty() {
-        m4.research_symbol.clone()
-    } else {
-        format!("{}  ·  {}", m4.research_symbol, m4.research_date)
-    };
-    draw_txt(
-        ctx,
-        &formats.title_sm,
-        &title_str,
-        RectF {
-            x: summary_card.x + 14.0,
-            y: summary_card.y + 9.0,
-            w: 220.0,
-            h: 24.0,
-        },
-        text1,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-    );
-    if m4.research_cached {
-        let chip = RectF {
-            x: summary_card.x + 236.0,
-            y: summary_card.y + 11.0,
-            w: 44.0,
-            h: 20.0,
-        };
-        fill_rr(ctx, chip, 10.0, d2d_color(palette.track, alpha));
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "缓存",
-            chip,
-            text3,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-    }
-
-    let rating_label = if !m4.research_rating_cn.is_empty() {
-        m4.research_rating_cn.as_str()
-    } else if !m4.research_rating.is_empty() {
-        m4.research_rating.as_str()
-    } else {
-        "待复核"
-    };
-    let rating_col = match m4.research_rating.as_str() {
-        "Buy" | "Overweight" => palette.up,
-        "Sell" | "Underweight" => palette.down,
-        _ => palette.text,
-    };
-    let rating_r = RectF {
-        x: summary_card.x + summary_card.w - 144.0,
-        y: summary_card.y + 10.0,
-        w: 64.0,
-        h: 22.0,
-    };
-    let rating_bg = Rgba::new(rating_col.r, rating_col.g, rating_col.b, 52);
-    fill_rr(ctx, rating_r, 11.0, d2d_color(rating_bg, alpha));
-    draw_txt(
-        ctx,
-        &formats.nav_bold,
-        rating_label,
-        rating_r,
-        d2d_color(rating_col, alpha),
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-    );
-
-    if let Some(full_btn) = layout.research_full_btn {
-        let hov = is_hovered(state, full_btn);
-        fill_rr(
-            ctx,
-            full_btn,
-            11.0,
-            d2d_color(if hov { palette.hover } else { palette.track }, alpha),
-        );
-        if hov {
-            stroke_rr(
-                ctx,
-                full_btn,
-                11.0,
-                d2d_color(palette.rim1, 0.45 * alpha),
-                1.0,
-            );
-        }
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            "查看全文",
-            full_btn,
-            text1,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
-    }
-
-    let mut by = summary_card.y + 38.0;
-    for pt in m4.research_summary.iter().take(2) {
-        let line = format!("• {pt}");
-        draw_txt(
-            ctx,
-            &formats.body_sub,
-            &line,
-            RectF {
-                x: summary_card.x + 14.0,
-                y: by,
-                w: summary_card.w - 28.0,
-                h: 21.0,
-            },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        by += 22.0;
-    }
-
-    if !m4.research_risk.is_empty() {
-        let risk_line = format!("风险提示：{}", m4.research_risk);
-        draw_txt(
-            ctx,
-            &formats.label_sm,
-            &risk_line,
-            RectF {
-                x: summary_card.x + 14.0,
-                y: summary_card.y + 84.0,
-                w: summary_card.w - 28.0,
-                h: 20.0,
-            },
-            text3,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-    }
-
-    // Bottom Section Switcher & Detail Card
-    let sec_y = summary_card.y + summary_card.h + 8.0;
-    let sec_h = (content.y + content.h - sec_y).max(68.0);
-    let sec_card = RectF {
-        x: content.x,
-        y: sec_y,
-        w: content.w,
-        h: sec_h,
-    };
-    fill_rr(ctx, sec_card, 14.0, d2d_color(palette.card, 0.74 * alpha));
-
-    let active_idx = m4
-        .research_active_section
-        .min(m4.research_sections.len().saturating_sub(1));
-    let sec_rects: Vec<RectF> = layout
-        .research_section_tabs
-        .iter()
-        .map(|(_, r)| *r)
-        .collect();
-    if !sec_rects.is_empty() {
-        let sp = sliding_rect(&sec_rects, m4.research_sec_anim);
-        fill_rr(ctx, sp, 11.0, d2d_color(palette.pill, alpha));
-        stroke_rr(ctx, sp, 11.0, d2d_color(palette.rim1, 0.35 * alpha), 1.0);
-    }
-    for (i, r) in &layout.research_section_tabs {
-        if let Some((title, _)) = m4.research_sections.get(*i) {
-            let active = *i == active_idx;
-            let hov = !active && is_hovered(state, *r);
-            if hov {
-                fill_rr(ctx, *r, 11.0, d2d_color(palette.hover, 0.72 * alpha));
-            }
-            draw_txt(
-                ctx,
-                &formats.label_sm,
-                title,
-                *r,
-                if active || hov { text1 } else { text3 },
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-    }
-
-    if let Some((_, body)) = m4.research_sections.get(active_idx) {
-        draw_txt(
-            ctx,
-            &formats.body_sub,
-            body,
-            RectF {
-                x: sec_card.x + 14.0,
-                y: sec_card.y + 36.0,
-                w: sec_card.w - 28.0,
-                h: (sec_card.h - 44.0).max(24.0),
-            },
-            text2,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-    }
-}
-
-fn paint_sparkline(
-    ctx: &ID2D1DeviceContext,
-    rect: RectF,
-    points: &[f32],
-    baseline: Option<f32>,
-    color: Rgba,
-    palette: &Palette,
-    alpha: f32,
-) {
-    if points.len() < 2 || rect.w <= 4.0 || rect.h <= 4.0 {
-        return;
-    }
-    let mut min_v = f32::INFINITY;
-    let mut max_v = f32::NEG_INFINITY;
-    for &v in points {
-        if v.is_finite() {
-            min_v = min_v.min(v);
-            max_v = max_v.max(v);
-        }
-    }
-    if let Some(b) = baseline.filter(|b| b.is_finite()) {
-        min_v = min_v.min(b);
-        max_v = max_v.max(b);
-    }
-    if !min_v.is_finite() || !max_v.is_finite() {
-        return;
-    }
-    let span = (max_v - min_v).max(1e-4);
-    let pad_y = 3.0;
-    let usable_h = (rect.h - pad_y * 2.0).max(2.0);
-    let map_y = |v: f32| rect.y + pad_y + (1.0 - ((v - min_v) / span).clamp(0.0, 1.0)) * usable_h;
-
-    if let Some(b) = baseline.filter(|b| b.is_finite())
-        && let Ok(base_brush) =
-            unsafe { ctx.CreateSolidColorBrush(&d2d_color(palette.text, 0.22 * alpha), None) }
-    {
-        let by = map_y(b);
-        unsafe {
-            ctx.DrawLine(
-                D2D_POINT_2F { x: rect.x, y: by },
-                D2D_POINT_2F {
-                    x: rect.x + rect.w,
-                    y: by,
-                },
-                &base_brush,
-                1.0,
-                None,
-            );
-        }
-    }
-
-    if let Ok(line_brush) = unsafe { ctx.CreateSolidColorBrush(&d2d_color(color, alpha), None) } {
-        let step_x = rect.w / (points.len() - 1) as f32;
-        let mut prev = D2D_POINT_2F {
-            x: rect.x,
-            y: map_y(points[0]),
-        };
-        for (i, &val) in points.iter().enumerate().skip(1) {
-            let next = D2D_POINT_2F {
-                x: rect.x + i as f32 * step_x,
-                y: map_y(val),
-            };
-            unsafe {
-                ctx.DrawLine(prev, next, &line_brush, 1.7, None);
-            }
-            prev = next;
-        }
-        unsafe {
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: prev,
-                    radiusX: 2.5,
-                    radiusY: 2.5,
-                },
-                &line_brush,
-            );
-        }
+        y += h + 4.0;
     }
 }
 
 pub(crate) fn stock_action(content: RectF, tab: usize) -> Option<(RectF, &'static str)> {
-    let label = match tab {
-        0 => "+ 添加",
-        1 => "配置策略",
-        2 => "运行模拟",
-        3 => "生成研报",
-        _ => return None,
-    };
+    let label = StockTab::from_index(tab)?.labels().1;
     Some((
         RectF {
             x: content.x + content.w - 84.0,

@@ -14,6 +14,9 @@ use wisland_sdk::{
 
 use crate::plugin_runtime;
 
+/// Effects retain their source plugin while the host applies them.
+pub(crate) type PluginEffects = Vec<(&'static str, PluginEffect)>;
+
 struct RegisteredPlugin {
     meta: PluginMeta,
     instance: Box<dyn IslandPlugin>,
@@ -87,7 +90,7 @@ impl PluginManager {
         manifest_path: &Path,
         now_secs: f64,
         config: &Config,
-    ) -> Result<(PluginMeta, Vec<(&'static str, PluginEffect)>), String> {
+    ) -> Result<(PluginMeta, PluginEffects), String> {
         let builtin_ids: Vec<&str> = self
             .plugins
             .iter()
@@ -137,7 +140,7 @@ impl PluginManager {
         &mut self,
         now_secs: f64,
         config: &Config,
-    ) -> (usize, Vec<(&'static str, PluginEffect)>) {
+    ) -> (usize, PluginEffects) {
         self.plugins.retain(|p| !p.meta.external);
         let mut effects = Vec::new();
         let mut count = 0usize;
@@ -166,7 +169,7 @@ impl PluginManager {
         &mut self,
         now_secs: f64,
         config: &Config,
-    ) -> Vec<(&'static str, PluginEffect)> {
+    ) -> PluginEffects {
         let mut all_effects = Vec::new();
         for entry in &mut self.plugins {
             let cfg = plugin_config_value(config, entry.meta.id);
@@ -188,7 +191,7 @@ impl PluginManager {
         dt: f32,
         active_plugin_id: Option<&'static str>,
         config: &Config,
-    ) -> (bool, Vec<(&'static str, PluginEffect)>) {
+    ) -> (bool, PluginEffects) {
         let mut dirty = false;
         let mut all_effects = Vec::new();
         for entry in &mut self.plugins {
@@ -213,7 +216,7 @@ impl PluginManager {
         now_secs: f64,
         is_active: bool,
         config: &Config,
-    ) -> (bool, Vec<(&'static str, PluginEffect)>) {
+    ) -> (bool, PluginEffects) {
         let Some(entry) = self.plugins.iter_mut().find(|p| p.meta.id == plugin_id) else {
             return (false, Vec::new());
         };

@@ -5,8 +5,10 @@ pub mod clash_client;
 pub mod clash_launch;
 pub mod clipboard;
 pub mod dcomp;
+mod dialog;
 pub mod downloads;
 mod duration_dialog;
+mod file_picker;
 pub mod hotkey;
 mod kugou;
 mod material;
@@ -43,6 +45,7 @@ pub use downloads::{
     ActiveDownload, CompletedDownload, DownloadSnapshot, DownloadWatcher, downloads_folder,
 };
 pub use duration_dialog::prompt_duration;
+pub use file_picker::{pick_folder, pick_open_file, pick_open_files};
 pub use hotkey::{HotkeyManager, parse_hotkey};
 pub use media::{MediaController, MediaState, select_session_index};
 pub use monitor::{
@@ -60,8 +63,8 @@ pub use system::{
     query_radios, set_bluetooth_enabled, set_brightness, set_wifi_enabled, wait_for_process_exit,
 };
 pub use text_dialog::{
-    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_fields, prompt_list,
-    prompt_secret, prompt_text, view_text, view_text_until,
+    confirm_choice, prompt_fields, prompt_list, prompt_secret, prompt_text, view_text,
+    view_text_until,
 };
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{

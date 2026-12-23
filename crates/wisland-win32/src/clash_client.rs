@@ -81,14 +81,13 @@ impl ClashClient {
             .as_ref()
             .map(|ep| ep.secret.clone())
             .unwrap_or_default();
-        if let Some(ep) = endpoint {
-            if http_request(&ep.base_url, "GET", "/version", &ep.secret, None, 600)
+        if let Some(ep) = endpoint
+            && http_request(&ep.base_url, "GET", "/version", &ep.secret, None, 600)
                 .is_ok_and(|(status, _)| status < 500)
             {
                 self.transport = Some(Transport::Http(ep));
                 return;
             }
-        }
         let configured_pipe = read_pipe_config(config_dir);
         if let Some(pipe) = find_clash_pipe(configured_pipe.as_deref().unwrap_or("")) {
             self.transport = Some(Transport::Pipe { path: pipe, secret });
@@ -174,8 +173,8 @@ impl ClashClient {
 
         let need_proxies = self.last_proxies_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
             || self.last_proxy_mode != mode;
-        if need_proxies {
-            if let Some(data) = self.request(config_dir, "GET", "/proxies", None, 2000) {
+        if need_proxies
+            && let Some(data) = self.request(config_dir, "GET", "/proxies", None, 2000) {
                 let (group, node, nodes, delay) = parse_proxies(&data, &mode);
                 self.proxy_group = group;
                 self.proxy_node = node;
@@ -184,7 +183,6 @@ impl ClashClient {
                 self.last_proxy_mode = mode.clone();
                 self.last_proxies_at = Some(now);
             }
-        }
 
         if self.last_sub_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
             self.sub_quota = read_clash_subscription(config_dir);
@@ -632,9 +630,25 @@ pub fn read_clash_subscription(config_dir: &Path) -> (u64, u64) {
     parse_profiles_subscription(&text)
 }
 
+#[derive(Default)]
+struct Subscription {
+    uid: String,
+    upload: Option<u64>,
+    download: Option<u64>,
+    total: Option<u64>,
+}
+
+impl Subscription {
+    fn quota(&self) -> Option<(u64, u64)> {
+        let total = self.total.filter(|&bytes| bytes > 0)?;
+        Some((self.upload?.saturating_add(self.download?), total))
+    }
+}
+
 fn parse_profiles_subscription(text: &str) -> (u64, u64) {
+    let parse_uid = |s: &str| s.trim().trim_matches('"').trim_matches('\'').to_owned();
     let mut current_uid = String::new();
-    let mut items: Vec<(String, Option<u64>, Option<u64>, Option<u64>)> = Vec::new();
+    let mut items = Vec::new();
     let mut in_items = false;
     let mut in_extra = false;
     for raw_line in text.trim_start_matches('\u{feff}').lines() {
@@ -646,27 +660,18 @@ fn parse_profiles_subscription(text: &str) -> (u64, u64) {
         if indent == 0 && !trimmed.starts_with('-') {
             in_extra = false;
             if let Some(rest) = trimmed.strip_prefix("current:") {
-                current_uid = rest.trim().trim_matches('"').trim_matches('\'').to_owned();
+                current_uid = parse_uid(rest);
                 in_items = false;
-            } else if trimmed.starts_with("items:") {
-                in_items = true;
-            } else {
-                in_items = false;
-            }
+            } else { in_items = trimmed.starts_with("items:"); }
             continue;
         }
         if !in_items {
             continue;
         }
         if let Some(after_dash) = trimmed.strip_prefix('-') {
-            items.push((String::new(), None, None, None));
+            let uid = after_dash.trim().strip_prefix("uid:").map(parse_uid).unwrap_or_default();
+            items.push(Subscription { uid, ..Default::default() });
             in_extra = false;
-            let rest = after_dash.trim();
-            if let Some(uid) = rest.strip_prefix("uid:") {
-                if let Some(last) = items.last_mut() {
-                    last.0 = uid.trim().trim_matches('"').trim_matches('\'').to_owned();
-                }
-            }
             continue;
         }
         let Some(last) = items.last_mut() else {
@@ -675,7 +680,7 @@ fn parse_profiles_subscription(text: &str) -> (u64, u64) {
         if let Some(uid) = trimmed.strip_prefix("uid:")
             && indent <= 4
         {
-            last.0 = uid.trim().trim_matches('"').trim_matches('\'').to_owned();
+            last.uid = parse_uid(uid);
             in_extra = false;
         } else if trimmed == "extra:" {
             in_extra = true;
@@ -685,25 +690,21 @@ fn parse_profiles_subscription(text: &str) -> (u64, u64) {
             } else if let Some((k, v)) = trimmed.split_once(':') {
                 let num = v.trim().parse::<f64>().ok().filter(|n| *n >= 0.0).map(|n| n as u64);
                 match k.trim() {
-                    "upload" => last.1 = num,
-                    "download" => last.2 = num,
-                    "total" => last.3 = num,
+                    "upload" => last.upload = num,
+                    "download" => last.download = num,
+                    "total" => last.total = num,
                     _ => {}
                 }
             }
         }
     }
-    let to_quota = |it: &(String, Option<u64>, Option<u64>, Option<u64>)| -> Option<(u64, u64)> {
-        let (u, d, t) = (it.1?, it.2?, it.3?);
-        (t > 0).then_some((u.saturating_add(d), t))
-    };
     if !current_uid.is_empty()
-        && let Some(cur) = items.iter().find(|it| it.0 == current_uid)
-        && let Some(q) = to_quota(cur)
+        && let Some(cur) = items.iter().find(|it| it.uid == current_uid)
+        && let Some(q) = cur.quota()
     {
         return q;
     }
-    items.iter().find_map(to_quota).unwrap_or((0, 0))
+    items.iter().find_map(Subscription::quota).unwrap_or((0, 0))
 }
 
 // ---------------- Windows System Proxy (Registry + WinINet) ----------------

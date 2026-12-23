@@ -10,6 +10,7 @@ use windows::core::Interface;
 use wisland_core::shape::{PathCmd, PointF, RectF};
 use wisland_core::theme::{Glyphs, Palette, Rgba};
 
+use crate::paint::PaintContext;
 use crate::compact::{TextFormats, d2d_color};
 use crate::d2d::{build_d2d_path, make_radial_gradient};
 use crate::home_images::HomeImages;
@@ -281,14 +282,12 @@ impl HomeLayout {
 }
 
 pub(crate) fn paint_home_page(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     images: &HomeImages,
     layout: HomeLayout,
-    palette: &Palette,
     view: &HomeView,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     paint_player(ctx, formats, images, layout, palette, view, alpha);
     let mut center = layout.pet.center();
     center.y -= 4.;
@@ -298,8 +297,8 @@ pub(crate) fn paint_home_page(
         w: (layout.pet.w - 12.0).max(0.0),
         h: (layout.pet.h - 8.0).max(0.0),
     };
-    paint_pet(ctx, formats, center, pet_bounds, 16.0, palette, view.pet, 2.3, alpha);
-    paint_timer_bar(ctx, formats, layout, palette, view, alpha);
+    paint_pet(paint, center, pet_bounds, 16.0, view.pet, 2.3);
+    paint_timer_bar(paint, layout, view);
     let actions = [
         (HomeTarget::Pin, if view.pinned { Glyphs::PIN } else { Glyphs::EYE },
             if view.pinned { "常驻展开" } else { "悬停展开" }, view.pinned),
@@ -323,13 +322,11 @@ pub(crate) fn paint_home_page(
 }
 
 fn paint_timer_bar(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     layout: HomeLayout,
-    palette: &Palette,
     view: &HomeView,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     if layout.timer_bar.w < 80.0 {
         return;
     }
@@ -338,13 +335,7 @@ fn paint_timer_bar(
 
     if let Some(timer) = &view.timer {
         let (toggle_r, reset_r) = layout.timer_active_rects();
-        let accent = if !timer.running {
-            Rgba::rgb(0x8e8e93)
-        } else if timer.is_break {
-            Rgba::rgb(0x30d158)
-        } else {
-            Rgba::rgb(0xff9f0a)
-        };
+        let accent = timer.accent();
         if view.hover == Some(HomeTarget::TimerToggle) {
             fill_rr(
                 ctx,
@@ -358,19 +349,7 @@ fn paint_timer_bar(
                 d2d_color(palette.hover, 0.85 * alpha),
             );
         }
-        crate::compact::paint_timer_ring(
-            ctx,
-            bar.x + 16.0,
-            bar.center().y,
-            7.5,
-            timer.progress,
-            accent,
-            palette,
-            alpha,
-        );
-        let hrs = timer.remaining_s / 3600;
-        let mins = (timer.remaining_s % 3600) / 60;
-        let secs = timer.remaining_s % 60;
+        timer.paint_ring(paint, bar.x + 16.0, bar.center().y, 7.5);
         let state_lbl = if !timer.running {
             "暂停"
         } else if timer.is_break {
@@ -378,11 +357,7 @@ fn paint_timer_bar(
         } else {
             "专注"
         };
-        let clock_txt = if hrs > 0 {
-            format!("{hrs}:{mins:02}:{secs:02}")
-        } else {
-            format!("{mins:02}:{secs:02}")
-        };
+        let clock_txt = timer.clock_text();
         draw_txt(
             ctx,
             &formats.label_sm,
@@ -709,16 +684,14 @@ fn paint_launchers(
 }
 
 pub(crate) fn paint_pet(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     center: PointF,
     bounds: RectF,
     corner_radius: f32,
-    palette: &Palette,
     face: PetFace,
     s: f32,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     if crate::pet_pack::paint(ctx, formats, bounds, corner_radius, face, alpha) {
         return;
     }

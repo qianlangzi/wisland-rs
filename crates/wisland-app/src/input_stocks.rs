@@ -1,15 +1,15 @@
 use chrono::Local;
-use tracing::warn;
-use wisland_render::{PageKey, StocksAction, stock_market_key};
+use wisland_render::{
+    StocksAction,
+    pages::stocks::{StockMarket, StockTab},
+};
 use wisland_services::fund_workflows::{simulate, valid_code};
 use wisland_services::stocks::{StockService, normalize_stock_code};
 use wisland_win32::{prompt_text, view_text};
 
-use crate::config_sync::extract_string_list;
 use crate::frame_loop::AppState;
 use crate::funds;
-use crate::input::select_market;
-use crate::workers::{AsyncMsg, query_fund, spawn_stocks, start_research};
+use crate::workers::{AsyncMsg, query_fund, start_research};
 
 impl<'a> AppState<'a> {
     pub(crate) fn handle_stocks_action(&mut self, action: StocksAction) {
@@ -23,13 +23,13 @@ impl<'a> AppState<'a> {
                 self.expanded.m4.stock_subtab = sub;
             }
             StocksAction::Market(m) => {
-                select_market(&mut self.expanded.m4, m);
+                self.expanded.m4.select_market(m);
             }
             StocksAction::SelectStock(code) => {
                 self.toggle_stock_selection(code);
             }
             StocksAction::DetailClose => {
-                self.clear_stock_selection();
+                self.expanded.m4.clear_stock_selection();
             }
             StocksAction::ResearchSection(idx) => {
                 self.expanded.m4.research_active_section = idx;
@@ -48,10 +48,10 @@ impl<'a> AppState<'a> {
             StocksAction::DetailResearch(code) => {
                 if valid_code(&code) {
                     self.select_fund(&code);
-                    self.expanded.m4.stock_subtab = 2;
+                    self.expanded.m4.stock_subtab = StockTab::Simulation as usize;
                     self.prompt_fund_simulation();
                 } else {
-                    self.expanded.m4.stock_subtab = 3;
+                    self.expanded.m4.stock_subtab = StockTab::Research as usize;
                     if !self.expanded.m4.research_running {
                         self.research_report = None;
                         start_research(
@@ -71,12 +71,6 @@ impl<'a> AppState<'a> {
         self.dirty = true;
     }
 
-    fn clear_stock_selection(&mut self) {
-        self.expanded.m4.stock_selected = None;
-        self.expanded.m4.stock_minute_points.clear();
-        self.expanded.m4.stock_minute_loading = false;
-    }
-
     fn toggle_stock_selection(&mut self, code: String) {
         if self
             .expanded
@@ -85,10 +79,27 @@ impl<'a> AppState<'a> {
             .as_deref()
             .is_some_and(|sel| sel.eq_ignore_ascii_case(&code))
         {
-            self.clear_stock_selection();
+            self.expanded.m4.clear_stock_selection();
             return;
         }
 
+        self.minute_request_id += 1;
+        self.expanded.m4.stock_selected = Some(code.clone());
+        self.expanded.m4.stock_minute_points.clear();
+        let fund = valid_code(&code);
+        if fund {
+            self.select_fund(&code);
+            let watch = &self.expanded.m4.fund_watch;
+            let cached = self.portfolio.fund_trend_points(&code).or_else(|| {
+                (watch.code == code && watch.recent_navs.len() >= 2)
+                    .then(|| watch.recent_navs.clone())
+            });
+            if let Some(points) = cached {
+                self.expanded.m4.stock_minute_points = points;
+                self.expanded.m4.stock_minute_loading = false;
+                return;
+            }
+        }
         let sym_hint = self
             .expanded
             .m4
@@ -96,85 +107,55 @@ impl<'a> AppState<'a> {
             .iter()
             .find(|s| s.code.eq_ignore_ascii_case(&code))
             .map(|s| s.sym.clone());
-        self.minute_request_id += 1;
-        self.expanded.m4.stock_selected = Some(code.clone());
-        self.expanded.m4.stock_minute_points.clear();
-        if valid_code(&code) {
-            self.select_fund(&code);
-            if let Some(pts) = self.portfolio.fund_trend_points(&code) {
-                self.expanded.m4.stock_minute_points = pts;
-                self.expanded.m4.stock_minute_loading = false;
-                return;
-            }
-            if self.expanded.m4.fund_watch.code == code
-                && self.expanded.m4.fund_watch.recent_navs.len() >= 2
-            {
-                self.expanded.m4.stock_minute_points =
-                    self.expanded.m4.fund_watch.recent_navs.clone();
-                self.expanded.m4.stock_minute_loading = false;
-                return;
-            }
-            self.expanded.m4.stock_minute_loading = true;
-            let req_id = self.minute_request_id;
-            let tx = self.tx.clone();
-            self.rt.spawn(async move {
-                let points = wisland_services::investment_prices::fetch(&code)
-                    .await
-                    .and_then(|h| h.recent_points())
-                    .unwrap_or_default();
-                let _ = tx.send(AsyncMsg::StockMinute(req_id, code, points));
-            });
-            return;
-        }
         self.expanded.m4.stock_minute_loading = true;
         let req_id = self.minute_request_id;
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let points = match StockService::new() {
-                Ok(svc) => svc
-                    .fetch_minute(&code, sym_hint.as_deref())
+            let points = if fund {
+                wisland_services::investment_prices::fetch(&code)
                     .await
-                    .unwrap_or_default(),
-                Err(_) => Vec::new(),
+                    .and_then(|h| h.recent_points())
+                    .unwrap_or_default()
+            } else if let Ok(svc) = StockService::new() {
+                svc.fetch_minute(&code, sym_hint.as_deref())
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
             };
             let _ = tx.send(AsyncMsg::StockMinute(req_id, code, points));
         });
     }
 
     fn remove_stock_from_watchlist(&mut self, code: String) {
-        let mut list = extract_string_list(&self.config, "stocks.watchlist");
+        let mut list = crate::stock_watchlist::current(&self.config);
         list.retain(|c| !c.eq_ignore_ascii_case(&code));
-        self.config.set("stocks.watchlist", serde_json::json!(list));
-        if let Err(error) = self.config.save(&self.config_path) {
-            warn!(%error, "could not save watchlist");
-        }
+        self.save_stock_watchlist(list);
         self.expanded
             .m4
             .stocks
             .retain(|s| !s.code.eq_ignore_ascii_case(&code));
-        self.clear_stock_selection();
+        self.expanded.m4.clear_stock_selection();
         self.expanded.m4.stock_status = format!("已移除 {code}");
-        self.stocks_worker.abort();
-        self.stocks_worker = spawn_stocks(
-            &self.rt,
-            &self.config,
-            self.expanded.visible_tabs.contains(&PageKey::Stocks),
-            &self.stocks_wake,
-            &self.tx,
-        );
     }
 
     fn handle_stocks_action_button(&mut self) {
-        match self.expanded.m4.stock_subtab {
-            0 if self.expanded.m4.stock_market == 3 => self.prompt_query_fund(),
-            0 => self.prompt_add_watchlist_stock(),
-            1 => self.edit_plans_batch(),
-            2 if valid_code(&self.fund_code) => self.prompt_fund_simulation(),
-            2 => {
+        match self.expanded.m4.stock_tab() {
+            Some(StockTab::Watchlist) if self.expanded.m4.market() == StockMarket::Fund => {
+                self.prompt_query_fund()
+            }
+            Some(StockTab::Watchlist) => self.prompt_add_watchlist_stock(),
+            Some(StockTab::Portfolio) => self.edit_plans_batch(),
+            Some(StockTab::Simulation) if valid_code(&self.fund_code) => {
+                self.prompt_fund_simulation()
+            }
+            Some(StockTab::Simulation) => {
                 self.expanded.m4.simulation_lines =
                     vec!["请先在「自选盯盘 → 基金」选择或添加一只基金".into()];
             }
-            3 if !self.expanded.m4.research_running => self.prompt_start_research(),
+            Some(StockTab::Research) if !self.expanded.m4.research_running => {
+                self.prompt_start_research()
+            }
             _ => {}
         }
     }
@@ -272,7 +253,7 @@ impl<'a> AppState<'a> {
                 }
                 self.fund_request_id += 1;
                 self.fund_code.clear();
-                self.clear_stock_selection();
+                self.expanded.m4.clear_stock_selection();
                 self.expanded.m4.stock_status = format!("已移除 {code}");
                 self.save_fund_watchlist();
                 self.sync_fund_rows();
@@ -330,7 +311,7 @@ impl<'a> AppState<'a> {
     }
 
     fn prompt_start_research(&mut self) {
-        let active_m = stock_market_key(self.expanded.m4.stock_market);
+        let active_m = self.expanded.m4.market().key();
         let default = self
             .expanded
             .m4

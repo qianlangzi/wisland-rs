@@ -80,11 +80,10 @@ pub(super) fn build_contours(factory: &ID2D1Factory1, paths: &IslandPaths) -> Ve
     if let Some(unified) = combine_union(factory, body_g, neck_g) {
         geoms.push(unified);
     }
-    if let Some(drip) = &paths.drip {
-        if let Some(g) = build_d2d_path(factory, drip, (0.0, 0.0)) {
+    if let Some(drip) = &paths.drip
+        && let Some(g) = build_d2d_path(factory, drip, (0.0, 0.0)) {
             geoms.push(g);
         }
-    }
     geoms
 }
 

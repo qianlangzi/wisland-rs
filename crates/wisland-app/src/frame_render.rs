@@ -202,7 +202,7 @@ impl<'a> AppState<'a> {
         let center = PointF::new(self.geom.cx.x, self.geom.cy.x);
         let resized = !self.fs_hidden
             && viewport != (self.win_w, self.win_h)
-            && self.placement.resize_window(&self.window, center, viewport);
+            && self.placement.resize_window(self.window, center, viewport);
         if resized {
             (self.win_w, self.win_h) = viewport;
             self.dirty = true;
@@ -267,7 +267,7 @@ impl<'a> AppState<'a> {
             let moved = !resized
                 && self
                     .placement
-                    .position_window(&self.window, center, self.win_w, self.win_h);
+                    .position_window(self.window, center, self.win_w, self.win_h);
             if moved || resized {
                 self.backdrop_needs_refresh = true;
                 self.last_sig = 0;

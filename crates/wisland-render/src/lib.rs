@@ -9,6 +9,7 @@ mod home_images;
 mod layered;
 pub use layered::blur_backdrop_in_place;
 mod home_view;
+mod paint;
 pub mod pages;
 pub mod pages_m4;
 pub mod popup;
@@ -36,6 +37,11 @@ pub use popup::{PopupItem, PopupPosition, paint_popup_card, popup_slot_rect};
 pub use settings_view::{
     SETTINGS_CATEGORIES, SettingRowView, SettingsHitZones, SettingsViewState,
     layout_settings_hit_zones,
+};
+
+pub use weather_view::{
+    temperature as format_temperature,
+    WeatherAction, WeatherCityView, WeatherDayView, WeatherHourView, WeatherPageView,
 };
 
 #[cfg(test)]
@@ -166,8 +172,7 @@ mod tests {
             w: 640.0,
             h: 400.0,
         };
-        let mut state = ExpandedRenderState::default();
-        state.active_tab = PageKey::Knowledge;
+        let state = ExpandedRenderState { active_tab: PageKey::Knowledge, ..Default::default() };
         let zones = layout_expanded_hit_zones(body, &state);
         assert!(zones.search_btn.is_none());
         let search = zones.knowledge_search_btn.expect("inline search button on knowledge filter row");
@@ -211,8 +216,3 @@ mod tests {
         assert!(item.is_expired());
     }
 }
-
-pub use weather_view::{
-    temperature as format_temperature,
-    WeatherAction, WeatherCityView, WeatherDayView, WeatherHourView, WeatherPageView,
-};

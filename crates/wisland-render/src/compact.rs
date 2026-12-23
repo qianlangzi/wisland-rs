@@ -15,11 +15,13 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::paint::PaintContext;
 use crate::brand::{BrandIcons, paint_kind_icon};
 use crate::home_view::{PetFace, draw_cover_rounded, paint_pet};
 
 #[path = "side_caption.rs"]
 mod side_caption;
+mod timer;
 
 const BADGE_ICON: f32 = 18.0;
 const IDLE_ICON_GAP: f32 = 5.0;
@@ -650,6 +652,7 @@ pub fn paint_compact(
     edge: Edge,
     alpha: f32,
 ) {
+    let paint = PaintContext {ctx, formats, palette, alpha};
     let progress = state.switch_progress.clamp(0.0, 1.0);
     if let Some(mode) = state.switch_from
         && progress < 1.0
@@ -686,51 +689,43 @@ pub fn paint_compact(
             );
         }
         paint_compact_body(
-            ctx,
-            formats,
+            paint.faded(1.0 - progress),
             brands,
             cover,
             shift(progress * distance),
-            palette,
             &previous,
             edge,
-            alpha * (1.0 - progress),
         );
         paint_compact_body(
-            ctx,
-            formats,
+            paint.faded(progress),
             brands,
             cover,
             shift(-(1.0 - progress) * distance),
-            palette,
             state,
             edge,
-            alpha * progress,
         );
         unsafe {
             ctx.PopAxisAlignedClip();
         }
     } else {
-        paint_compact_body(ctx, formats, brands, cover, body, palette, state, edge, alpha);
+        paint_compact_body(paint, brands, cover, body, state, edge);
     }
 }
 
 fn paint_compact_body(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     brands: &BrandIcons,
     cover: Option<&ID2D1Bitmap1>,
     body: RectF,
-    palette: &Palette,
     state: &CompactRenderState,
     edge: Edge,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     if alpha <= 0.01 || body.w < 32.0 || body.h < 22.0 {
         return;
     }
     if matches!(edge, Edge::Left | Edge::Right) {
-        paint_compact_vertical(ctx, formats, brands, cover, body, palette, state, edge, alpha);
+        paint_compact_vertical(paint, brands, cover, body, state, edge);
         return;
     }
 
@@ -812,14 +807,11 @@ fn paint_compact_body(
             }
             if let Some(timer) = &state.timer {
                 paint_compact_timer_pill(
-                    ctx,
-                    formats,
+                    paint,
                     timer,
                     body.x + body.w - 70.0,
                     body.y + body.h * 0.5,
                     true,
-                    palette,
-                    alpha,
                 );
             } else if let Some(dl) = &state.download {
                 paint_compact_download_pill(
@@ -851,7 +843,7 @@ fn paint_compact_body(
                 body
             };
             let radius = if badge_w > 0.0 { 12.0 } else { 0.0 };
-            paint_pet(ctx, formats, center, pet_bounds, radius, palette, state.pet, scale, alpha);
+            paint_pet(paint, center, pet_bounds, radius, state.pet, scale);
             if badge_w > 0.0 {
                 paint_badges(
                     ctx,
@@ -968,14 +960,11 @@ fn paint_compact_body(
             paint_play_control(ctx,formats,state,state.media_play_rect(body,Edge::Top),palette,alpha);
             if let Some(timer) = &state.timer {
                 paint_compact_timer_pill(
-                    ctx,
-                    formats,
+                    paint,
                     timer,
                     body.x + body.w - badge_w - 28.0,
                     body.y + body.h * 0.5,
                     false,
-                    palette,
-                    alpha,
                 );
             } else if let Some(dl) = &state.download {
                 paint_compact_download_pill(
@@ -1075,14 +1064,11 @@ fn paint_compact_body(
             );
             if let Some(timer) = &state.timer {
                 paint_compact_timer_pill(
-                    ctx,
-                    formats,
+                    paint,
                     timer,
                     body.x + body.w - 70.0,
                     body.y + body.h * 0.5,
                     true,
-                    palette,
-                    alpha,
                 );
             }
         }
@@ -1141,12 +1127,11 @@ fn paint_compact_body(
                 if let Some(tb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.track, alpha)) {
                     ctx.FillRoundedRectangle(&track, &tb);
                 }
-                if fill_w > 1.0 {
-                    if let Some(fb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.fill, alpha))
+                if fill_w > 1.0
+                    && let Some(fb) = crate::d2d::solid_brush(ctx, &d2d_color(palette.fill, alpha))
                     {
                         ctx.FillRoundedRectangle(&fill, &fb);
                     }
-                }
             }
             let pct = if state.muted {
                 "静音".to_string()
@@ -1268,34 +1253,18 @@ fn paint_compact_body(
 }
 
 fn paint_compact_timer_pill(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     timer: &CompactTimerView,
     x: f32,
     cy: f32,
     show_clock: bool,
-    palette: &Palette,
-    alpha: f32,
 ) {
-    let accent = if !timer.running {
-        Rgba::rgb(0x8e8e93)
-    } else if timer.is_break {
-        Rgba::rgb(0x30d158)
-    } else {
-        Rgba::rgb(0xff9f0a)
-    };
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     let r = 9.0_f32;
     let cx = x + r + 2.0;
-    paint_timer_ring(ctx, cx, cy, r, timer.progress, accent, palette, alpha);
+    timer.paint_ring(paint, cx, cy, r);
     if show_clock {
-        let hrs = timer.remaining_s / 3600;
-        let mins = (timer.remaining_s % 3600) / 60;
-        let secs = timer.remaining_s % 60;
-        let label = if hrs > 0 {
-            format!("{hrs}:{mins:02}:{secs:02}")
-        } else {
-            format!("{mins:02}:{secs:02}")
-        };
+        let label = timer.clock_text();
         draw_text(
             ctx,
             &formats.label_sm,
@@ -1368,70 +1337,15 @@ fn paint_compact_download_pill(
     );
 }
 
-pub(crate) fn paint_timer_ring(
-    ctx: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    progress: f32,
-    accent: Rgba,
-    palette: &Palette,
-    alpha: f32,
-) {
-    let track = d2d_color(palette.track, alpha);
-    let fg = d2d_color(accent, alpha);
-    let ellipse = D2D1_ELLIPSE {
-        point: D2D_POINT_2F { x: cx, y: cy },
-        radiusX: radius,
-        radiusY: radius,
-    };
-    unsafe {
-        if let Some(brush) = crate::d2d::solid_brush(ctx, &track) {
-            ctx.DrawEllipse(&ellipse, &brush, 2.2, None);
-        }
-        let frac = progress.clamp(0.0, 1.0);
-        if frac <= 0.01 {
-            return;
-        }
-        if frac >= 0.995 {
-            if let Some(brush) = crate::d2d::solid_brush(ctx, &fg) {
-                ctx.DrawEllipse(&ellipse, &brush, 2.2, None);
-            }
-            return;
-        }
-        // Approximate circular arc with short polyline segments (zero factory allocation overhead).
-        let steps = ((frac * 28.0).ceil() as usize).max(3);
-        let start = -std::f32::consts::FRAC_PI_2;
-        let sweep = frac * std::f32::consts::TAU;
-        if let Some(brush) = crate::d2d::solid_brush(ctx, &fg) {
-            let mut prev = D2D_POINT_2F {
-                x: cx + radius * start.cos(),
-                y: cy + radius * start.sin(),
-            };
-            for i in 1..=steps {
-                let a = start + sweep * (i as f32 / steps as f32);
-                let next = D2D_POINT_2F {
-                    x: cx + radius * a.cos(),
-                    y: cy + radius * a.sin(),
-                };
-                ctx.DrawLine(prev, next, &brush, 2.2, None);
-                prev = next;
-            }
-        }
-    }
-}
-
 fn paint_compact_vertical(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     brands: &BrandIcons,
     cover: Option<&ID2D1Bitmap1>,
     body: RectF,
-    palette: &Palette,
     state: &CompactRenderState,
     edge: Edge,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
@@ -1514,17 +1428,7 @@ fn paint_compact_vertical(
                 body
             };
             let radius = if badge_h > 0.0 { 10.0 } else { 0.0 };
-            paint_pet(
-                ctx,
-                formats,
-                state.pet_center(body, edge),
-                pet_bounds,
-                radius,
-                palette,
-                state.pet,
-                scale,
-                alpha,
-            );
+            paint_pet(paint, state.pet_center(body, edge), pet_bounds, radius, state.pet, scale);
             paint_v_badge_column(ctx, brands, body, &state.badges, alpha);
         }
         CompactViewMode::Monitor => {
@@ -1830,45 +1734,6 @@ fn marquee(elapsed: f32, full: f32) -> f32 {
     (phase - 2.).max(0.) * 34.
 }
 
-#[cfg(test)]
-mod music_tests {
-    use super::*;
-    #[test]
-    fn long_line_waits_scrolls_and_resets() {
-        assert_eq!(marquee(1.9, 300.), 0.);
-        assert_eq!(marquee(3., 300.), 34.);
-        assert_eq!(marquee(12., 300.), 0.);
-        let mut state = CompactRenderState {
-            mode: CompactViewMode::Media,
-            media_playing: true,
-            lyric_line: Some("text".into()),
-            label_width: 244.,
-            ..Default::default()
-        };
-        assert_eq!(state.size_hint().0, 380.);
-        state.label_width = 800.;
-        assert_eq!(state.size_hint().0, 440.);
-    }
-    #[test]
-    fn bars_respond_to_output_and_settle_on_pause() {
-        let mut state = CompactRenderState {
-            media_playing: true,
-            audio_peak: 0.8,
-            ..Default::default()
-        };
-        for _ in 0..20 {
-            state.advance_bars(0.016);
-        }
-        assert!(state.bars.iter().all(|h| *h > 0.6));
-        assert_ne!(state.bars[0], state.bars[1]);
-        state.media_playing = false;
-        for _ in 0..30 {
-            state.advance_bars(0.016);
-        }
-        assert!(state.bars.iter().all(|h| (*h - 0.18).abs() < 0.001));
-    }
-}
-
 fn paint_media_label(
     ctx: &ID2D1DeviceContext,
     formats: &TextFormats,
@@ -1991,5 +1856,44 @@ fn paint_equalizer(
                 ctx.FillRoundedRectangle(&rr, &brush);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+    #[test]
+    fn long_line_waits_scrolls_and_resets() {
+        assert_eq!(marquee(1.9, 300.), 0.);
+        assert_eq!(marquee(3., 300.), 34.);
+        assert_eq!(marquee(12., 300.), 0.);
+        let mut state = CompactRenderState {
+            mode: CompactViewMode::Media,
+            media_playing: true,
+            lyric_line: Some("text".into()),
+            label_width: 244.,
+            ..Default::default()
+        };
+        assert_eq!(state.size_hint().0, 380.);
+        state.label_width = 800.;
+        assert_eq!(state.size_hint().0, 440.);
+    }
+    #[test]
+    fn bars_respond_to_output_and_settle_on_pause() {
+        let mut state = CompactRenderState {
+            media_playing: true,
+            audio_peak: 0.8,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            state.advance_bars(0.016);
+        }
+        assert!(state.bars.iter().all(|h| *h > 0.6));
+        assert_ne!(state.bars[0], state.bars[1]);
+        state.media_playing = false;
+        for _ in 0..30 {
+            state.advance_bars(0.016);
+        }
+        assert!(state.bars.iter().all(|h| (*h - 0.18).abs() < 0.001));
     }
 }

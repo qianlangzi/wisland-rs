@@ -1,11 +1,10 @@
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 use wisland_core::shape::RectF;
-use wisland_core::theme::Palette;
 
-use crate::compact::{TextFormats, d2d_color};
+use crate::paint::PaintContext;
+use crate::compact::d2d_color;
 use crate::pages::fill_circle;
 use crate::pages::primitives::stroke_rr;
 
@@ -32,7 +31,7 @@ const SLIDES: [(&str, &str, &str); ONBOARDING_STEPS] = [
 ];
 
 fn card_rect(content: RectF) -> RectF {
-    let w = (content.w - 16.0).min(580.0).max(240.0);
+    let w = (content.w - 16.0).clamp(240.0, 580.0);
     let h = (content.h - 12.0).clamp(168.0, 210.0);
     RectF {
         x: content.x + (content.w - w) * 0.5,
@@ -62,15 +61,13 @@ pub(super) fn layout_onboarding(content: RectF, zones: &mut ExpandedHitZones) {
 }
 
 pub(super) fn paint_onboarding(
-    ctx: &ID2D1DeviceContext,
-    formats: &TextFormats,
+    paint: PaintContext<'_>,
     content: RectF,
     zones: &ExpandedHitZones,
-    palette: &Palette,
     state: &ExpandedRenderState,
     step: u8,
-    alpha: f32,
 ) {
+    let PaintContext { ctx, formats, palette, alpha } = paint;
     let idx = (step as usize).min(ONBOARDING_STEPS - 1);
     let (title, body, tip) = SLIDES[idx];
     let card = card_rect(content);
