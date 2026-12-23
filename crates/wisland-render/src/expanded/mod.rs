@@ -640,7 +640,7 @@ pub fn layout_expanded_hit_zones(body: RectF, state: &ExpandedRenderState) -> Ex
         PageKey::Stocks => {
             let layout = StocksLayout::new(content, &state.m4);
             zones.stock_action_btn = layout.action_btn.map(|(rect, _)| rect);
-            if state.m4.stock_subtab == 4 {
+            if state.m4.stock_subtab == 3 {
                 zones.stock_research_report = Some(RectF {
                     y: content.y + 80.0,
                     h: (content.h - 80.0).max(0.0),

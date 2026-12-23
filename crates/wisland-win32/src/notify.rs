@@ -979,6 +979,9 @@ mod tests {
 
     #[test]
     fn native_minimized_app_wins_over_a_big_tray_helper() {
+        let _guard = crate::NATIVE_WINDOW_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use windows::{
             Win32::{
                 Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},

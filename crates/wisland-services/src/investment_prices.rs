@@ -18,6 +18,20 @@ pub struct History {
     pub days: BTreeMap<NaiveDate, DailyPrice>,
 }
 
+impl History {
+    pub fn recent_points(&self) -> Option<Vec<f32>> {
+        let mut points: Vec<_> = self
+            .days
+            .values()
+            .rev()
+            .take(30)
+            .map(|p| p.micros as f32 / 1_000_000.0)
+            .collect();
+        points.reverse();
+        (points.len() >= 2).then_some(points)
+    }
+}
+
 fn price(v: &Value, distribution: bool) -> Option<DailyPrice> {
     let price = v.as_f64().or_else(|| v.as_str()?.parse().ok())? * 1e6;
     if !(1.0..=1e14).contains(&price) || (price - price.round()).abs() > 0.001 {

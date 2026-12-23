@@ -16,12 +16,9 @@ impl<'a> AppState<'a> {
         match action {
             StocksAction::Reveal => self.toggle_investment_privacy(),
             StocksAction::PlanPage(next) => {
-                let m = &mut self.expanded.m4;
-                m.investments.turn(m.stock_subtab, next);
+                self.expanded.m4.investments.turn(next);
             }
             StocksAction::PlanRow(i) => self.open_plan_row(i),
-            StocksAction::PlanTool if self.expanded.m4.stock_subtab == 1 => self.refresh_investments(),
-            StocksAction::PlanTool => self.open_original_ledger(),
             StocksAction::Subtab(sub) => {
                 self.expanded.m4.stock_subtab = sub;
             }
@@ -42,20 +39,29 @@ impl<'a> AppState<'a> {
                     view_text(self.window.hwnd(), "个股研究报告", report);
                 }
             }
+            StocksAction::DetailRemove(code) if valid_code(&code) => {
+                self.fund_actions(&code);
+            }
             StocksAction::DetailRemove(code) => {
                 self.remove_stock_from_watchlist(code);
             }
             StocksAction::DetailResearch(code) => {
-                self.expanded.m4.stock_subtab = 4;
-                if !self.expanded.m4.research_running {
-                    self.research_report = None;
-                    start_research(
-                        &self.rt,
-                        &self.tx,
-                        &self.config,
-                        &mut self.expanded.m4,
-                        code,
-                    );
+                if valid_code(&code) {
+                    self.select_fund(&code);
+                    self.expanded.m4.stock_subtab = 2;
+                    self.prompt_fund_simulation();
+                } else {
+                    self.expanded.m4.stock_subtab = 3;
+                    if !self.expanded.m4.research_running {
+                        self.research_report = None;
+                        start_research(
+                            &self.rt,
+                            &self.tx,
+                            &self.config,
+                            &mut self.expanded.m4,
+                            code,
+                        );
+                    }
                 }
             }
             StocksAction::ActionBtn => {
@@ -90,10 +96,37 @@ impl<'a> AppState<'a> {
             .iter()
             .find(|s| s.code.eq_ignore_ascii_case(&code))
             .map(|s| s.sym.clone());
+        self.minute_request_id += 1;
         self.expanded.m4.stock_selected = Some(code.clone());
         self.expanded.m4.stock_minute_points.clear();
+        if valid_code(&code) {
+            self.select_fund(&code);
+            if let Some(pts) = self.portfolio.fund_trend_points(&code) {
+                self.expanded.m4.stock_minute_points = pts;
+                self.expanded.m4.stock_minute_loading = false;
+                return;
+            }
+            if self.expanded.m4.fund_watch.code == code
+                && self.expanded.m4.fund_watch.recent_navs.len() >= 2
+            {
+                self.expanded.m4.stock_minute_points =
+                    self.expanded.m4.fund_watch.recent_navs.clone();
+                self.expanded.m4.stock_minute_loading = false;
+                return;
+            }
+            self.expanded.m4.stock_minute_loading = true;
+            let req_id = self.minute_request_id;
+            let tx = self.tx.clone();
+            self.rt.spawn(async move {
+                let points = wisland_services::investment_prices::fetch(&code)
+                    .await
+                    .and_then(|h| h.recent_points())
+                    .unwrap_or_default();
+                let _ = tx.send(AsyncMsg::StockMinute(req_id, code, points));
+            });
+            return;
+        }
         self.expanded.m4.stock_minute_loading = true;
-        self.minute_request_id += 1;
         let req_id = self.minute_request_id;
         let tx = self.tx.clone();
         self.rt.spawn(async move {
@@ -133,16 +166,15 @@ impl<'a> AppState<'a> {
 
     fn handle_stocks_action_button(&mut self) {
         match self.expanded.m4.stock_subtab {
+            0 if self.expanded.m4.stock_market == 3 => self.prompt_query_fund(),
             0 => self.prompt_add_watchlist_stock(),
-            1 if self.expanded.m4.investments.lookup => self.expanded.m4.investments.lookup = false,
-            1 => self.prompt_query_fund(),
-            2 => self.edit_plan(None),
-            3 if valid_code(&self.fund_code) => self.prompt_fund_simulation(),
-            3 => {
-                self.expanded.m4.stock_details[self.expanded.m4.stock_subtab - 1] =
-                    vec!["请先在「基金盯盘」查询基金".into()];
+            1 => self.edit_plans_batch(),
+            2 if valid_code(&self.fund_code) => self.prompt_fund_simulation(),
+            2 => {
+                self.expanded.m4.simulation_lines =
+                    vec!["请先在「自选盯盘 → 基金」选择或添加一只基金".into()];
             }
-            4 if !self.expanded.m4.research_running => self.prompt_start_research(),
+            3 if !self.expanded.m4.research_running => self.prompt_start_research(),
             _ => {}
         }
     }
@@ -208,19 +240,54 @@ impl<'a> AppState<'a> {
             return;
         }
         self.fund_request_id += 1;
-        self.expanded.m4.investments.lookup = true;
         self.expanded.m4.fund_watch.status = format!("正在查询 {query}…");
-        self.expanded.m4.stock_details[0] = vec![format!("正在查询 {query}…")];
+        self.expanded.m4.stock_status = format!("正在查询 {query}…");
         query_fund(&self.rt, self.fund_request_id, query, &self.tx);
     }
 
-    pub(crate) fn prompt_edit_fund_ledger(&mut self) {
-        let result = funds::read_ledger(&self.ledger_path).and_then(|ledger| {
+    pub(crate) fn select_fund(&mut self, code: &str) {
+        if code != self.fund_code {
+            self.fund_code = code.to_owned();
+            self.simulation_request_id += 1;
+            self.expanded.m4.simulation_lines =
+                vec![format!("{code} · 用同一笔预算对比每周和每月定投")];
+        }
+    }
+
+    fn fund_actions(&mut self, code: &str) {
+        self.select_fund(code);
+        let choices = ["查看原账本".into(), "编辑原记录".into(), "移出自选".into()];
+        let result = match crate::settings_input::choose(self.window, &choices) {
+            Some(0) => funds::read_ledger(&self.ledger_path),
+            Some(1) => self.prompt_edit_fund_ledger(),
+            Some(2) => {
+                if self.portfolio.has_plan(code) {
+                    self.expanded.m4.stock_status = "持仓基金自动展示，请在账本管理策略".into();
+                    return;
+                }
+                self.portfolio.watched_funds.retain(|c| c != code);
+                if self.expanded.m4.fund_watch.code == code {
+                    self.expanded.m4.fund_watch = Default::default();
+                    self.fund_quote = None;
+                }
+                self.fund_request_id += 1;
+                self.fund_code.clear();
+                self.clear_stock_selection();
+                self.expanded.m4.stock_status = format!("已移除 {code}");
+                self.save_fund_watchlist();
+                self.sync_fund_rows();
+                return;
+            }
+            _ => return,
+        };
+        let lines = funds::ledger_lines(result, code, self.fund_quote.as_ref());
+        view_text(self.window.hwnd(), "原账本", &lines.join("\r\n"));
+    }
+
+    fn prompt_edit_fund_ledger(&mut self) -> Result<funds::Ledger, String> {
+        funds::read_ledger(&self.ledger_path).and_then(|ledger| {
             let entries = ledger.get(&self.fund_code).map_or(&[][..], Vec::as_slice);
-            let caption = format!(
-                "{} 定投记录，每行填写 YYYY-MM-DD 金额 份额",
-                self.fund_code
-            );
+            let caption = format!("{} 定投记录，每行填写 YYYY-MM-DD 金额 份额", self.fund_code);
             let Some(text) = prompt_text(
                 self.window.hwnd(),
                 &caption,
@@ -230,9 +297,7 @@ impl<'a> AppState<'a> {
                 return Ok(ledger);
             };
             funds::replace_entries(&self.ledger_path, &self.fund_code, entries, &text)
-        });
-        self.expanded.m4.stock_details[1] =
-            funds::ledger_lines(result, &self.fund_code, self.fund_quote.as_ref());
+        })
     }
 
     fn prompt_fund_simulation(&mut self) {
@@ -246,7 +311,7 @@ impl<'a> AppState<'a> {
         self.simulation_request_id += 1;
         match funds::simulation_request(&text) {
             Ok(request) => {
-                self.expanded.m4.stock_details[2] = vec!["正在读取历史净值…".into()];
+                self.expanded.m4.simulation_lines = vec!["正在读取历史净值…".into()];
                 let tx = self.tx.clone();
                 let code = self.fund_code.clone();
                 let request_id = self.simulation_request_id;
@@ -259,7 +324,7 @@ impl<'a> AppState<'a> {
                 });
             }
             Err(error) => {
-                self.expanded.m4.stock_details[2] = vec![error];
+                self.expanded.m4.simulation_lines = vec![error];
             }
         }
     }
@@ -271,19 +336,21 @@ impl<'a> AppState<'a> {
             .m4
             .stock_selected
             .as_deref()
+            .filter(|code| !valid_code(code))
             .or_else(|| {
                 self.expanded
                     .m4
                     .stocks
                     .iter()
-                    .find(|s| s.market == active_m)
+                    .find(|s| s.market == active_m && s.market != "fund")
                     .map(|s| s.code.as_str())
             })
             .or_else(|| {
                 self.expanded
                     .m4
                     .stocks
-                    .first()
+                    .iter()
+                    .find(|s| s.market != "fund")
                     .map(|s| s.code.as_str())
             })
             .unwrap_or("usQQQ");

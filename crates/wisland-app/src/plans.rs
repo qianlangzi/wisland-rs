@@ -38,6 +38,17 @@ impl Cycle {
             Self::Daily => "每日定投",
         }
     }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Confirmed => "持仓",
+            Self::Once => "买入",
+            Self::Sell => "卖出",
+            Self::Weekly => "周定投",
+            Self::Monthly => "月定投",
+            Self::Daily => "日定投",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -83,14 +94,13 @@ pub fn money(cents: i128) -> String {
 }
 
 impl Plan {
-    #[allow(dead_code)]
-    pub fn currency(&self) -> &'static str {
+    pub fn currency_symbol(&self) -> &'static str {
         if self.code.starts_with("us") {
-            "USD"
+            "$"
         } else if self.code.starts_with("hk") {
-            "HKD"
+            "HK$"
         } else {
-            "CNY"
+            "¥"
         }
     }
 
@@ -135,9 +145,7 @@ impl Plan {
             cycle,
             start: start.trim().parse().ok()?,
             cents: decimal_units(amount.trim(), 2)?,
-            fee_ppm: if confirmed {
-                0
-            } else if extra_trimmed.is_empty() {
+            fee_ppm: if confirmed || extra_trimmed.is_empty() {
                 0
             } else {
                 decimal_units(extra_trimmed, 4)?
@@ -168,6 +176,7 @@ pub struct Estimate {
     pub units: i128,
     pub value: i128,
     pub today_diff: i128,
+    pub previous_value: i128,
 }
 
 fn round(n: i128, d: i128) -> i128 {
@@ -180,6 +189,53 @@ fn round(n: i128, d: i128) -> i128 {
 
 // Rebuild from an immutable schedule each time. No inferred order enters the user's ledger.
 pub fn calculate(plan: &Plan, history: &History) -> Result<Estimate, &'static str> {
+    calculate_with_orders(plan, history, |_, _| {})
+}
+
+// Track orders by execution date, regardless of the order of rows in the editor.
+pub fn holding(
+    plans: &[Plan],
+    indices: &[usize],
+    history: &History,
+) -> Result<(Estimate, bool), &'static str> {
+    let (&last, _) = history.days.last_key_value().ok_or("暂无报价")?;
+    let mut pending = false;
+    let mut total = Estimate::default();
+    let mut orders = BTreeMap::new();
+    let has_sales = indices.iter().any(|&i| plans[i].cycle == Cycle::Sell);
+    for &i in indices {
+        let plan = &plans[i];
+        if plan.start > last {
+            pending = true;
+            continue;
+        }
+        let e = calculate_with_orders(plan, history, |day, units| {
+            if has_sales {
+                *orders.entry(day).or_insert(0i128) += units;
+            }
+        })?;
+        total.paid += e.paid;
+        total.units += e.units;
+        total.value += e.value;
+        total.today_diff += e.today_diff;
+        total.previous_value += e.previous_value;
+        total.count += e.count;
+    }
+    let mut balance = 0;
+    for delta in orders.values() {
+        balance += delta;
+        if balance < 0 {
+            return Err("卖出超出持仓");
+        }
+    }
+    Ok((total, pending))
+}
+
+fn calculate_with_orders(
+    plan: &Plan,
+    history: &History,
+    mut record: impl FnMut(NaiveDate, i128),
+) -> Result<Estimate, &'static str> {
     let (&last, close) = history.days.last_key_value().ok_or("暂无报价")?;
     if plan.start > last {
         return Err("等待首个报价日");
@@ -188,25 +244,44 @@ pub fn calculate(plan: &Plan, history: &History) -> Result<Estimate, &'static st
         return Err("历史不足，请核对起始日");
     }
     let mut result = Estimate::default();
+    let mut previous_units = 0;
+    let mut order = |day, units| {
+        record(day, units);
+        if day < last {
+            previous_units += units;
+        }
+    };
+    let step = if valid_code(&plan.code) { 10_000 } else { 1 };
+    let units_for =
+        |cents, micros: u64| round(cents * 10_000_000_000, i128::from(micros) * step) * step;
     if plan.cycle == Cycle::Confirmed {
         result.paid = i128::from(plan.cents);
-        if let Some(units) = plan.units {
+        let day = if let Some(units) = plan.units {
             result.units = i128::from(units);
+            plan.start
         } else {
-            let step = if valid_code(&plan.code) { 10_000 } else { 1 };
-            let Some((_, p)) = history.days.range(plan.start..).next() else {
-                return Err("区间内无报价");
-            };
-            let units = round(result.paid * 10_000_000_000, i128::from(p.micros) * step) * step;
-            if units == 0 {
+            let (&day, p) = history
+                .days
+                .range(plan.start..)
+                .next()
+                .ok_or("区间内无报价")?;
+            result.units = units_for(result.paid, p.micros);
+            if result.units == 0 {
                 return Err("持仓金额过小");
             }
-            result.units = units;
+            day
+        };
+        if history
+            .days
+            .range(day..)
+            .any(|(&d, p)| d > day && p.distribution)
+        {
+            return Err("有分红或折算，请核对份额");
         }
+        order(day, result.units);
         result.count = 1;
     } else if plan.cycle == Cycle::Sell {
-        let step = if valid_code(&plan.code) { 10_000 } else { 1 };
-        let Some((_, p)) = history.days.range(plan.start..).next() else {
+        let Some((&day, p)) = history.days.range(plan.start..).next() else {
             return Err("区间内无报价");
         };
         let gross = i128::from(plan.cents);
@@ -214,20 +289,20 @@ pub fn calculate(plan: &Plan, history: &History) -> Result<Estimate, &'static st
         let sold_units = if let Some(u) = plan.units {
             i128::from(u)
         } else {
-            round(gross * 10_000_000_000, i128::from(p.micros) * step) * step
+            units_for(gross, p.micros)
         };
         if sold_units == 0 {
             return Err("卖出金额过小");
         }
         let net_proceeds = gross - round(gross * rate, 1_000_000);
         result.units = -sold_units;
+        order(day, result.units);
         result.paid = -net_proceeds;
         result.count = 1;
     } else {
         let gross = i128::from(plan.cents);
         let rate = i128::from(plan.fee_ppm);
         let net = gross - round(gross * rate, 1_000_000 + rate);
-        let step = if valid_code(&plan.code) { 10_000 } else { 1 };
         let mut due = plan.start;
         let mut first = None;
         for (&date, p) in history.days.range(plan.start..) {
@@ -238,10 +313,11 @@ pub fn calculate(plan: &Plan, history: &History) -> Result<Estimate, &'static st
                 continue;
             }
             // Equal cash budgets, fractional shares. Round per order, never per refresh.
-            let units = round(net * 10_000_000_000, i128::from(p.micros) * step) * step;
+            let units = units_for(net, p.micros);
             if units == 0 {
                 return Err("每期金额过小");
             }
+            order(date, units);
             result.units += units;
             result.count += 1;
             result.paid += gross;
@@ -285,8 +361,17 @@ pub fn calculate(plan: &Plan, history: &History) -> Result<Estimate, &'static st
         10_000_000_000,
     );
     if let Some((_, prev)) = history.days.iter().rev().nth(1) {
+        result.previous_value = round(
+            previous_units
+                .checked_mul(i128::from(prev.micros))
+                .ok_or("数值过大")?,
+            10_000_000_000,
+        );
         let delta = i128::from(close.micros) - i128::from(prev.micros);
-        result.today_diff = round(result.units * delta, 10_000_000_000);
+        result.today_diff = round(
+            previous_units.checked_mul(delta).ok_or("数值过大")?,
+            10_000_000_000,
+        );
     }
     Ok(result)
 }
@@ -419,7 +504,7 @@ mod tests {
         let h = history(&[("2026-01-31", 20_000_000), ("2026-02-01", 21_000_000)]);
         let p =
             Plan::from_fields("usABC".into(), Cycle::Once, "101", "2026-01-31", "1", "").unwrap();
-        assert_eq!(p.currency(), "USD");
+        assert_eq!(p.currency_symbol(), "$");
         let e = calculate(&p, &h).unwrap();
         assert_eq!((e.value, e.units, e.paid), (10500, 5_000_000, 10100));
         let actual = Plan::from_fields(
@@ -431,7 +516,7 @@ mod tests {
             "",
         )
         .unwrap();
-        assert_eq!(actual.currency(), "HKD");
+        assert_eq!(actual.currency_symbol(), "HK$");
         assert_eq!(calculate(&actual, &h).unwrap().value, 12859);
     }
     #[test]
@@ -442,7 +527,41 @@ mod tests {
         let mut h = history(&[("2026-01-31", 1_000_000), ("2026-02-02", 1_000_000)]);
         h.days.last_entry().unwrap().get_mut().distribution = true;
         assert!(calculate(&p, &h).is_err());
+        let confirmed = Plan::from_fields(
+            p.code.clone(),
+            Cycle::Confirmed,
+            "100",
+            "2026-01-31",
+            "50",
+            "",
+        )
+        .unwrap();
+        assert!(calculate(&confirmed, &h).is_err());
     }
+    #[test]
+    fn last_day_trades_do_not_change_the_previous_close_exposure() {
+        let h = history(&[("2026-01-30", 1_000_000), ("2026-01-31", 2_000_000)]);
+        let mut buy = plan(Cycle::Once);
+        let sell = plan(Cycle::Sell);
+        assert_eq!(calculate(&buy, &h).unwrap().today_diff, 0);
+        assert!(holding(std::slice::from_ref(&sell), &[0], &h).is_err());
+        buy.start = "2026-01-30".parse().unwrap();
+        let (pos, _) = holding(&[sell, buy], &[0, 1], &h).unwrap();
+        assert_eq!(pos.today_diff, 1001);
+        assert_eq!(pos.units, 5_000_000);
+    }
+
+    #[test]
+    fn future_buys_cannot_cover_an_earlier_oversale() {
+        let h = history(&[("2026-01-30", 1_000_000), ("2026-01-31", 1_000_000)]);
+        let mut sell = plan(Cycle::Sell);
+        sell.start = "2026-01-30".parse().unwrap();
+        assert_eq!(
+            holding(&[plan(Cycle::Once), sell], &[0, 1], &h),
+            Err("卖出超出持仓")
+        );
+    }
+
     #[test]
     fn rejects_invalid_or_overlapping_entries() {
         for amount in ["", "0", "0.001", "NaN", "-1"] {

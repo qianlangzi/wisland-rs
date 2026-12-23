@@ -909,7 +909,9 @@ fn description(key: &str) -> &'static str {
         "knowledge.folders" => "勾选的目录名随任务提交。未勾选的目录不参与分类。",
         "knowledge.inbox" => "接收未分类的新笔记。可指定仓库内的子目录。",
         "knowledge.resources" => "经典 PARA 把普通资料按分类保存到这个目录下。",
-        "knowledge.interview_questions" => "开启面试拆题后，主问题和同一份材料中的其他问题都写到这里。",
+        "knowledge.interview_questions" => {
+            "开启面试拆题后，主问题和同一份材料中的其他问题都写到这里。"
+        }
         "knowledge.interview_materials" => "没有提取出题目的面试材料存放在这里。默认与题目同目录。",
         "knowledge.attachments" => "保存原始材料，支持使用仓库已有的附件目录。",
         "knowledge.index" => "选择生成总索引的子目录，已有手动编辑会受保护。",
@@ -1077,8 +1079,13 @@ fn value_text(config: &Config, key: &str, input: Input) -> String {
             n => format!("已选 {n} 个"),
         },
         (
-            "knowledge.inbox" | "knowledge.resources" | "knowledge.interview_questions"
-            | "knowledge.interview_materials" | "knowledge.attachments" | "knowledge.index" | "knowledge.template",
+            "knowledge.inbox"
+            | "knowledge.resources"
+            | "knowledge.interview_questions"
+            | "knowledge.interview_materials"
+            | "knowledge.attachments"
+            | "knowledge.index"
+            | "knowledge.template",
             _,
         ) => {
             let dir = knowledge_config::vault_dir(config);

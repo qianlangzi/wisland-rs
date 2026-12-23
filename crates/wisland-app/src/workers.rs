@@ -33,7 +33,6 @@ use crate::config_sync::{
     sync_knowledge_views,
 };
 use crate::frame_loop::AppState;
-use crate::funds;
 use crate::input::page_content_height;
 use crate::notifications;
 use crate::research;
@@ -67,7 +66,6 @@ pub(crate) fn start_research(
     data.research_error.clear();
     data.research_sections.clear();
     data.research_active_section = 0;
-    data.stock_details[3] = vec![format!("正在研究 {code}…")];
     let tx = tx.clone();
     let settings = config.clone();
     rt.spawn(async move {
@@ -80,7 +78,11 @@ pub(crate) fn start_research(
 }
 
 pub(crate) enum AsyncMsg {
-    InvestmentPrice(u64, String, Option<wisland_services::investment_prices::History>),
+    InvestmentPrice(
+        u64,
+        String,
+        Option<wisland_services::investment_prices::History>,
+    ),
     Backdrop(backdrop::Viewport, Option<backdrop::Sample>),
     LauncherIcons(u64, Vec<((String, String), Option<wisland_render::DecodedIcon>)>),
     Stocks(
@@ -622,7 +624,7 @@ pub(crate) fn spawn_stocks(
     wake: &Arc<PageWake>,
     tx: &mpsc::UnboundedSender<AsyncMsg>,
 ) -> tokio::task::JoinHandle<()> {
-    let watchlist = extract_string_list(&config, "stocks.watchlist");
+    let watchlist = extract_string_list(config, "stocks.watchlist");
     let interval_s = config.get_u64("stocks.interval").unwrap_or(5).max(2);
     let settings = config.clone();
     let wake = Arc::clone(wake);
@@ -826,6 +828,7 @@ impl AppState<'_> {
             }
             AsyncMsg::Stocks(rows, alerts, statuses) => {
                 self.expanded.m4.stocks = rows;
+                self.sync_fund_rows();
                 self.expanded.m4.stock_market_status = statuses;
                 if let Some(alert) = alerts.last() {
                     self.compact.activity = Some(ActivityBanner {
@@ -902,9 +905,7 @@ impl AppState<'_> {
             AsyncMsg::FundQuote(req_id, result) if req_id == self.fund_request_id => {
                 match result {
                     Ok(quote) => {
-                        let changed = quote.code != self.fund_code;
-                        self.fund_code.clone_from(&quote.code);
-                        self.expanded.m4.stock_details[0] = funds::quote_lines(&quote);
+
                         self.expanded.m4.fund_watch = FundWatchView {
                             code: quote.code.clone(),
                             name: quote.name.clone(),
@@ -918,28 +919,28 @@ impl AppState<'_> {
                             recent_navs: quote.recent_navs.clone(),
                             status: String::new(),
                         };
-                        self.fund_quote = Some(quote);
-                        if changed {
-                            self.config.set("stocks.fund_code", serde_json::json!(&self.fund_code));
-                            if let Err(error) = self.config.save(&self.config_path) {
-                                warn!(%error, "could not save selected fund");
+                        if req_id != 0 {
+                            self.select_fund(&quote.code);
+                            self.minute_request_id += 1;
+                            let m = &mut self.expanded.m4;
+                            m.stock_market = 3;
+                            m.stock_status.clear();
+                            m.stock_selected = Some(quote.code.clone());
+                            m.stock_minute_points.clone_from(&quote.recent_navs);
+                            m.stock_minute_loading = false;
+                            if !self.portfolio.watched_funds.contains(&quote.code) {
+                                self.portfolio.watched_funds.push(quote.code.clone());
                             }
-                            self.expanded.m4.stock_details[2] =
-                                vec!["用同一笔预算对比每周和每月定投".into()];
+                            self.save_fund_watchlist();
                         }
-                        self.expanded.m4.stock_details[1] = funds::ledger_lines(
-                            funds::read_ledger(&self.ledger_path),
-                            &self.fund_code,
-                            self.fund_quote.as_ref(),
-                        );
+                        self.fund_quote = Some(quote);
+                        self.sync_fund_rows();
                     }
                     Err(error) => {
                         self.expanded.m4.fund_watch.status = error.clone();
-                        let mut lines = vec![error];
-                        if let Some(quote) = &self.fund_quote {
-                            lines.extend(funds::quote_lines(quote));
+                        if req_id != 0 {
+                            self.expanded.m4.stock_status = error.clone();
                         }
-                        self.expanded.m4.stock_details[0] = lines;
                     }
                 }
                 self.dirty = true;
@@ -947,14 +948,12 @@ impl AppState<'_> {
             AsyncMsg::FundSimulation(request_id, code, lines)
                 if code == self.fund_code && request_id == self.simulation_request_id =>
             {
-                self.expanded.m4.stock_details[2] = lines;
+                self.expanded.m4.simulation_lines = lines;
                 self.dirty = true;
             }
             AsyncMsg::FundQuote(..) | AsyncMsg::FundSimulation(..) => {}
             AsyncMsg::ResearchProgress(stage, progress) => {
                 let data = &mut self.expanded.m4;
-                data.stock_details[3] =
-                    vec![format!("{} · {stage} {progress}%", data.research_symbol)];
                 data.research_stage = stage;
                 data.research_progress = progress;
                 self.dirty = true;
@@ -972,10 +971,6 @@ impl AppState<'_> {
                             progress: None,
                         });
                         self.activity_until = Some(now + Duration::from_secs(6));
-                        data.stock_details[3] = vec![
-                            format!("{} · {}", report.symbol, report.date),
-                            "点击报告区域查看全文".into(),
-                        ];
                         data.research_stage = if report.cached {
                             "已完成（缓存）"
                         } else {
@@ -995,7 +990,6 @@ impl AppState<'_> {
                     }
                     Err(error) => {
                         data.research_stage = "研究失败".into();
-                        data.stock_details[3] = vec![error.clone()];
                         data.research_error = error;
                     }
                 }

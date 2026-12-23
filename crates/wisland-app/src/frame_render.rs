@@ -157,10 +157,7 @@ impl<'a> AppState<'a> {
         let near_island = cursor.is_some_and(|p| {
             let r = self.geom.body_rect();
             let pad = 48.0 * self.scale;
-            p.x >= r.x - pad
-                && p.x <= r.x + r.w + pad
-                && p.y >= r.y - pad
-                && p.y <= r.y + r.h + pad
+            p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad
         });
         let hit_island = near_island
             && cursor.is_some_and(|p| match self.geom.mode {

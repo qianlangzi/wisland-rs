@@ -9,17 +9,14 @@ pub struct PortfolioSummary {
     pub today_profit: String,
     pub today_pct: String,
     pub today_positive: Option<bool>,
-    pub holding_count: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Investments {
     pub summary: PortfolioSummary,
     pub watch: Vec<InvestmentRow>,
-    pub plans: Vec<InvestmentRow>,
-    pub page: [usize; 2],
+    pub page: usize,
     pub revealed: bool,
-    pub lookup: bool,
     pub status: String,
 }
 
@@ -34,16 +31,12 @@ pub struct InvestmentRow {
 }
 
 impl Investments {
-    fn rows(&self, tab: usize) -> &[InvestmentRow] {
-        if tab == 1 { &self.watch } else { &self.plans }
-    }
-    pub fn turn(&mut self, tab: usize, next: bool) {
-        let last = self.rows(tab).len().saturating_sub(1) / 4;
-        let page = &mut self.page[tab - 1];
-        *page = if next {
-            page.saturating_add(1).min(last)
+    pub fn turn(&mut self, next: bool) {
+        let last = self.watch.len().saturating_sub(1) / 4;
+        self.page = if next {
+            self.page.saturating_add(1).min(last)
         } else {
-            page.saturating_sub(1)
+            self.page.saturating_sub(1)
         };
     }
 }
@@ -79,13 +72,12 @@ fn list_card_rect(r: RectF, has_footer: bool) -> RectF {
 }
 
 pub(super) fn layout(r: RectF, m: &M4PagesData) -> Vec<(StocksAction, RectF)> {
-    let tab = m.stock_subtab;
-    let v = &m.investments;
-    if !matches!(tab, 1 | 2) || (tab == 1 && v.lookup) {
+    if m.stock_subtab != 1 {
         return vec![];
     }
-    let rows = v.rows(tab);
-    let page = v.page[tab - 1];
+    let v = &m.investments;
+    let rows = &v.watch;
+    let page = v.page;
     let has_paging = rows.len() > 4;
     let has_footer = has_paging || !v.status.is_empty();
     let mut buttons = vec![(StocksAction::Reveal, eye_btn_rect(r))];
@@ -191,9 +183,7 @@ pub(super) fn paint(
 ) {
     let m = &state.m4;
     let v = &m.investments;
-    let tab = m.stock_subtab;
-    let watch = tab == 1;
-    let rows = v.rows(tab);
+    let rows = &v.watch;
     let primary = d2d_color(p.text, alpha);
     let secondary = d2d_color(p.text, p.t2 * alpha);
     let muted = d2d_color(p.text, p.t3 * alpha);
@@ -336,7 +326,7 @@ pub(super) fn paint(
         DWRITE_TEXT_ALIGNMENT_LEADING,
     );
 
-    // Col 3: 今日估算 + Today %
+    // Col 3: 单日估算 + Today %
     let c3x = hero.x + col1_w + col2_w + 14.0;
     let today_col = match s.today_positive {
         Some(true) => d2d_color(p.up, alpha),
@@ -346,7 +336,7 @@ pub(super) fn paint(
     draw_txt(
         ctx,
         &formats.label_sm,
-        "今日估算",
+        "单日估算",
         RectF {
             x: c3x,
             y: hero.y + 9.0,
@@ -398,12 +388,8 @@ pub(super) fn paint(
     stroke_rr(ctx, card, 16.0, d2d_color(p.text, 0.08 * alpha), 1.0);
 
     if rows.is_empty() {
-        let headline = if watch { "暂无持仓盯盘" } else { "暂无持仓策略" };
-        let hint = if watch {
-            "在「持仓账本」导入已有持仓或新建定投后自动同步"
-        } else {
-            "点击右上角「+ 建策略」快捷导入持仓、记买入/卖出或定投"
-        };
+        let headline = "暂无持仓";
+        let hint = "点击右上角「配置策略」一次导入持仓、买卖或定投";
         let cy = card.y + card.h * 0.5;
         draw_txt(
             ctx,
@@ -445,7 +431,11 @@ pub(super) fn paint(
                     11.0,
                     d2d_color(
                         if hovered { p.hover } else { p.card },
-                        if hovered && state.pointer_down { 1.0 } else { 0.85 } * alpha,
+                        if hovered && state.pointer_down {
+                            1.0
+                        } else {
+                            0.85
+                        } * alpha,
                     ),
                 );
                 stroke_rr(
@@ -576,8 +566,8 @@ pub(super) fn paint(
                 }
 
                 if !row.metric.is_empty() {
-                    let est_w = (row.metric.chars().count() as f32 * 7.8 + 16.0)
-                        .clamp(64.0, right_w);
+                    let est_w =
+                        (row.metric.chars().count() as f32 * 7.8 + 16.0).clamp(64.0, right_w);
                     let pill_h = 20.0;
                     let pill_r = RectF {
                         x: row_bg.x + row_bg.w - 10.0 - est_w,
@@ -660,7 +650,7 @@ pub(super) fn paint(
         );
     } else if has_paging {
         let total_pages = rows.len().div_ceil(4).max(1);
-        let page = v.page[tab - 1];
+        let page = v.page;
         draw_txt(
             ctx,
             &formats.label_sm,
@@ -708,10 +698,8 @@ mod tests {
         };
         assert_eq!(hit(&m, 66., 52.), Some(StocksAction::Reveal));
         assert_eq!(hit(&m, 480., 315.), Some(StocksAction::PlanPage(true)));
-        m.investments.turn(1, true);
+        m.investments.turn(true);
         assert_eq!(hit(&m, 40., 130.), Some(StocksAction::PlanRow(4)));
-        m.investments.lookup = true;
-        assert_eq!(hit(&m, 40., 130.), None);
         assert_eq!(hit(&m, 470., 15.), Some(StocksAction::ActionBtn));
     }
 }

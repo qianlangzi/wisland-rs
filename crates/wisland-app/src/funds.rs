@@ -144,16 +144,6 @@ pub fn ledger_lines(
     lines
 }
 
-pub fn quote_lines(quote: &PublishedNav) -> Vec<String> {
-    vec![
-        format!("{}  {}", quote.name, quote.code),
-        format!("{} 已公布单位净值 {:.4}", quote.date, quote.nav),
-        quote.change.map_or("日涨跌幅暂无数据".into(), |pct| {
-            format!("日涨跌幅 {pct:+.2}%")
-        }),
-    ]
-}
-
 pub fn simulation_request(text: &str) -> Result<SimulationRequest, String> {
     let fields: Vec<_> = text.split_whitespace().collect();
     let [start, end, budget, fee] = fields.as_slice() else {

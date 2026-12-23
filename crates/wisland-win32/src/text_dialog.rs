@@ -41,52 +41,73 @@ enum HoverTarget {
     Ok,
 }
 
-struct DialogPalette {
-    bg: COLORREF,
-    surface: COLORREF,
-    footer: COLORREF,
-    input_border: COLORREF,
-    text: COLORREF,
-    text_muted: COLORREF,
-    btn_secondary: COLORREF,
-    btn_secondary_hover: COLORREF,
-    btn_primary: COLORREF,
-    btn_primary_hover: COLORREF,
-    btn_primary_fg: COLORREF,
-    close_hover: COLORREF,
+pub(crate) struct DialogPalette {
+    pub bg: COLORREF,
+    pub surface: COLORREF,
+    pub surface_alt: COLORREF,
+    pub footer: COLORREF,
+    pub border: COLORREF,
+    pub input_border: COLORREF,
+    pub focus_border: COLORREF,
+    pub text: COLORREF,
+    pub text_muted: COLORREF,
+    pub btn_secondary: COLORREF,
+    pub btn_secondary_hover: COLORREF,
+    pub btn_primary: COLORREF,
+    pub btn_primary_hover: COLORREF,
+    pub btn_primary_fg: COLORREF,
+    pub close_hover: COLORREF,
+    pub danger: COLORREF,
+    pub pill_bg: COLORREF,
+    pub pill_active: COLORREF,
+    pub pill_active_fg: COLORREF,
 }
 
 impl DialogPalette {
-    fn for_theme(dark: bool) -> Self {
+    pub(crate) fn for_theme(dark: bool) -> Self {
         if dark {
             Self {
-                bg: rgb(42, 46, 53),
-                surface: rgb(32, 34, 38),
-                footer: rgb(36, 38, 42),
-                input_border: rgb(72, 75, 80),
-                text: rgb(248, 249, 251),
-                text_muted: rgb(198, 202, 210),
-                btn_secondary: rgb(53, 56, 61),
-                btn_secondary_hover: rgb(65, 68, 74),
-                btn_primary: rgb(96, 205, 255),
-                btn_primary_hover: rgb(87, 188, 235),
-                btn_primary_fg: rgb(19, 30, 36),
-                close_hover: rgb(196, 43, 28),
+                bg: rgb(28, 31, 38),
+                surface: rgb(36, 40, 49),
+                surface_alt: rgb(42, 47, 58),
+                footer: rgb(24, 27, 33),
+                border: rgb(52, 57, 68),
+                input_border: rgb(62, 68, 82),
+                focus_border: rgb(96, 165, 250),
+                text: rgb(241, 245, 249),
+                text_muted: rgb(148, 163, 184),
+                btn_secondary: rgb(42, 47, 58),
+                btn_secondary_hover: rgb(54, 60, 74),
+                btn_primary: rgb(59, 130, 246),
+                btn_primary_hover: rgb(96, 165, 250),
+                btn_primary_fg: rgb(255, 255, 255),
+                close_hover: rgb(58, 63, 76),
+                danger: rgb(248, 113, 113),
+                pill_bg: rgb(36, 40, 49),
+                pill_active: rgb(59, 130, 246),
+                pill_active_fg: rgb(255, 255, 255),
             }
         } else {
             Self {
-                bg: rgb(248, 251, 255),
+                bg: rgb(249, 250, 252),
                 surface: rgb(255, 255, 255),
-                footer: rgb(240, 243, 247),
-                input_border: rgb(211, 216, 222),
-                text: rgb(27, 30, 34),
-                text_muted: rgb(83, 90, 99),
+                surface_alt: rgb(243, 245, 249),
+                footer: rgb(244, 246, 250),
+                border: rgb(226, 232, 240),
+                input_border: rgb(203, 213, 225),
+                focus_border: rgb(37, 99, 235),
+                text: rgb(15, 23, 42),
+                text_muted: rgb(100, 116, 139),
                 btn_secondary: rgb(255, 255, 255),
-                btn_secondary_hover: rgb(245, 247, 250),
-                btn_primary: rgb(0, 103, 192),
-                btn_primary_hover: rgb(24, 116, 196),
+                btn_secondary_hover: rgb(241, 245, 249),
+                btn_primary: rgb(37, 99, 235),
+                btn_primary_hover: rgb(29, 78, 216),
                 btn_primary_fg: rgb(255, 255, 255),
-                close_hover: rgb(196, 43, 28),
+                close_hover: rgb(226, 232, 240),
+                danger: rgb(220, 38, 38),
+                pill_bg: rgb(241, 245, 249),
+                pill_active: rgb(37, 99, 235),
+                pill_active_fg: rgb(255, 255, 255),
             }
         }
     }
@@ -99,6 +120,7 @@ struct DialogState {
     initial: Vec<u16>,
     fields: Vec<(String, String)>,
     results: Vec<String>,
+    confirm_mode: bool,
     multiline: bool,
     readonly: bool,
     password: bool,
@@ -214,17 +236,20 @@ pub fn pick_open_file(owner: isize, title: &str) -> Option<String> {
 }
 
 pub fn confirm_choice(owner: isize, title: &str, detail: &str) -> bool {
-    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    let detail: Vec<u16> = detail.encode_utf16().chain([0]).collect();
-    // Both buffers remain live for the duration of the modal call.
-    unsafe {
-        MessageBoxW(
-            HWND(owner as *mut _),
-            PCWSTR(detail.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-        ) == IDYES
-    }
+    // Show long paths and consent notices in a scrollable read-only control.
+    show_dialog_inner(
+        owner,
+        title,
+        detail,
+        true,
+        false,
+        false,
+        "按 Ctrl + Enter 确定，按 Esc 取消。",
+        &[],
+        None,
+        true,
+    )
+    .is_some()
 }
 
 pub fn pick_folder(owner: isize, title: &str) -> Option<String> {
@@ -330,7 +355,7 @@ fn ensure_dialog_class() {
     });
 }
 
-fn create_ui_font(px: i32, weight: i32) -> HFONT {
+pub(crate) fn create_ui_font(px: i32, weight: i32) -> HFONT {
     unsafe {
         let mut lf = LOGFONTW {
             lfHeight: -px,
@@ -345,11 +370,11 @@ fn create_ui_font(px: i32, weight: i32) -> HFONT {
     }
 }
 
-fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
+pub(crate) fn pt_in_rect(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-fn compute_center_pos(owner: HWND, w: i32, h: i32) -> (i32, i32) {
+pub(crate) fn compute_center_pos(owner: HWND, w: i32, h: i32) -> (i32, i32) {
     unsafe {
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -418,6 +443,24 @@ fn show_dialog(
     fields: &[(&str, &str)],
     deadline: Option<std::time::Instant>,
 ) -> Option<Vec<String>> {
+    show_dialog_inner(
+        owner, title, initial, multiline, password, readonly, hint, fields, deadline, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_dialog_inner(
+    owner: isize,
+    title: &str,
+    initial: &str,
+    multiline: bool,
+    password: bool,
+    readonly: bool,
+    hint: &str,
+    fields: &[(&str, &str)],
+    deadline: Option<std::time::Instant>,
+    confirm_mode: bool,
+) -> Option<Vec<String>> {
     ensure_dialog_class();
     let owner_hwnd = HWND(owner as *mut _);
     let dpi = unsafe {
@@ -430,38 +473,39 @@ fn show_dialog(
     let scale = (dpi as f32 / 96.0).clamp(1.0, 2.5);
     let s = |v: f32| (v * scale).round() as i32;
 
-    let header_h = s(56.0);
-    let pad = s(24.0);
-    let input_top = header_h + if hint.is_empty() { 0 } else { s(24.0) };
-    let input_h = s(if multiline {
-        204.0
+    let header_h = s(52.0);
+    let pad = s(22.0);
+    let input_top = header_h + if hint.is_empty() { 0 } else { s(22.0) };
+    let input_h = if confirm_mode {
+        let lines = initial.lines().count().clamp(3, 9) as f32;
+        s(24.0 + lines * 21.0)
     } else {
-        36.0 + 46.0 * fields.len().saturating_sub(1) as f32
-    });
+        s(if multiline {
+            210.0
+        } else {
+            36.0 + 46.0 * fields.len().saturating_sub(1) as f32
+        })
+    };
     let win_w = s(if multiline || !fields.is_empty() {
         520.0
     } else {
         420.0
     });
-    let win_h = input_top + input_h + s(96.0);
+    let win_h = input_top + input_h + s(78.0);
     let (x, y) = compute_center_pos(owner_hwnd, win_w, win_h);
 
     let dark = popup_theme_dark();
     let pal = DialogPalette::for_theme(dark);
     let btn_h = s(32.0);
-    let btn_gap = s(8.0);
-    let btn_w = if readonly {
-        win_w - 2 * pad
-    } else {
-        (win_w - 2 * pad - btn_gap) / 2
-    };
-    let footer_y = win_h - s(20.0) - btn_h;
+    let btn_gap = s(10.0);
+    let btn_w = s(86.0);
+    let footer_y = win_h - s(16.0) - btn_h;
 
     let close_sz = s(28.0);
     let close_rect = RECT {
-        left: win_w - s(12.0) - close_sz,
+        left: win_w - s(16.0) - close_sz,
         top: (header_h - close_sz) / 2,
-        right: win_w - s(12.0),
+        right: win_w - s(16.0),
         bottom: (header_h + close_sz) / 2,
     };
     let input_frame = RECT {
@@ -483,25 +527,36 @@ fn show_dialog(
         bottom: footer_y + btn_h,
     };
 
+    let initial = if multiline {
+        initial.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        initial.to_owned()
+    };
+    let initial: Vec<_> = initial.encode_utf16().chain([0]).collect();
+    // Never accept a truncated ledger or a partially displayed confirmation.
+    if initial.len() > MAX_TEXT + 1 && !readonly {
+        return None;
+    }
     let mut state = Box::new(DialogState {
         title: title.to_string(),
         hint: hint.to_string(),
         glass: false,
-        initial: initial.encode_utf16().take(MAX_TEXT).chain([0]).collect(),
+        initial,
         fields: fields
             .iter()
             .map(|(label, value)| (label.to_string(), value.to_string()))
             .collect(),
         results: Vec::new(),
+        confirm_mode,
         multiline,
         readonly,
         password,
         dark,
         dpi_scale: scale,
         edit_hwnd: HWND::default(),
-        title_font: create_ui_font(s(18.0), FW_SEMIBOLD.0 as i32),
-        body_font: create_ui_font(s(13.5), FW_NORMAL.0 as i32),
-        btn_font: create_ui_font(s(13.0), FW_MEDIUM.0 as i32),
+        title_font: create_ui_font(s(15.5), FW_SEMIBOLD.0 as i32),
+        body_font: create_ui_font(s(13.0), FW_NORMAL.0 as i32),
+        btn_font: create_ui_font(s(12.5), FW_MEDIUM.0 as i32),
         edit_bg_brush: unsafe { CreateSolidBrush(pal.surface) },
         hover: HoverTarget::None,
         done: false,
@@ -566,8 +621,16 @@ fn show_dialog(
         let _ = SetForegroundWindow(hwnd);
         if !state.edit_hwnd.is_invalid() {
             let _ = SetFocus(state.edit_hwnd);
-            if !readonly {
+            if !readonly && !multiline {
                 SendMessageW(state.edit_hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1));
+            } else if !readonly && !confirm_mode {
+                let len = state.initial.len().saturating_sub(1);
+                SendMessageW(
+                    state.edit_hwnd,
+                    EM_SETSEL,
+                    WPARAM(len),
+                    LPARAM(len as isize),
+                );
             }
         }
     }
@@ -576,6 +639,9 @@ fn show_dialog(
     unsafe {
         while !state.done {
             let ret = GetMessageW(&mut msg, None, 0, 0).0;
+            if ret == 0 {
+                PostQuitMessage(msg.wParam.0 as i32);
+            }
             if ret <= 0 || deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                 break;
             }
@@ -596,6 +662,9 @@ fn show_dialog(
                 }
                 if vk == VK_RETURN.0 {
                     let ctrl_down = (GetKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0;
+                    if state.confirm_mode && !ctrl_down {
+                        continue;
+                    }
                     if !state.multiline || ctrl_down || state.readonly {
                         accept_dialog(hwnd, &mut state);
                         break;
@@ -627,12 +696,14 @@ fn show_dialog(
 
 fn accept_dialog(hwnd: HWND, state: &mut DialogState) {
     unsafe {
-        let mut buf = vec![0u16; MAX_TEXT + 1];
-        for i in 0..state.fields.len().max(1) {
-            let len = GetDlgItemTextW(hwnd, EDIT_ID + i as i32, &mut buf);
-            state
-                .results
-                .push(String::from_utf16_lossy(&buf[..len as usize]));
+        if !state.confirm_mode {
+            let mut buf = vec![0u16; MAX_TEXT + 1];
+            for i in 0..state.fields.len().max(1) {
+                let len = GetDlgItemTextW(hwnd, EDIT_ID + i as i32, &mut buf);
+                state
+                    .results
+                    .push(String::from_utf16_lossy(&buf[..len as usize]));
+            }
         }
         state.accepted = true;
         state.done = true;
@@ -643,6 +714,9 @@ fn accept_dialog(hwnd: HWND, state: &mut DialogState) {
 #[test]
 #[ignore = "opens a native text dialog on the interactive desktop"]
 fn city_prompt_accepts_input_above_a_topmost_island() {
+    let _guard = crate::NATIVE_WINDOW_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use std::time::{Duration, Instant};
     let island = crate::IslandWindow::new(640., 380., "Test island").unwrap();
     island.set_keep_on_top(true);
@@ -676,7 +750,13 @@ fn city_prompt_accepts_input_above_a_topmost_island() {
     assert!(unsafe { IsWindowEnabled(HWND(owner as *mut _)).as_bool() });
 }
 
-fn fill_round_rect(hdc: HDC, r: RECT, rad: i32, fill: COLORREF, stroke: Option<COLORREF>) {
+pub(crate) fn fill_round_rect(
+    hdc: HDC,
+    r: RECT,
+    rad: i32,
+    fill: COLORREF,
+    stroke: Option<COLORREF>,
+) {
     unsafe {
         let brush = CreateSolidBrush(fill);
         let pen = match stroke {
@@ -693,7 +773,7 @@ fn fill_round_rect(hdc: HDC, r: RECT, rad: i32, fill: COLORREF, stroke: Option<C
     }
 }
 
-fn draw_centered_text(
+pub(crate) fn draw_centered_text(
     hdc: HDC,
     r: RECT,
     text: &str,
@@ -734,7 +814,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
         match msg {
             WM_CREATE => {
-                let inset_x = s(10.0);
+                let inset_x = s(12.0);
                 let inset_y = if state.multiline { s(10.0) } else { s(8.0) };
                 let mut edit_style = (WS_CHILD | WS_VISIBLE | WS_TABSTOP).0;
                 if state.multiline {
@@ -746,7 +826,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 if state.password {
                     edit_style |= ES_PASSWORD as u32;
                 }
-                if state.readonly {
+                if state.readonly || state.confirm_mode {
                     edit_style |= ES_READONLY as u32;
                 }
                 let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -820,7 +900,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     },
                     |hdc| {
                         let footer = RECT {
-                            top: state.ok_rect.top - s(20.0),
+                            top: state.ok_rect.top - s(14.0),
                             ..rc
                         };
                         crate::material::fill(hdc, footer, pal.footer);
@@ -830,13 +910,13 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                                 bottom: footer.top + 1,
                                 ..footer
                             },
-                            pal.input_border,
+                            pal.border,
                         );
 
                         // Title
                         let title_r = RECT {
                             left: state.input_frame.left,
-                            top: 0,
+                            top: s(4.0),
                             right: state.close_rect.left - s(8.0),
                             bottom: state.header_h,
                         };
@@ -851,8 +931,8 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
                         if !state.hint.is_empty() {
                             let hint = RECT {
-                                top: state.header_h - s(10.0),
-                                bottom: state.input_frame.top - s(10.0),
+                                top: state.header_h - s(8.0),
+                                bottom: state.input_frame.top - s(6.0),
                                 right: state.input_frame.right,
                                 ..title_r
                             };
@@ -866,9 +946,9 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             );
                         }
 
-                        // Close button
+                        // Soft circular neutral close button (no harsh red box)
                         if state.hover == HoverTarget::Close {
-                            fill_round_rect(hdc, state.close_rect, s(4.0), pal.close_hover, None);
+                            fill_round_rect(hdc, state.close_rect, s(14.0), pal.close_hover, None);
                         }
                         draw_centered_text(
                             hdc,
@@ -876,54 +956,50 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             "×",
                             state.title_font,
                             if state.hover == HoverTarget::Close {
-                                rgb(255, 255, 255)
+                                pal.text
                             } else {
                                 pal.text_muted
                             },
                             false,
                         );
 
-                        // Input rounded surface container
-                        for i in 0..state.fields.len().max(1) {
-                            let frame = state.field_rect(i);
-                            if let Some((label, _)) = state.fields.get(i) {
-                                let label_rect = RECT {
-                                    left: state.input_frame.left,
-                                    right: frame.left - s(4.),
-                                    ..frame
-                                };
-                                draw_centered_text(
+                        // Input rounded surface container (clean 8px radius + full focus ring)
+                        if !state.confirm_mode {
+                            for i in 0..state.fields.len().max(1) {
+                                let frame = state.field_rect(i);
+                                if let Some((label, _)) = state.fields.get(i) {
+                                    let label_rect = RECT {
+                                        left: state.input_frame.left,
+                                        right: frame.left - s(8.),
+                                        ..frame
+                                    };
+                                    draw_centered_text(
+                                        hdc,
+                                        label_rect,
+                                        label,
+                                        state.body_font,
+                                        pal.text_muted,
+                                        true,
+                                    );
+                                }
+                                let focused = !state.readonly
+                                    && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
+                                        == GetDlgItem(hwnd, EDIT_ID + i as i32).unwrap_or_default();
+                                fill_round_rect(
                                     hdc,
-                                    label_rect,
-                                    label,
-                                    state.body_font,
-                                    pal.text,
-                                    true,
+                                    frame,
+                                    s(8.0),
+                                    pal.surface,
+                                    Some(if focused {
+                                        pal.focus_border
+                                    } else {
+                                        pal.input_border
+                                    }),
                                 );
-                            }
-                            fill_round_rect(
-                                hdc,
-                                frame,
-                                s(4.0),
-                                pal.surface,
-                                Some(pal.input_border),
-                            );
-
-                            if !state.readonly
-                                && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
-                                    == GetDlgItem(hwnd, EDIT_ID + i as i32).unwrap_or_default()
-                            {
-                                let line = RECT {
-                                    left: frame.left + s(2.0),
-                                    top: frame.bottom - s(2.0),
-                                    right: frame.right - s(2.0),
-                                    bottom: frame.bottom,
-                                };
-                                fill_round_rect(hdc, line, s(1.0), pal.btn_primary, None);
                             }
                         }
 
-                        // Footer buttons
+                        // Compact right-aligned pill-rounded footer buttons
                         if !state.readonly {
                             let cancel_bg = if state.hover == HoverTarget::Cancel {
                                 pal.btn_secondary_hover
@@ -933,7 +1009,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             fill_round_rect(
                                 hdc,
                                 state.cancel_rect,
-                                s(4.0),
+                                s(8.0),
                                 cancel_bg,
                                 Some(pal.input_border),
                             );
@@ -951,7 +1027,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         } else {
                             pal.btn_primary
                         };
-                        fill_round_rect(hdc, state.ok_rect, s(4.0), ok_bg, None);
+                        fill_round_rect(hdc, state.ok_rect, s(8.0), ok_bg, None);
                         draw_centered_text(
                             hdc,
                             state.ok_rect,
@@ -1018,7 +1094,7 @@ unsafe extern "system" fn dialog_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 LRESULT(0)
             }
             WM_COMMAND
-                if wp.0 as i32 & 0xffff == EDIT_ID
+                if (EDIT_ID..EDIT_ID + 6).contains(&(wp.0 as i32 & 0xffff))
                     && matches!((wp.0 >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) =>
             {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -1050,6 +1126,9 @@ mod tests {
 
     #[test]
     fn private_dialog_expires_while_owner_loop_is_suspended() {
+        let _guard = crate::NATIVE_WINDOW_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
         view_text_until(
             0,
@@ -1062,7 +1141,17 @@ mod tests {
     }
 
     #[test]
+    fn overflowing_multiline_records_cannot_be_accepted_after_truncation() {
+        let line = "a\n".repeat(MAX_TEXT / 2);
+        assert!(!confirm_choice(0, "test", &line));
+        assert!(prompt_text(0, "test", &line, true).is_none());
+    }
+
+    #[test]
     fn native_strategy_fields_roundtrip() {
+        let _guard = crate::NATIVE_WINDOW_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let owner = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let helper = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1097,6 +1186,9 @@ mod tests {
 
     #[test]
     fn native_multiline_dialog_returns_unicode_text() {
+        let _guard = crate::NATIVE_WINDOW_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let owner = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let helper = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1116,7 +1208,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
-        let result = prompt_text(0, "Wisland 文本输入测试", "第一行\r\n第二行", true);
+        let result = prompt_text(0, "Wisland 文本输入测试", "第一行\n第二行", true);
         assert_eq!(result.as_deref(), Some("第一行\r\n第二行"));
         assert!(helper.join().unwrap());
     }

@@ -33,7 +33,7 @@ pub struct M4PagesData {
     pub stock_status: String,
     pub stocks: Vec<StockRowView>,
     pub fund_watch: FundWatchView,
-    pub stock_details: [Vec<String>; 4],
+    pub simulation_lines: Vec<String>,
     pub research_running: bool,
     pub research_stage: String,
     pub research_progress: u8,

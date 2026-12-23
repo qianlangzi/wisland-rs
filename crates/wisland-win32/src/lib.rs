@@ -1,4 +1,3 @@
-mod kugou;
 pub mod audio;
 pub mod autostart;
 pub mod capture;
@@ -7,13 +6,16 @@ pub mod clash_launch;
 pub mod clipboard;
 pub mod dcomp;
 pub mod downloads;
+mod duration_dialog;
 pub mod hotkey;
+mod kugou;
+mod material;
 pub mod media;
 pub mod monitor;
 pub mod notify;
+pub mod private_data;
+mod strategy_dialog;
 pub mod system;
-mod duration_dialog;
-mod material;
 mod text_dialog;
 pub mod tray;
 pub mod window;
@@ -40,6 +42,7 @@ pub use dcomp::DirectCompositionHost;
 pub use downloads::{
     ActiveDownload, CompletedDownload, DownloadSnapshot, DownloadWatcher, downloads_folder,
 };
+pub use duration_dialog::prompt_duration;
 pub use hotkey::{HotkeyManager, parse_hotkey};
 pub use media::{MediaController, MediaState, select_session_index};
 pub use monitor::{
@@ -50,17 +53,15 @@ pub use notify::{
     extract_toast_texts, foreground_exe_name, is_shell_flash_candidate, open_or_focus_app,
     parse_toast_xml, scan_notify_popups,
 };
+pub use strategy_dialog::{StrategyEntry, prompt_strategy_form};
 pub use system::{
     ForegroundWindowState, PowerStatus, RadioState, caps_lock_on, foreign_topmost_blockers,
     nearest_free_center, query_brightness, query_foreground_state, query_power_status,
     query_radios, set_bluetooth_enabled, set_brightness, set_wifi_enabled, wait_for_process_exit,
 };
-pub mod private_data;
-pub use text_dialog::view_text_until;
-pub use duration_dialog::prompt_duration;
 pub use text_dialog::{
-    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_fields, prompt_list, prompt_secret, prompt_text,
-    view_text,
+    confirm_choice, pick_folder, pick_open_file, pick_open_files, prompt_fields, prompt_list,
+    prompt_secret, prompt_text, view_text, view_text_until,
 };
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
@@ -68,8 +69,7 @@ pub use window::{
     enable_per_monitor_dpi, process_working_set_mb,
 };
 
-static POPUP_THEME_DARK: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
+static POPUP_THEME_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_popup_theme_dark(dark: bool) {
     POPUP_THEME_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
@@ -137,3 +137,8 @@ pub enum Win32Error {
     #[error("Shell_NotifyIconW could not add the tray icon")]
     TrayIconAddFailed,
 }
+
+// These tests create top-level windows in the same executable. Keep the activation
+// fixture from selecting another test's dialog during process-wide enumeration.
+#[cfg(test)]
+pub(crate) static NATIVE_WINDOW_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());

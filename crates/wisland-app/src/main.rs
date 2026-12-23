@@ -16,12 +16,12 @@ mod input_pages;
 mod input_stocks;
 mod input_tray;
 mod investments;
-mod plans;
 mod knowledge_capture;
 mod knowledge_config;
 mod knowledge_setup;
 mod notifications;
 mod placement;
+mod plans;
 mod plugin_runtime;
 mod plugins;
 mod research;
@@ -459,12 +459,16 @@ fn main() {
         &mut compact,
     );
     let ledger_path = PathBuf::from("data/fund_contributions.json");
-    let portfolio = investments::Portfolio::open(&mut expanded.m4.investments);
     let fund_code = config
         .get_str("stocks.fund_code")
         .unwrap_or_default()
         .to_owned();
-    let mut fund_request_id: u64 = 0;
+    let portfolio = investments::Portfolio::open(
+        &mut expanded.m4.investments,
+        config_sync::extract_string_list(&config, "stocks.fund_watchlist"),
+        &fund_code,
+    );
+    let fund_request_id: u64 = 0;
     let minute_request_id: u64 = 0;
     let fund_quote: Option<PublishedNav> = None;
     let simulation_request_id = 0;
@@ -475,14 +479,8 @@ fn main() {
         format!("港股 · {}", stock_alerts::market_status("hk", init_utc)),
         format!("美股 · {}", stock_alerts::market_status("us", init_utc)),
     ];
-    expanded.m4.stock_details = [
-        vec!["输入基金名称或六位代码，查询已公布净值".into()],
-        funds::ledger_lines(funds::read_ledger(&ledger_path), &fund_code, None),
-        vec!["用同一笔预算对比每周和每月定投".into()],
-        vec!["本机行情分析或 TradingAgents API 研报".into()],
-    ];
+    expanded.m4.simulation_lines = vec!["用同一笔预算对比每周和每月定投".into()];
     if valid_code(&fund_code) {
-        fund_request_id += 1;
         expanded.m4.fund_watch.status = format!("正在查询 {fund_code}…");
         query_fund(&rt, fund_request_id, fund_code.clone(), &tx);
     }

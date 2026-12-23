@@ -1034,7 +1034,7 @@ impl AppState<'_> {
         }
         if changed("stocks") || changed("island.hidden_tabs") {
             self.stocks_worker.abort();
-            self.expanded.m4.stocks.clear();
+            self.expanded.m4.stocks.retain(|row| row.market == "fund");
             self.stocks_worker = spawn_stocks(
                 &self.rt,
                 &self.config,
