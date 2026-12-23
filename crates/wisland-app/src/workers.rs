@@ -602,7 +602,7 @@ fn configured_lyrics(config: &Config) -> Arc<LyricsService> {
     Arc::new(LyricsService::configured(
         config
             .get_str("media.lyrics_sources")
-            .unwrap_or("kugou,netease,lrclib")
+            .unwrap_or("kugou,qq,netease,lrclib")
             .split(','),
         config
             .get_str("media.lyrics_custom_url")
@@ -1352,6 +1352,11 @@ impl AppState<'_> {
                         }
                         self.media_timeline.supplement_duration(details.duration_s);
                         self.expanded.home.duration = self.media_timeline.duration();
+                        tracing::info!(
+                            dur_s = format_args!("{:.1}", details.duration_s),
+                            has_cover = details.cover.is_some(),
+                            "media.details supplemented"
+                        );
                         self.track_details = details;
                         self.details_job = None;
                         self.dirty = true;
@@ -1361,6 +1366,15 @@ impl AppState<'_> {
                     if generation == self.lyric_generation {
                         self.lyrics_job = None;
                         self.retry_lyrics = now + Duration::from_secs(30);
+                        if let Some(ref t) = track
+                            && t.duration_s > 0.0
+                        {
+                            self.media_timeline.supplement_duration(t.duration_s);
+                            self.expanded.home.duration = self.media_timeline.duration();
+                            if self.track_details.duration_s <= 0.0 {
+                                self.track_details.duration_s = t.duration_s;
+                            }
+                        }
                         self.lyrics_track = track;
                         self.dirty = true;
                     }
@@ -1454,6 +1468,34 @@ impl AppState<'_> {
                         m.duration_s = self.track_details.duration_s;
                     }
                     self.media_timeline.update(&m, now, changed);
+                    if changed && (!m.app_id.is_empty() || !m.title.is_empty()) {
+                        let source_kind = if m.app_id.starts_with("audio:") {
+                            "audio"
+                        } else if m.app_id.is_empty() {
+                            "none"
+                        } else {
+                            "smtc"
+                        };
+                        tracing::info!(
+                            source = source_kind,
+                            app_id = %m.app_id,
+                            title = %m.title,
+                            artist = %m.artist,
+                            playing = m.playing,
+                            video = m.video,
+                            music_player = m.is_music_player(),
+                            supports_lyrics = m.supports_lyrics(),
+                            pos_known = m.position_known,
+                            pos_s = format_args!("{:.1}", m.position_s),
+                            dur_s = format_args!("{:.1}", m.duration_s),
+                            estimated = self.media_timeline.estimated(),
+                            can_seek = self.media_timeline.can_seek(),
+                            has_cover = m.cover.is_some(),
+                            lyrics_cfg = self.config.get_bool("media.lyrics").unwrap_or(true),
+                            details_cfg = self.config.get_bool("media.online_details").unwrap_or(true),
+                            "media.track changed"
+                        );
+                    }
                     let cover = m.cover.clone().or_else(|| self.track_details.cover.clone());
                     self.dirty |= self.renderer.set_media_cover(cover);
                     self.compact.accent = self.renderer.media_accent();

@@ -406,7 +406,10 @@ pub fn subtitles_to_track(mut cues: Vec<SubtitleCue>) -> Option<LyricsTrack> {
             });
         }
     }
-    (!lines.is_empty()).then_some(LyricsTrack { lines })
+    (!lines.is_empty()).then_some(LyricsTrack {
+        lines,
+        duration_s: 0.0,
+    })
 }
 
 pub fn is_bilibili_session(app_id: &str, title: &str) -> bool {

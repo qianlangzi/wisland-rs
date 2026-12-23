@@ -19,9 +19,21 @@ pub(crate) fn backdrop(hwnd: HWND, dark: bool, kind: DWM_SYSTEMBACKDROP_TYPE, to
         let _ = set(DWMWINDOWATTRIBUTE(19), i32::from(dark));
     }
     let rounded = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0).is_ok();
-    let margins = MARGINS {
-        cyTopHeight: top,
-        ..Default::default()
+    let margins = if top < 0 {
+        // Sheet-of-glass Mica panels draw their own header; disable the OS caption tint
+        // (visible when users enable "Show accent color on title bars") and extend all 4 edges.
+        let _ = set(DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE as i32);
+        MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        }
+    } else {
+        MARGINS {
+            cyTopHeight: top,
+            ..Default::default()
+        }
     };
     let ok = set(DWMWA_SYSTEMBACKDROP_TYPE, kind.0).is_ok()
         && unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok() };

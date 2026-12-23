@@ -912,7 +912,7 @@ fn description(key: &str) -> &'static str {
         "island.hidden_tabs" => "主页与消息保留显示，其他页签可隐藏。",
         "media.auto_show" => "开始播放时让音乐视图自动出现在收起态。",
         "media.online_details" => {
-            "缺失时用歌名和歌手查询网易云，需在歌词源中启用 netease。可独立于歌词显示开启。"
+            "缺失时用歌名和歌手并发查询已启用的曲库补全总时长与封面。可独立于歌词显示开启。"
         }
         "media.bilibili_bridge" => {
             "同步浏览器 B 站 CC/AI 字幕到灵动岛；无字幕的音乐视频自动清洗歌名匹配歌词。"
@@ -921,7 +921,7 @@ fn description(key: &str) -> &'static str {
             "多轨字幕时的显示方式；单语最简洁美观，双语超宽时会自动平滑滚动。"
         }
         "!bilibili_bridge_setup" => "打开本地引导页一键安装油猴脚本并查看实时连接状态。",
-        "media.lyrics_sources" => "按先后顺序尝试歌词源，可用 kugou、netease、lrclib 和 custom。",
+        "media.lyrics_sources" => "并发查询所有已启用歌词源并按先后顺序择优，可用 kugou、qq、netease、lrclib 和 custom。",
         "media.priority" => "播放器同时播放时，优先显示列表里靠前的播放器。",
         "notify.modules" => "选择消息页显示的来源。",
         "notify.body_preview" => "选择可以在提醒中显示正文的来源。",
