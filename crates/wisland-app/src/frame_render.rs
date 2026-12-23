@@ -169,10 +169,13 @@ impl<'a> AppState<'a> {
                 IslandMode::Anchored => self.geom.hit_test(p),
                 IslandMode::Dragging => true,
             });
+        // Outside the padded window there is nothing to pass through. Keep it
+        // ready for a quick entry and press between two idle cursor samples.
         self.window.set_click_through(
             self.geom.mode != IslandMode::Dragging
                 && self.pointer_press.is_none()
                 && cursor.is_some()
+                && (near_island || self.geom.mode == IslandMode::Snapping)
                 && !hit_island,
         );
         let final_geometry_frame = self.geometry_in_motion && !animating;

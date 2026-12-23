@@ -101,7 +101,7 @@ fn press(play: Option<PlayTarget>) -> PointerPress {
         dpi: 2.0,
         foreground: 1,
         play: play.map(|target| (target, "app".into(), "song".into())),
-        no_drag: false,
+        target: PressTarget::Island,
     }
 }
 
@@ -173,6 +173,10 @@ fn compact_pet_face_stays_interactive_while_margins_and_badges_expand() {
             now + Duration::from_millis(80),
         );
         assert!(since.is_some(), "{edge:?} badge area should expand");
+        compact.switch_from = Some(CompactViewMode::Clock);
+        update_compact_hover(&mut compact, &geom, face, &mut since, now);
+        assert_eq!(since, None, "{edge:?} incoming face must not expand");
+        compact.switch_from = None;
     }
     let mini = IslandGeometry::new(
         RectF {
@@ -291,14 +295,96 @@ fn hovering_padded_control_cancels_pending_expansion_on_each_edge() {
 }
 
 #[test]
-fn movement_after_mouse_up_cannot_start_a_drag() {
+fn expanded_blank_home_pet_and_mini_strip_drag_on_the_first_crossing() {
+    let blank = PressTarget::expanded(false, None);
+    let home = PressTarget::expanded(false, Some(HomeTarget::Pet));
+    let mini = PressTarget::compact(true, false);
+    assert_eq!(blank, PressTarget::Island);
+    assert_eq!(home, PressTarget::HomePet);
+    assert_eq!(mini, PressTarget::Island);
+    for target in [blank, home, mini] {
+        for dpi in [1., 1.5, 2.] {
+            let mut geom = IslandGeometry::default();
+            let p = PointerPress {
+                target,
+                dpi,
+                ..press(None)
+            };
+            let jitter = PointF::new(p.screen.x + 4. * dpi, p.screen.y);
+            assert!(!p.begin_drag_if_moved(&mut geom, jitter, 1));
+            assert!(p.is_click(jitter, 1));
+            // This can be the only move, or the release with no intervening move.
+            let end = PointF::new(p.screen.x + 3. * dpi, p.screen.y + 4. * dpi);
+            assert!(p.begin_drag_if_moved(&mut geom, end, 1));
+            assert!(!p.begin_drag_if_moved(&mut geom, p.screen, 1));
+            assert_eq!(geom.mode, IslandMode::Dragging);
+        }
+    }
+}
+
+#[test]
+fn compact_pill_controls_and_foreground_changes_do_not_drag_the_island() {
+    let mut geom = IslandGeometry::default();
     let screen = PointF::new(200., 400.);
-    let mut p = press(None);
-    assert!(p.can_start_drag(screen, true));
-    assert!(!p.can_start_drag(screen, false));
-    p.no_drag = true;
-    assert!(!p.can_start_drag(screen, true));
-    assert!(!press(Some(PlayTarget::Expanded)).can_start_drag(screen, true));
+    for target in [
+        PressTarget::compact(false, false),
+        PressTarget::compact(false, true),
+        PressTarget::expanded(true, None),
+        PressTarget::expanded(true, Some(HomeTarget::Seek)),
+    ] {
+        let p = PointerPress {
+            target,
+            ..press(None)
+        };
+        assert!(!p.begin_drag_if_moved(&mut geom, screen, 1));
+    }
+    for play in [PlayTarget::Compact, PlayTarget::Expanded] {
+        assert!(!press(Some(play)).begin_drag_if_moved(&mut geom, screen, 1));
+    }
+    assert!(!press(None).begin_drag_if_moved(&mut geom, screen, 2));
+    assert_eq!(geom.mode, IslandMode::Anchored);
+}
+
+#[test]
+fn releasing_captured_expanded_pointer_outside_schedules_hover_leave() {
+    assert!(should_schedule_hover_leave(true, "hover", false, false));
+    assert!(!should_schedule_hover_leave(true, "hover", false, true));
+    assert!(!should_schedule_hover_leave(false, "hover", false, false));
+    assert!(!should_schedule_hover_leave(true, "click", false, false));
+    assert!(!should_schedule_hover_leave(true, "hover", true, false));
+}
+
+#[test]
+fn expanded_blank_content_is_draggable_while_controls_stay_interactive() {
+    let body = RectF {
+        x: 20.,
+        y: 20.,
+        w: 640.,
+        h: 260.,
+    };
+    let expanded = ExpandedRenderState::default();
+    let zones = layout_expanded_hit_zones(body, &expanded);
+    let pet = zones.home.expect("home layout").pet.center();
+    let settings = zones.settings_btn.expect("settings button").center();
+    let tab = zones.tabs[0].1.center();
+    let blank_margin = PointF::new(body.x + 4., body.y + body.h - 4.);
+
+    assert!(!zones.hit_interactive(pet, &expanded));
+    assert!(!zones.hit_interactive(blank_margin, &expanded));
+    assert!(zones.hit_interactive(settings, &expanded));
+    assert!(zones.hit_interactive(tab, &expanded));
+    assert_eq!(
+        PressTarget::expanded(zones.hit_interactive(pet, &expanded), Some(HomeTarget::Pet)),
+        PressTarget::HomePet
+    );
+    assert_eq!(
+        PressTarget::expanded(zones.hit_interactive(blank_margin, &expanded), None),
+        PressTarget::Island
+    );
+    assert_eq!(
+        PressTarget::expanded(zones.hit_interactive(settings, &expanded), None),
+        PressTarget::Control
+    );
 }
 
 #[test]

@@ -163,7 +163,7 @@ fn main() {
         }
     };
     let config_path = PathBuf::from("config.json");
-    let config = match Config::read(&config_path) {
+    let mut config = match Config::read(&config_path) {
         Ok(config) => config,
         Err(wisland_core::config::ConfigError::Io(e))
             if e.kind() == std::io::ErrorKind::NotFound =>
@@ -182,7 +182,13 @@ fn main() {
             Config::default()
         }
     };
-    let isl_cfg = config.island();
+    let mut isl_cfg = config.island();
+    // Never launch trapped in click-through mode from a previous session.
+    if isl_cfg.passthrough {
+        isl_cfg.passthrough = false;
+        config.set("island.passthrough", serde_json::Value::Bool(false));
+        let _ = config.save(&config_path);
+    }
 
     let scale = (isl_cfg.scale as f32).clamp(0.5, 2.5);
     let edge = isl_cfg.edge;
@@ -475,6 +481,14 @@ fn main() {
         weather_generation,
         tx.clone(),
     ));
+    {
+        let tx = tx.clone();
+        rt.spawn(async move {
+            if let Some(city) = weather_ui::detect_public_ip_city().await {
+                let _ = tx.send(AsyncMsg::WeatherIpCity(city));
+            }
+        });
+    }
     weather_ui::sync_views(
         &weather_cities,
         &weather_data,

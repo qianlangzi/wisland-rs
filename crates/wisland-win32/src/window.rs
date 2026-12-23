@@ -1223,11 +1223,13 @@ unsafe extern "system" fn window_proc(
                 }
                 return LRESULT(HTCLIENT as isize);
             }
+            // The cursor may have entered the glass since the last render.
+            // Trust this message's coordinates over temporary margin pass-through,
+            // but always honor the user's explicit pass-through setting.
             let cb = state.hit_test.borrow().clone();
             let hit = !state.passthrough.get()
-                && !state.click_through.get()
                 && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool()
-                && cb.is_none_or(|cb| {
+                && cb.map_or(!state.click_through.get(), |cb| {
                     catch_unwind(AssertUnwindSafe(|| {
                         cb(physical_to_logical(client.x, client.y, state.scale.get()))
                     }))
@@ -1689,6 +1691,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fresh_hit_test_can_enter_glass_between_cursor_samples() {
+        let window = IslandWindow::new(120., 40., "rapid entry").unwrap();
+        let hwnd = window.state.hwnd.get();
+        let hit = |x| unsafe {
+            let mut pt = POINT { x, y: 10 };
+            assert!(ClientToScreen(hwnd, &mut pt).as_bool());
+            let coords = (pt.y << 16) | (pt.x & 0xffff);
+            SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(coords as isize)).0 as i32
+        };
+        window.set_click_through(true);
+        assert_eq!(hit(30), HTTRANSPARENT as i32);
+        window.set_hit_test(Arc::new(|pt| pt.x >= 5.));
+        assert_eq!(hit(0), HTTRANSPARENT as i32);
+        assert_eq!(hit(30), HTCLIENT as i32);
+        window.set_passthrough(true);
+        assert_eq!(hit(30), HTTRANSPARENT as i32);
     }
 
     #[test]

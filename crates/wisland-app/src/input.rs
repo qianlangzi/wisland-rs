@@ -7,7 +7,7 @@ use wisland_core::shape::{PointF, RectF};
 use wisland_core::state::{IslandGeometry, IslandMode, NAV_H, PAD};
 use wisland_core::theme::MotionMode;
 use wisland_render::{
-    CompactRenderState, CompactViewMode, ExpandedRenderState, HomeLayout, PageKey,
+    CompactRenderState, CompactViewMode, ExpandedRenderState, HomeLayout, HomeTarget, PageKey,
     layout_expanded_hit_zones,
 };
 use wisland_win32::{
@@ -28,7 +28,40 @@ pub(crate) fn page_content_height(expanded: &ExpandedRenderState) -> f32 {
         expanded.tab_preferred_height(expanded.active_tab)
     }
 }
-pub(crate) const DRAG_SLOP: f32 = 8.0;
+// Logical pixels at the DPI where the press began. Tab reordering needs more travel.
+const ISLAND_DRAG_SLOP: f32 = 5.0;
+const TAB_DRAG_SLOP: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PressTarget {
+    Island,
+    Compact,
+    CompactPet,
+    HomePet,
+    Control,
+}
+
+impl PressTarget {
+    fn expanded(control_hit: bool, home: Option<HomeTarget>) -> Self {
+        if control_hit {
+            Self::Control
+        } else if home == Some(HomeTarget::Pet) {
+            Self::HomePet
+        } else {
+            Self::Island
+        }
+    }
+
+    fn compact(mini: bool, in_pet_zone: bool) -> Self {
+        if mini {
+            Self::Island
+        } else if in_pet_zone {
+            Self::CompactPet
+        } else {
+            Self::Compact
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlayTarget {
@@ -43,7 +76,7 @@ pub(crate) struct PointerPress {
     pub(crate) dpi: f32,
     pub(crate) foreground: isize,
     pub(crate) play: Option<(PlayTarget, String, String)>,
-    pub(crate) no_drag: bool,
+    target: PressTarget,
 }
 
 impl PointerPress {
@@ -51,15 +84,39 @@ impl PointerPress {
         matches!(&self.play, Some((PlayTarget::Compact, _, _)))
     }
     fn moved(&self, screen: PointF) -> bool {
-        (screen.x - self.screen.x).hypot(screen.y - self.screen.y) >= DRAG_SLOP * self.dpi
+        (screen.x - self.screen.x).hypot(screen.y - self.screen.y) >= ISLAND_DRAG_SLOP * self.dpi
     }
 
     pub(crate) fn is_held(&self, button_down: bool, foreground: isize) -> bool {
         button_down && foreground == self.foreground
     }
 
-    pub(crate) fn can_start_drag(&self, screen: PointF, held: bool) -> bool {
-        held && self.play.is_none() && !self.no_drag && self.moved(screen)
+    pub(crate) fn captures_pointer(&self) -> bool {
+        self.target != PressTarget::Control
+    }
+
+    pub(crate) fn can_drag(&self) -> bool {
+        matches!(self.target, PressTarget::Island | PressTarget::HomePet)
+    }
+
+    // Only feed positions from this gesture: a held move, a held poll or
+    // the up message itself. Once crossed, returning to the origin is still a drag.
+    fn begin_drag_if_moved(
+        &self,
+        geom: &mut IslandGeometry,
+        screen: PointF,
+        foreground: isize,
+    ) -> bool {
+        if geom.mode == IslandMode::Dragging
+            || foreground != self.foreground
+            || self.play.is_some()
+            || !self.can_drag()
+            || !self.moved(screen)
+        {
+            return false;
+        }
+        geom.begin_drag();
+        true
     }
 
     fn is_click(&self, screen: PointF, foreground: isize) -> bool {
@@ -193,7 +250,57 @@ pub(crate) struct TabDragState {
     pub(crate) start_order: Vec<PageKey>,
 }
 
+fn should_schedule_hover_leave(
+    expanded: bool,
+    expand_mode: &str,
+    editing_text: bool,
+    inside_island: bool,
+) -> bool {
+    expanded && expand_mode == "hover" && !editing_text && !inside_island
+}
+
 impl AppState<'_> {
+    fn schedule_hover_leave_if_outside(&mut self, logical: PointF, now: Instant) {
+        let inside = self.placement.to_client(&self.geom).hit_test(logical);
+        if should_schedule_hover_leave(
+            self.geom.expanded,
+            &self.isl_cfg.expand_mode,
+            self.expanded.translate.editing || self.expanded.knowledge_search_open,
+            inside,
+        ) {
+            self.hover_leave_at = Some(now);
+        }
+    }
+
+    pub(crate) fn try_begin_island_drag(&mut self, screen: PointF, foreground: isize) {
+        if self
+            .pointer_press
+            .as_ref()
+            .is_some_and(|press| press.begin_drag_if_moved(&mut self.geom, screen, foreground))
+        {
+            self.compact.pet_pressed = false;
+            self.expanded.pointer_down = false;
+            self.expanded.home.pressed = None;
+            self.hover_enter_at = None;
+            self.hover_leave_at = None;
+            self.dirty = true;
+        }
+    }
+
+    fn clear_passthrough(&mut self) -> bool {
+        if !self.passthrough {
+            return false;
+        }
+        self.passthrough = false;
+        self.window.set_passthrough(false);
+        self.expanded.home.passthrough = false;
+        self.config
+            .set("island.passthrough", serde_json::Value::Bool(false));
+        let _ = self.config.save(&self.config_path);
+        self.dirty = true;
+        true
+    }
+
     pub(crate) fn refresh_display_timing(&mut self) {
         self.display_hz = self.window.refresh_hz().clamp(24, 1000);
         self.interaction_period = animation_period(self.display_hz);
@@ -207,19 +314,22 @@ impl AppState<'_> {
                     HOTKEY_TOGGLE_ID => {
                         self.hover_enter_at = None;
                         self.hover_leave_at = None;
+                        let was_passthrough = self.clear_passthrough();
                         self.geom.set_expanded(
-                            !self.geom.expanded,
+                            was_passthrough || !self.geom.expanded,
                             page_content_height(&self.expanded) * self.scale,
                         );
                         self.dirty = true;
                     }
                     HOTKEY_CLIPBOARD_ID => {
+                        self.clear_passthrough();
                         self.expanded.active_tab = PageKey::Clipboard;
                         self.geom
                             .set_expanded(true, page_content_height(&self.expanded) * self.scale);
                         self.dirty = true;
                     }
                     HOTKEY_TRANSLATE_ID => {
+                        self.clear_passthrough();
                         self.expanded.active_tab = PageKey::Translate;
                         self.geom
                             .set_expanded(true, page_content_height(&self.expanded) * self.scale);
@@ -473,14 +583,17 @@ impl AppState<'_> {
                         } else {
                             logical
                         };
-                        let mut nav_hit = false;
-                        let mut in_content = false;
+                        let mut control_hit = false;
+                        let mut home_pressed = None;
                         if self.geom.expanded {
                             let body = body_bounds(&local);
-                            in_content = logical.y >= body.y + PAD - 2.0 + NAV_H + 8.0;
                             let zones = layout_expanded_hit_zones(body, &self.expanded);
+                            home_pressed = zones
+                                .home
+                                .and_then(|home| home.hit(logical, &self.expanded.home));
+                            control_hit = zones.hit_interactive(logical, &self.expanded);
                             if let Some(tab) = zones.hit_tab(logical) {
-                                nav_hit = true;
+                                control_hit = true;
                                 if let Some((_, tab_r)) = zones.tabs.iter().find(|(k, _)| *k == tab)
                                 {
                                     self.expanded.active_tab = tab;
@@ -512,7 +625,7 @@ impl AppState<'_> {
                                     self.dirty = true;
                                 }
                             } else if zones.hit_settings(logical) {
-                                nav_hit = true;
+                                control_hit = true;
                             } else if let Some(track) = zones.media_timeline
                                 && let Some(ratio) = zones.hit_media_timeline(logical)
                             {
@@ -523,7 +636,7 @@ impl AppState<'_> {
                                     });
                                 self.expanded.home.seek_preview = Some(ratio);
                                 self.window.set_mouse_capture();
-                                in_content = true;
+                                control_hit = true;
                             } else if let PageKey::Plugin(plugin_id) = self.expanded.active_tab
                                 && let Some((slider_id, ratio)) = zones.hit_plugin_slider(logical)
                                 && let Some((_, track)) = zones
@@ -591,7 +704,22 @@ impl AppState<'_> {
                                 }
                             }
                         }
-                        self.pointer_press = Some(PointerPress {
+                        let target = if self.geom.expanded {
+                            PressTarget::expanded(
+                                control_hit || self.active_slider.is_some(),
+                                home_pressed,
+                            )
+                        } else {
+                            let mini = self.minimized_for_maximize && !self.show_normal_compact;
+                            let in_pet_zone = !mini
+                                && self.compact.in_pet_zone(
+                                    body_bounds(&local),
+                                    local.edge,
+                                    logical,
+                                );
+                            PressTarget::compact(mini, in_pet_zone)
+                        };
+                        let press = PointerPress {
                             at: now,
                             screen,
                             offset: PointF::new(
@@ -616,42 +744,28 @@ impl AppState<'_> {
                                     },
                                 )
                             },
-                            no_drag: nav_hit || in_content,
-                        });
+                            target,
+                        };
                         // The contour can retract from under a stationary press.
                         // Keep receiving the release until this gesture ends.
-                        if !self.geom.expanded {
+                        if press.captures_pointer() {
                             self.window.set_mouse_capture();
                         }
-                        if self
-                            .pointer_press
-                            .as_ref()
-                            .is_some_and(PointerPress::compact_play)
-                        {
+                        if press.compact_play() {
                             self.compact.play_pressed = true;
                             self.dirty = true;
                         }
-                        let compact_pet = !self.geom.expanded
-                            && !(self.minimized_for_maximize && !self.show_normal_compact)
-                            && self
-                                .compact
-                                .in_pet_zone(body_bounds(&local), local.edge, logical);
+                        self.pointer_press = Some(press);
+                        let compact_pet = target == PressTarget::CompactPet;
                         if compact_pet != self.compact.pet_pressed {
                             self.compact.pet_pressed = compact_pet;
                             self.dirty = true;
                         }
                         self.hover_enter_at = None;
                         self.hover_leave_at = None;
-                        if self.geom.expanded && self.expanded.active_tab == PageKey::Home {
-                            let zones =
-                                layout_expanded_hit_zones(body_bounds(&local), &self.expanded);
-                            let pressed = zones
-                                .home
-                                .and_then(|home| home.hit(logical, &self.expanded.home));
-                            if pressed != self.expanded.home.pressed {
-                                self.expanded.home.pressed = pressed;
-                                self.dirty = true;
-                            }
+                        if home_pressed != self.expanded.home.pressed {
+                            self.expanded.home.pressed = home_pressed;
+                            self.dirty = true;
                         }
                     }
                 }
@@ -669,14 +783,7 @@ impl AppState<'_> {
                             self.expanded.pointer_down = false;
                             self.pointer_press = None;
                             self.window.release_mouse_capture();
-                            if self.geom.expanded
-                                && self.isl_cfg.expand_mode == "hover"
-                                && !self.expanded.translate.editing
-                                && !self.expanded.knowledge_search_open
-                                && !self.placement.to_client(&self.geom).hit_test(logical)
-                            {
-                                self.hover_leave_at = Some(now);
-                            }
+                            self.schedule_hover_leave_if_outside(logical, now);
                         } else if let Some(slider) = self.active_slider.as_ref() {
                             match slider {
                                 crate::frame_loop::ActiveSlider::MediaSeek {
@@ -736,7 +843,8 @@ impl AppState<'_> {
                     }
                     if let Some(drag) = self.tab_drag.as_mut() {
                         if !left_down {
-                            if drag.active {
+                            let was_active = drag.active;
+                            if was_active {
                                 self.window.release_mouse_capture();
                                 self.expanded.drag_tab = None;
                                 self.expanded.drag_tab_lift = 0.0;
@@ -750,9 +858,13 @@ impl AppState<'_> {
                                 self.dirty = true;
                             }
                             self.tab_drag = None;
+                            if was_active {
+                                self.schedule_hover_leave_if_outside(logical, now);
+                            }
                         } else if self.geom.expanded && self.expanded.visible_tabs.len() > 1 {
                             if !drag.active
-                                && (screen.x - drag.press_x).abs() >= DRAG_SLOP * self.placement.dpi
+                                && (screen.x - drag.press_x).abs()
+                                    >= TAB_DRAG_SLOP * self.placement.dpi
                             {
                                 drag.active = true;
                                 self.window.set_mouse_capture();
@@ -791,11 +903,25 @@ impl AppState<'_> {
                             }
                         }
                     }
+                    // The queue can contain a complete gesture before the next frame poll.
+                    if left_down
+                        && self.pointer_press.is_some()
+                        && self.geom.mode != IslandMode::Dragging
+                    {
+                        self.try_begin_island_drag(screen, IslandWindow::foreground_window());
+                    }
                     if !left_down
                         && self.geom.mode != IslandMode::Dragging
                         && !self.compact.play_pressed
                     {
-                        self.pointer_press = None;
+                        if self
+                            .pointer_press
+                            .take()
+                            .is_some_and(|p| p.captures_pointer())
+                        {
+                            self.window.release_mouse_capture();
+                            self.schedule_hover_leave_if_outside(logical, now);
+                        }
                         if std::mem::take(&mut self.compact.pet_pressed) {
                             self.dirty = true;
                         }
@@ -889,7 +1015,8 @@ impl AppState<'_> {
                             self.expanded.hover_pos = Some(logical);
                             self.expanded.pointer_down = left_down;
                         }
-                    } else if self.pointer_press.is_none()
+                    } else if !left_down
+                        && self.pointer_press.is_none()
                         && self.hover_expand
                         && !self.minimized_for_maximize
                         && self.isl_cfg.expand_mode == "hover"
@@ -949,14 +1076,7 @@ impl AppState<'_> {
                                 });
                             }
                         }
-                        if self.geom.expanded
-                            && self.isl_cfg.expand_mode == "hover"
-                            && !self.expanded.translate.editing
-                            && !self.expanded.knowledge_search_open
-                            && !local.hit_test(logical)
-                        {
-                            self.hover_leave_at = Some(now);
-                        }
+                        self.schedule_hover_leave_if_outside(logical, now);
                         continue;
                     }
                     if let Some(drag) = self.tab_drag.take() {
@@ -965,6 +1085,7 @@ impl AppState<'_> {
                         self.pointer_press = None;
                         if drag.active {
                             self.window.release_mouse_capture();
+                            self.schedule_hover_leave_if_outside(logical, now);
                             self.expanded.drag_tab = None;
                             self.expanded.drag_tab_lift = 0.0;
                             if self.expanded.visible_tabs != drag.start_order {
@@ -978,31 +1099,37 @@ impl AppState<'_> {
                         }
                         continue;
                     }
+                    // Windows may coalesce every intermediate move. Use the release
+                    // coordinate, never the live cursor after release.
+                    let foreground = IslandWindow::foreground_window();
+                    self.try_begin_island_drag(screen, foreground);
                     let Some(press) = self.pointer_press.take() else {
                         continue;
                     };
-                    if !self.geom.expanded && self.geom.mode != IslandMode::Dragging {
+                    let captured = press.captures_pointer();
+                    if captured {
                         self.window.release_mouse_capture();
                     }
                     if self.compact.play_pressed {
                         self.compact.play_pressed = false;
                         self.dirty = true;
                     }
-                    let was_pet_pressed = std::mem::take(&mut self.compact.pet_pressed);
-                    if was_pet_pressed {
+                    if std::mem::take(&mut self.compact.pet_pressed) {
                         self.dirty = true;
                     }
                     if self.expanded.home.pressed.take().is_some() {
                         self.dirty = true;
                     }
                     if self.geom.mode == IslandMode::Dragging {
-                        self.window.release_mouse_capture();
                         self.placement.drag_to(&mut self.geom, screen, press.offset);
                         self.placement.finish_drag(
                             &mut self.geom,
                             &mut self.config,
                             &self.config_path,
                         );
+                        if captured {
+                            self.schedule_hover_leave_if_outside(logical, now);
+                        }
                         self.dirty = true;
                         continue;
                     }
@@ -1012,13 +1139,15 @@ impl AppState<'_> {
                     if !self.geom.expanded && !local.hit_test(logical) {
                         local.poke.snap(0.);
                     }
-                    let foreground = IslandWindow::foreground_window();
                     if (!press.compact_play()
-                        && !press.no_drag
+                        && press.can_drag()
                         && !press.is_click(screen, foreground))
                         || press.foreground != foreground
                         || !local.hit_test(logical)
                     {
+                        if captured {
+                            self.schedule_hover_leave_if_outside(logical, now);
+                        }
                         continue;
                     }
                     let logical = if self.geom.expanded {
@@ -1048,7 +1177,22 @@ impl AppState<'_> {
                         if self.geom.expanded {
                             let bb = body_bounds(&local);
                             let zones = layout_expanded_hit_zones(bb, &self.expanded);
-                            self.handle_expanded_click(&zones, logical, now);
+                            let over_pet = zones
+                                .home
+                                .and_then(|home| home.hit(logical, &self.expanded.home))
+                                == Some(HomeTarget::Pet);
+                            if (press.target == PressTarget::HomePet) == over_pet {
+                                self.handle_expanded_click(&zones, logical, now);
+                            }
+                        } else if press.target == PressTarget::CompactPet {
+                            if self
+                                .compact
+                                .in_pet_zone(body_bounds(&local), local.edge, logical)
+                            {
+                                self.pet.tap(now);
+                                self.rotation_elapsed = Duration::ZERO;
+                                self.dirty = true;
+                            }
                         } else if self.compact.mode == CompactViewMode::Activity
                             && self.pending_update.is_some()
                             && !self.update_installing
@@ -1063,14 +1207,6 @@ impl AppState<'_> {
                             self.dirty = true;
                         } else if self.minimized_for_maximize && !self.show_normal_compact {
                             self.show_normal_compact = true;
-                            self.dirty = true;
-                        } else if was_pet_pressed
-                            && self
-                                .compact
-                                .in_pet_zone(body_bounds(&local), local.edge, logical)
-                        {
-                            self.pet.tap(now);
-                            self.rotation_elapsed = Duration::ZERO;
                             self.dirty = true;
                         } else if self.isl_cfg.expand_mode != "never"
                             && !self
@@ -1222,9 +1358,7 @@ impl AppState<'_> {
                                     "正在充电"
                                 };
                                 let green = wisland_core::theme::Rgba::rgb(0x30d158);
-                                self.breath_color = green;
-                                self.breath_until = Some(now + Duration::from_millis(2400));
-                                self.geom.breath_alpha.to(1.0, None, None);
+                                self.trigger_breath(green, Duration::from_millis(2400), now);
                                 (label, green, 3200)
                             } else {
                                 let col = if pct.is_some_and(|v| v <= 20) {
@@ -1249,9 +1383,7 @@ impl AppState<'_> {
                         {
                             self.low_battery_notified = true;
                             let warn_col = wisland_core::theme::Rgba::rgb(0xff453a);
-                            self.breath_color = warn_col;
-                            self.breath_until = Some(now + Duration::from_millis(3200));
-                            self.geom.breath_alpha.to(1.0, None, None);
+                            self.trigger_breath(warn_col, Duration::from_millis(3200), now);
                             self.compact.activity = Some(wisland_render::ActivityBanner {
                                 glyph: wisland_core::theme::Glyphs::BOLT,
                                 title: "电量偏低".into(),
@@ -1305,14 +1437,7 @@ impl AppState<'_> {
                         self.fs_hidden = false;
                     }
                     self.show_normal_compact = true;
-                    if self.passthrough {
-                        self.passthrough = false;
-                        self.window.set_passthrough(false);
-                        self.expanded.home.passthrough = false;
-                        self.config
-                            .set("island.passthrough", serde_json::Value::Bool(false));
-                        let _ = self.config.save(&self.config_path);
-                    }
+                    self.clear_passthrough();
                     self.hover_enter_at = None;
                     self.hover_leave_at = None;
                     self.geom

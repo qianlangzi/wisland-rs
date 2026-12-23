@@ -668,6 +668,21 @@ pub(crate) struct AppState<'a> {
 }
 
 impl AppState<'_> {
+    pub(crate) fn trigger_breath(
+        &mut self,
+        color: wisland_core::theme::Rgba,
+        duration: Duration,
+        now: Instant,
+    ) {
+        self.breath_color = color;
+        extend_breath_window(
+            &mut self.breath_started,
+            &mut self.breath_until,
+            duration,
+            now,
+        );
+    }
+
     fn cursor_inside_island(&self) -> bool {
         IslandWindow::cursor_position().is_some_and(|p| {
             self.geom.hit_test(PointF::new(
@@ -700,9 +715,7 @@ impl AppState<'_> {
                     });
                     self.activity_until =
                         Some(now + Duration::from_millis(duration_ms.clamp(800, 15_000)));
-                    self.breath_color = accent;
-                    self.breath_started = Some(now);
-                    self.breath_until = Some(now + Duration::from_millis(1600));
+                    self.trigger_breath(accent, Duration::from_millis(1600), now);
                     self.dirty = true;
                 }
                 wisland_sdk::PluginEffect::DesktopPopup { title, body } => {
@@ -950,7 +963,7 @@ impl AppState<'_> {
                 || (!held && now.duration_since(press.at) > Duration::from_millis(1500))
             {
                 if self.active_slider.take().is_some()
-                    || !self.geom.expanded
+                    || press.captures_pointer()
                     || self.compact.play_pressed
                     || self.geom.mode == IslandMode::Dragging
                     || self.expanded.drag_tab.is_some()
@@ -982,16 +995,10 @@ impl AppState<'_> {
                 self.hover_enter_at = None;
                 self.dirty = true;
             } else if held && let Some(screen) = IslandWindow::cursor_position() {
-                if self.geom.mode != IslandMode::Dragging && press.can_start_drag(screen, held) {
-                    self.window.set_mouse_capture();
-                    self.geom.begin_drag();
-                    self.compact.pet_pressed = false;
-                    self.hover_enter_at = None;
-                    self.hover_leave_at = None;
-                    self.dirty = true;
-                }
+                let offset = press.offset;
+                self.try_begin_island_drag(screen, fg);
                 if self.geom.mode == IslandMode::Dragging {
-                    self.dirty |= self.placement.drag_to(&mut self.geom, screen, press.offset);
+                    self.dirty |= self.placement.drag_to(&mut self.geom, screen, offset);
                 }
             }
         }
@@ -1040,6 +1047,7 @@ impl AppState<'_> {
                 && !self.fs_hidden
                 && self.pointer_press.is_none()
                 && self.geom.mode == IslandMode::Anchored
+                && !IslandWindow::left_button_down()
                 && self.cursor_inside_island()
             {
                 self.geom
@@ -1272,9 +1280,7 @@ impl AppState<'_> {
             } else {
                 wisland_core::theme::Rgba::rgb(0x30d158)
             };
-            self.breath_color = col;
-            self.breath_until = Some(now + Duration::from_millis(3600));
-            self.geom.breath_alpha.to(1.0, None, None);
+            self.trigger_breath(col, Duration::from_millis(3600), now);
             self.compact.activity = Some(wisland_render::ActivityBanner {
                 glyph: wisland_core::theme::Glyphs::CHECK,
                 title: if was_break {
@@ -1369,10 +1375,7 @@ impl AppState<'_> {
             }
             if let Some(done) = snap.completed {
                 let green = wisland_core::theme::Rgba::rgb(0x30d158);
-                self.breath_color = green;
-                self.breath_started = Some(now);
-                self.breath_until = Some(now + Duration::from_millis(3200));
-                self.geom.breath_alpha.to(1.0, None, None);
+                self.trigger_breath(green, Duration::from_millis(3200), now);
                 self.compact.activity = Some(wisland_render::ActivityBanner {
                     glyph: wisland_core::theme::Glyphs::CHECK,
                     title: "下载完成 · 点击打开".into(),
@@ -1782,5 +1785,52 @@ impl AppState<'_> {
             drop(sender);
             let _ = worker.join();
         }
+    }
+}
+
+fn extend_breath_window(
+    started: &mut Option<Instant>,
+    until: &mut Option<Instant>,
+    duration: Duration,
+    now: Instant,
+) {
+    let target = now + duration;
+    let active = started.is_some() && until.is_some_and(|prev| now < prev);
+    if !active {
+        *started = Some(now);
+    }
+    *until = Some(until.map_or(target, |prev| prev.max(target)));
+}
+
+#[cfg(test)]
+mod breath_tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_notifications_extend_duration_without_resetting_phase() {
+        let t0 = Instant::now();
+        let mut started = None;
+        let mut until = None;
+
+        extend_breath_window(&mut started, &mut until, Duration::from_millis(3600), t0);
+        assert_eq!(started, Some(t0));
+        assert_eq!(until, Some(t0 + Duration::from_millis(3600)));
+
+        let t1 = t0 + Duration::from_millis(1200);
+        extend_breath_window(&mut started, &mut until, Duration::from_millis(3600), t1);
+        assert_eq!(
+            started,
+            Some(t0),
+            "phase origin must remain intact while active"
+        );
+        assert_eq!(until, Some(t1 + Duration::from_millis(3600)));
+
+        let t2 = t1 + Duration::from_millis(4000);
+        extend_breath_window(&mut started, &mut until, Duration::from_millis(3600), t2);
+        assert_eq!(
+            started,
+            Some(t2),
+            "new cycle starts fresh after previous ended"
+        );
     }
 }

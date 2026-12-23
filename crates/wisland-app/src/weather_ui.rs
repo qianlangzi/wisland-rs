@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,10 +16,30 @@ use wisland_win32::{IslandWindow, prompt_text};
 
 use crate::{AsyncMsg, settings_input::choose};
 
+const WEATHER_USER_AGENT: &str = concat!("Wisland/", env!("CARGO_PKG_VERSION"));
+const WEATHER_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const WEATHER_REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
+const WEATHER_RETRY_DELAYS_MS: [u64; 1] = [500];
+const WEATHER_FAIL_RETRY_SECS: u64 = 60;
+
+fn geocode_cache() -> &'static Mutex<HashMap<String, (f64, f64)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (f64, f64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 pub fn primary(config: &Config) -> Value {
-    // Legacy ip_city is only a saved location, not a live geolocation service.
     if let Some(city) = config
         .get("weather.pinned_city")
+        .filter(|city| city_name(city).is_some())
+    {
+        return city.clone();
+    }
+    if let Some(city) = config
+        .get("weather.ip_city")
         .filter(|city| city_name(city).is_some())
     {
         return city.clone();
@@ -358,6 +380,153 @@ fn pick_photon_city(value: &Value, fallback_name: &str) -> Option<(String, f64, 
     None
 }
 
+fn pick_nominatim_city(value: &Value, fallback_name: &str) -> Option<(String, f64, f64)> {
+    let items = value.as_array()?;
+    for item in items {
+        let class = item
+            .get("class")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let kind = item
+            .get("addresstype")
+            .or_else(|| item.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_valid_place = matches!(
+            kind,
+            "city"
+                | "town"
+                | "village"
+                | "county"
+                | "district"
+                | "municipality"
+                | "state_district"
+                | "suburb"
+                | "borough"
+                | "locality"
+                | "administrative"
+                | "province"
+                | "state"
+        ) || (class == "place"
+            && !matches!(kind, "country" | "continent" | "house"));
+        if !is_valid_place {
+            continue;
+        }
+        let Some((lat, lon)) = coordinates(item) else {
+            continue;
+        };
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                item.get("display_name")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.split([',', '，']).next())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(fallback_name);
+        return Some((name.to_owned(), lat, lon));
+    }
+    None
+}
+
+fn parse_windows_proxy_url(server: &str) -> Option<String> {
+    let raw = server.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let chosen = if raw.contains('=') {
+        let mut https = None;
+        let mut http = None;
+        let mut first = None;
+        for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((scheme, addr)) = part.split_once('=') else {
+                continue;
+            };
+            let addr = addr.trim();
+            if addr.is_empty() {
+                continue;
+            }
+            if first.is_none() {
+                first = Some((scheme.trim().to_ascii_lowercase(), addr));
+            }
+            if scheme.eq_ignore_ascii_case("https") {
+                https = Some(addr);
+            } else if scheme.eq_ignore_ascii_case("http") {
+                http = Some(addr);
+            }
+        }
+        if let Some(addr) = https.or(http) {
+            addr.to_owned()
+        } else if let Some((scheme, addr)) = first {
+            if addr.contains("://") {
+                addr.to_owned()
+            } else if scheme.starts_with("socks") {
+                format!("socks5://{addr}")
+            } else {
+                format!("http://{addr}")
+            }
+        } else {
+            return None;
+        }
+    } else {
+        raw.to_owned()
+    };
+    if chosen.contains("://") {
+        Some(chosen)
+    } else {
+        Some(format!("http://{chosen}"))
+    }
+}
+
+fn parse_ip_city_payload(value: &Value) -> Option<Value> {
+    if value.get("success").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    if let Some(status) = value.get("status").and_then(Value::as_str)
+        && !status.eq_ignore_ascii_case("success")
+    {
+        return None;
+    }
+    let name = value
+        .get("city")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            value
+                .get("regionName")
+                .or_else(|| value.get("region"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })?;
+    let lat = value
+        .get("latitude")
+        .or_else(|| value.get("lat"))
+        .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()));
+    let lon = value
+        .get("longitude")
+        .or_else(|| value.get("lon"))
+        .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()));
+    let coords = lat
+        .zip(lon)
+        .filter(|&(lat, lon)| (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon));
+    Some(json!({
+        "name": name,
+        "lat": coords.map(|(lat, _)| lat),
+        "lon": coords.map(|(_, lon)| lon),
+    }))
+}
+
+pub async fn detect_public_ip_city() -> Option<Value> {
+    let client = ClientWeather::new()?;
+    client.detect_ip_city().await
+}
+
 pub fn sync_views(
     cities: &[Value],
     data: &[Option<WeatherPageView>],
@@ -504,17 +673,100 @@ pub fn report_view(city: &str, report: WeatherReport) -> WeatherPageView {
 }
 
 #[derive(Clone)]
-struct ClientWeather(reqwest::Client);
+struct ClientWeather {
+    direct: reqwest::Client,
+}
 
 impl ClientWeather {
     fn new() -> Option<Self> {
-        Some(Self(wisland_services::shared_http_client()))
+        let direct = reqwest::Client::builder()
+            .no_proxy()
+            .user_agent(WEATHER_USER_AGENT)
+            .connect_timeout(WEATHER_CONNECT_TIMEOUT)
+            .timeout(WEATHER_REQUEST_TIMEOUT)
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .ok()?;
+        Some(Self { direct })
+    }
+
+    fn proxy_client() -> Option<reqwest::Client> {
+        let (enabled, server) = wisland_win32::read_sysproxy();
+        if !enabled {
+            return None;
+        }
+        let proxy_url = parse_windows_proxy_url(&server)?;
+        let proxy = reqwest::Proxy::all(&proxy_url).ok()?;
+        reqwest::Client::builder()
+            .proxy(proxy)
+            .user_agent(WEATHER_USER_AGENT)
+            .connect_timeout(WEATHER_CONNECT_TIMEOUT)
+            .timeout(WEATHER_REQUEST_TIMEOUT)
+            .build()
+            .ok()
+    }
+
+    async fn fetch_json_with_client<T: serde::de::DeserializeOwned>(
+        client: &reqwest::Client,
+        build: &(impl Fn(&reqwest::Client) -> reqwest::RequestBuilder + Sync),
+    ) -> Result<T, bool> {
+        let mut last_retryable = false;
+        let attempts = WEATHER_RETRY_DELAYS_MS.len() + 1;
+        for attempt in 0..attempts {
+            match build(client).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        match resp.json::<T>().await {
+                            Ok(val) => return Ok(val),
+                            Err(_) => return Err(false),
+                        }
+                    }
+                    last_retryable = status.is_server_error() || status.as_u16() == 429;
+                    if !last_retryable {
+                        return Err(false);
+                    }
+                }
+                Err(_) => {
+                    last_retryable = true;
+                }
+            }
+            if let Some(&delay_ms) = WEATHER_RETRY_DELAYS_MS.get(attempt) {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+        }
+        Err(last_retryable)
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder + Sync,
+    ) -> Option<T> {
+        match Self::fetch_json_with_client(&self.direct, &build).await {
+            Ok(val) => Some(val),
+            Err(retryable) => {
+                if !retryable {
+                    return None;
+                }
+                let proxy = Self::proxy_client()?;
+                Self::fetch_json_with_client(&proxy, &build).await.ok()
+            }
+        }
     }
 
     async fn geocode(&self, name: &str) -> Option<(f64, f64)> {
-        self.geocode_place(name)
-            .await
-            .map(|(_, lat, lon)| (lat, lon))
+        let key = cache_key(name);
+        if let Ok(cache) = geocode_cache().lock()
+            && let Some(&coords) = cache.get(&key)
+        {
+            return Some(coords);
+        }
+        let (_, lat, lon) = self.geocode_place(name).await?;
+        if let Ok(mut cache) = geocode_cache().lock() {
+            cache.insert(key, (lat, lon));
+        }
+        Some((lat, lon))
     }
 
     async fn geocode_place(&self, name: &str) -> Option<(String, f64, f64)> {
@@ -524,38 +776,57 @@ impl ClientWeather {
         if !is_valid_city_query(name) {
             return None;
         }
-        let response = async {
-            let value: Value = self
-                .0
-                .get("https://geocoding-api.open-meteo.com/v1/search")
-                .query(&[("name", name), ("count", "5"), ("language", "zh")])
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?
-                .json()
-                .await
-                .ok()?;
-            pick_open_meteo_city(&value)
-        }
-        .await;
-        if response.is_some() {
-            return response;
-        }
-        let value: Value = self
-            .0
-            .get("https://photon.komoot.io/api/")
-            .query(&[("q", name), ("limit", "5")])
-            .send()
+        if let Some(value) = self
+            .get_json::<Value>(|client| {
+                client
+                    .get("https://geocoding-api.open-meteo.com/v1/search")
+                    .query(&[("name", name), ("count", "5"), ("language", "zh")])
+            })
             .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json()
+            && let Some(place) = pick_open_meteo_city(&value)
+        {
+            return Some(place);
+        }
+        if let Some(value) = self
+            .get_json::<Value>(|client| {
+                client
+                    .get("https://photon.komoot.io/api/")
+                    .query(&[("q", name), ("limit", "5")])
+            })
             .await
-            .ok()?;
-        pick_photon_city(&value, name)
+            && let Some(place) = pick_photon_city(&value, name)
+        {
+            return Some(place);
+        }
+        let value = self
+            .get_json::<Value>(|client| {
+                client
+                    .get("https://nominatim.openstreetmap.org/search")
+                    .query(&[
+                        ("q", name),
+                        ("format", "jsonv2"),
+                        ("limit", "5"),
+                        ("accept-language", "zh-CN,zh"),
+                    ])
+            })
+            .await?;
+        pick_nominatim_city(&value, name)
+    }
+
+    async fn detect_ip_city(&self) -> Option<Value> {
+        const ENDPOINTS: [&str; 3] = [
+            "https://ipwho.is/?lang=zh-CN",
+            "http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,lat,lon",
+            "https://ipapi.co/json/",
+        ];
+        for url in ENDPOINTS {
+            if let Some(value) = self.get_json::<Value>(|client| client.get(url)).await
+                && let Some(city) = parse_ip_city_payload(&value)
+            {
+                return Some(city);
+            }
+        }
+        None
     }
 
     async fn report(&self, config: &Config, (lat, lon): (f64, f64)) -> Option<WeatherReport> {
@@ -566,19 +837,20 @@ impl ClientWeather {
             .map(str::trim)
             .filter(|key| !key.is_empty())
         {
-            let request = |url: &str| {
-                self.0
-                    .get(url)
-                    .query(&[("lat", lat), ("lon", lon)])
-                    .query(&[
-                        ("appid", key),
-                        ("units", if imperial { "imperial" } else { "metric" }),
-                        ("lang", "zh_cn"),
-                    ])
-            };
+            let units = if imperial { "imperial" } else { "metric" };
             let (current, forecast) = tokio::join!(
-                request_json(request("https://api.openweathermap.org/data/2.5/weather")),
-                request_json(request("https://api.openweathermap.org/data/2.5/forecast")),
+                self.get_json::<Value>(|client| {
+                    client
+                        .get("https://api.openweathermap.org/data/2.5/weather")
+                        .query(&[("lat", lat), ("lon", lon)])
+                        .query(&[("appid", key), ("units", units), ("lang", "zh_cn")])
+                }),
+                self.get_json::<Value>(|client| {
+                    client
+                        .get("https://api.openweathermap.org/data/2.5/forecast")
+                        .query(&[("lat", lat), ("lon", lon)])
+                        .query(&[("appid", key), ("units", units), ("lang", "zh_cn")])
+                }),
             );
             if let Some(current) = current
                 && let Some(report) = parse_openweather(&current, forecast.as_ref(), now, imperial)
@@ -587,18 +859,13 @@ impl ClientWeather {
             }
         }
         let response: WeatherForecast = self
-            .0
-            .get("https://api.open-meteo.com/v1/forecast")
-            .query(&[("latitude", lat), ("longitude", lon)])
-            .query(&FORECAST_FIELDS)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json()
-            .await
-            .ok()?;
+            .get_json(|client| {
+                client
+                    .get("https://api.open-meteo.com/v1/forecast")
+                    .query(&[("latitude", lat), ("longitude", lon)])
+                    .query(&FORECAST_FIELDS)
+            })
+            .await?;
         let report = response.report(now)?;
         Some(if imperial { fahrenheit(report) } else { report })
     }
@@ -617,18 +884,6 @@ fn fahrenheit(mut report: WeatherReport) -> WeatherReport {
         day.max = convert(day.max);
     }
     report
-}
-
-async fn request_json(request: reqwest::RequestBuilder) -> Option<Value> {
-    request
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()
 }
 
 pub async fn run_weather_worker(
@@ -683,7 +938,12 @@ pub async fn run_weather_worker(
             }
         }
         drop(client);
-        tokio::time::sleep(Duration::from_secs(if all_ok { interval * 60 } else { 30 })).await;
+        tokio::time::sleep(Duration::from_secs(if all_ok {
+            interval * 60
+        } else {
+            WEATHER_FAIL_RETRY_SECS
+        }))
+        .await;
     }
 }
 #[cfg(test)]
@@ -782,15 +1042,19 @@ mod tests {
     }
 
     #[test]
-    fn unpin_uses_default_city_even_with_an_old_ip_location() {
+    fn unpin_follows_ip_city_and_falls_back_to_default_city() {
         let mut cfg = Config::default();
         cfg.set("weather.city", json!("广州"));
-        cfg.set("weather.ip_city", json!({"name":"上海"}));
+        cfg.set(
+            "weather.ip_city",
+            json!({"name":"上海","lat":31.23,"lon":121.47}),
+        );
         cfg.set("weather.pinned_city", json!({"name":"北京"}));
         assert_eq!(city_name(&primary(&cfg)), Some("北京"));
         cfg.set("weather.pinned_city", Value::Null);
+        assert_eq!(city_name(&primary(&cfg)), Some("上海"));
+        cfg.set("weather.ip_city", Value::Null);
         assert_eq!(city_name(&primary(&cfg)), Some("广州"));
-        assert_eq!(city_name(&cities(&cfg)[1]), Some("上海"));
     }
 
     #[test]
@@ -861,5 +1125,45 @@ mod tests {
             pick_photon_city(&photon_city, "苏州"),
             Some(("苏州".to_owned(), 31.30, 120.62))
         );
+
+        let nominatim_junk = json!([
+            {"class": "place", "type": "country", "name": "中国", "lat": "35.0", "lon": "105.0"},
+            {"class": "shop", "type": "supermarket", "name": "超市", "lat": "31.0", "lon": "121.0"}
+        ]);
+        assert!(pick_nominatim_city(&nominatim_junk, "超市").is_none());
+
+        let nominatim_city = json!([
+            {"class": "boundary", "addresstype": "city", "name": "杭州", "lat": "30.2489", "lon": "120.2052"}
+        ]);
+        assert_eq!(
+            pick_nominatim_city(&nominatim_city, "杭州"),
+            Some(("杭州".to_owned(), 30.2489, 120.2052))
+        );
+    }
+
+    #[test]
+    fn parses_windows_proxy_strings_and_ip_city_payloads() {
+        assert_eq!(
+            parse_windows_proxy_url("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_url("http=127.0.0.1:8080;https=127.0.0.1:8443").as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+        assert_eq!(
+            parse_windows_proxy_url("socks=127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert!(parse_windows_proxy_url("   ").is_none());
+
+        let ipwho =
+            json!({"success": true, "city": "深圳市", "latitude": 22.5431, "longitude": 114.0579});
+        assert_eq!(
+            parse_ip_city_payload(&ipwho),
+            Some(json!({"name": "深圳市", "lat": 22.5431, "lon": 114.0579}))
+        );
+        let ip_api_fail = json!({"status": "fail", "city": "X"});
+        assert!(parse_ip_city_payload(&ip_api_fail).is_none());
     }
 }

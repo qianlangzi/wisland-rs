@@ -214,7 +214,9 @@ impl CompactRenderState {
     /// while the left/right (or top/bottom) margins remain available to expand the island.
     pub fn in_pet_zone(&self, body: RectF, edge: Edge, point: wisland_core::shape::PointF) -> bool {
         let depth = if edge.is_horizontal() { body.h } else { body.w };
-        if self.mode != CompactViewMode::Pet || self.switch_from.is_some() || depth <= 18.0 {
+        // Reserve the incoming face throughout the slide: the hover delay can
+        // expire before the transition ends.
+        if self.mode != CompactViewMode::Pet || depth <= 18.0 {
             return false;
         }
         let center = self.pet_center(body, edge);

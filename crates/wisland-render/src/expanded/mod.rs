@@ -475,6 +475,58 @@ impl ExpandedHitZones {
             .find(|(_, r)| contains(*r, pt) && r.w > 1.0)
             .map(|(id, r)| (id.as_str(), ((pt.x - r.x) / r.w).clamp(0.0, 1.0)))
     }
+
+    /// Returns true if `pt` hits any interactive expanded control other than the Home pet
+    /// (which supports both tapping and island dragging). Blank background returns false.
+    pub fn hit_interactive(&self, pt: PointF, state: &ExpandedRenderState) -> bool {
+        self.hit_tab(pt).is_some()
+            || self.hit_settings(pt)
+            || self.hit_search(pt)
+            || self.hit_knowledge_search_clear(pt)
+            || self.hit_onboarding_skip(pt)
+            || self.hit_onboarding_next(pt)
+            || self.home.is_some_and(|home| {
+                matches!(
+                    home.hit(pt, &state.home),
+                    Some(target) if target != crate::HomeTarget::Pet
+                )
+            })
+            || self.hit_media_prev(pt)
+            || self.hit_media_play(pt)
+            || self.hit_media_next(pt)
+            || self.hit_media_timeline(pt).is_some()
+            || self.hit_weather(pt).is_some()
+            || self.hit_clipboard_target(pt).is_some()
+            || self.hit_knowledge_filter(pt).is_some()
+            || self.hit_knowledge_card(pt).is_some()
+            || self.hit_translate_src_lang(pt)
+            || self.hit_translate_swap(pt)
+            || self.hit_translate_dst_lang(pt)
+            || self.hit_translate_engine(pt)
+            || self.hit_translate_submit(pt)
+            || self.hit_translate_source(pt)
+            || self.hit_translate_result(pt)
+            || self.hit_translate_clipboard(pt)
+            || self.hit_translate_copy(pt)
+            || self.hit_message_action(pt).is_some()
+            || self.hit_message(pt).is_some()
+            || self.hit_stocks(pt).is_some()
+            || self.hit_stock_subtab(pt).is_some()
+            || self.hit_stock_action(pt)
+            || self.hit_stock_research_report(pt)
+            || self.hit_stock_row(pt).is_some()
+            || self.hit_control(pt, &state.m4).is_some()
+            || self.hit_volume_ratio(pt).is_some()
+            || self.hit_clash_mode(pt).is_some()
+            || self.controls.is_some_and(|ctrl| {
+                (contains(ctrl.vol_slider, pt) && ctrl.vol_slider.w > 1.0)
+                    || (contains(ctrl.bri_slider, pt)
+                        && ctrl.bri_slider.w > 1.0
+                        && state.m4.brightness_pct.is_some())
+            })
+            || self.hit_plugin_button(pt).is_some()
+            || self.hit_plugin_slider(pt).is_some()
+    }
 }
 
 pub(super) fn contains(r: RectF, pt: PointF) -> bool {

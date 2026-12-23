@@ -96,6 +96,7 @@ pub(crate) enum AsyncMsg {
     StockSearchAdded(Result<(String, String, String), String>),
     Weather(u64, usize, Result<WeatherPageView, String>),
     WeatherCityAdded(Result<serde_json::Value, String>),
+    WeatherIpCity(serde_json::Value),
     Translated(Result<TranslationResult, String>),
     UpdateChecked((String, String), Result<UpdateStatus, String>),
     UpdateProgress {
@@ -1066,6 +1067,28 @@ impl AppState<'_> {
                     self.weather_status_until = Some(now + Duration::from_secs(4));
                     self.dirty = true;
                 }
+                AsyncMsg::WeatherIpCity(city) => {
+                    let unchanged = self
+                        .config
+                        .get("weather.ip_city")
+                        .is_some_and(|prev| weather_ui::same_city(prev, &city));
+                    if !unchanged {
+                        let follow_primary = self.weather_selected == 0
+                            && self
+                                .config
+                                .get("weather.pinned_city")
+                                .and_then(weather_ui::city_name)
+                                .is_none();
+                        self.config.set("weather.ip_city", city);
+                        let _ = self.config.save(&self.config_path);
+                        if follow_primary {
+                            self.weather_pending_selection =
+                                Some(weather_ui::primary(&self.config));
+                        }
+                        self.weather_refresh = true;
+                        self.dirty = true;
+                    }
+                }
                 AsyncMsg::UpdateChecked(sources, res) => {
                     if self.update_installing || sources != update_sources(&self.config) {
                         continue;
@@ -1610,10 +1633,12 @@ impl AppState<'_> {
                             .iter()
                             .map(|(_, _, count)| count)
                             .sum();
-                        self.breath_color = kind_light_color(&note.kind);
                         self.last_flash_by_kind.insert(note.kind.clone(), now);
-                        self.breath_started = Some(now);
-                        self.breath_until = Some(now + Duration::from_millis(3600));
+                        self.trigger_breath(
+                            kind_light_color(&note.kind),
+                            Duration::from_millis(3600),
+                            now,
+                        );
                         self.activity_until = Some(now + Duration::from_secs(4));
                         self.dirty = true;
                     }
