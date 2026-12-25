@@ -217,17 +217,7 @@ pub(super) fn paint(
     }
 
     // Unified glass container for the stock list
-    let list_top = if let Some(card) = layout.detail_card {
-        card.y + card.h + 8.0
-    } else {
-        content.y + 68.0
-    };
-    let list_box = RectF {
-        x: content.x,
-        y: list_top,
-        w: content.w,
-        h: (content.y + content.h - list_top).max(60.0),
-    };
+    let list_box = layout.list_box;
     fill_rr(ctx, list_box, 16.0, d2d_color(palette.card, 0.68 * alpha));
 
     if layout.stock_rows.is_empty() {
@@ -245,6 +235,21 @@ pub(super) fn paint(
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
         return;
+    }
+
+    if layout.max_offset > 0 {
+        let visible = layout.stock_rows.len() as f32;
+        let height = list_box.h - 12.0;
+        let thumb_h = (height * visible / (visible + layout.max_offset as f32)).max(20.0);
+        let thumb = RectF {
+            x: list_box.x + list_box.w - 8.0,
+            y: list_box.y
+                + 6.0
+                + (height - thumb_h) * layout.first_row as f32 / layout.max_offset as f32,
+            w: 4.0,
+            h: thumb_h,
+        };
+        fill_rr(ctx, thumb, 2.0, d2d_color(palette.text, 0.28 * alpha));
     }
 
     // Filtered StockList rows inside the unified glass card (clean non-overlapping columns + hairlines)

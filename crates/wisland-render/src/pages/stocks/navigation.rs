@@ -95,6 +95,7 @@ impl M4PagesData {
 
     pub fn select_market(&mut self, index: usize) {
         self.stock_market = index;
+        self.watchlist_scroll = 0.0;
         self.clear_stock_selection();
         self.stock_status.clear();
     }
@@ -105,6 +106,92 @@ mod tests {
     use super::*;
     use crate::pages::stocks::{StocksAction, StocksLayout};
     use wisland_core::shape::RectF;
+
+    #[test]
+    fn watchlist_scroll_and_click_follow_visible_rows_and_detail_height() {
+        use crate::{ExpandedRenderState, PageKey, StockRowView, layout_expanded_hit_zones};
+
+        let mut page = ExpandedRenderState {
+            active_tab: PageKey::Stocks,
+            nav_progress: 1.0,
+            ..Default::default()
+        };
+        page.m4.stocks = (1..=10)
+            .map(|n| StockRowView {
+                code: format!("mock{n}"),
+                market: "a".into(),
+                name: format!("Test {n}"),
+                sym: String::new(),
+                price: String::new(),
+                prev_close: 0.,
+                pct_text: String::new(),
+                is_up: false,
+            })
+            .collect();
+        let body = RectF {
+            x: 10.,
+            y: 5.,
+            w: 640.,
+            h: 396.,
+        };
+        let layout = |page: &ExpandedRenderState| layout_expanded_hit_zones(body, page);
+        let zones = layout(&page);
+        let list = zones.stocks_layout.as_ref().unwrap();
+        assert_eq!(list.stock_rows.len(), 7);
+        let cursor = list.stock_rows[0].1.center();
+        assert!(!list.scroll_watchlist(&mut page.m4, cursor, 1.));
+        assert!(!list.scroll_watchlist(&mut page.m4, list.subtabs[0].center(), -1.));
+        assert!(list.scroll_watchlist(&mut page.m4, cursor, -20.));
+
+        let zones = layout(&page);
+        let list = zones.stocks_layout.as_ref().unwrap();
+        assert_eq!(zones.hit_stock_row(cursor), Some("mock4"));
+        assert!(!list.scroll_watchlist(&mut page.m4, cursor, -1.));
+        let last = list.stock_rows.last().unwrap().1.center();
+        let Some(StocksAction::SelectStock(code)) = zones.hit_stocks(last) else {
+            panic!("last visible row must be clickable");
+        };
+        assert_eq!(code, "mock10");
+        list.reveal_stock(&mut page.m4, &code);
+        page.m4.stock_selected = Some(code);
+
+        let zones = layout(&page);
+        let list = zones.stocks_layout.as_ref().unwrap();
+        assert_eq!(list.stock_rows.len(), 4);
+        assert_eq!(list.detail_code.as_deref(), Some("mock10"));
+        assert_eq!(zones.hit_stock_row(cursor), None);
+        assert!(!list.scroll_watchlist(&mut page.m4, cursor, 1.));
+        for (i, (_, rect)) in list.stock_rows.iter().enumerate() {
+            assert!(rect.y + rect.h <= body.y + body.h);
+            assert_eq!(
+                zones.hit_stocks(rect.center()),
+                Some(StocksAction::SelectStock(format!("mock{}", i + 7)))
+            );
+        }
+        let cursor = list.stock_rows[0].1.center();
+        assert!(list.scroll_watchlist(&mut page.m4, cursor, 20.));
+        let list = layout(&page).stocks_layout.unwrap();
+        assert_eq!(list.hit_stock_row(cursor), Some("mock1"));
+        assert!(list.scroll_watchlist(&mut page.m4, cursor, -20.));
+        page.m4.clear_stock_selection();
+        let list = layout(&page).stocks_layout.unwrap();
+        assert_eq!(list.stock_rows.len(), 7);
+        assert_eq!(list.hit_stock_row(last), Some("mock10"));
+        assert!(list.scroll_watchlist(&mut page.m4, last, 1.));
+        assert_eq!(page.m4.watchlist_scroll, 2.);
+
+        page.m4.stocks[9].market = "hk".into();
+        page.m4.select_market(StockMarket::HongKong as usize);
+        let list = layout(&page).stocks_layout.unwrap();
+        assert_eq!(page.m4.watchlist_scroll, 0.);
+        assert_eq!(list.stock_rows.len(), 1);
+        assert_eq!(list.stock_rows[0].0, "mock10");
+        page.m4.select_market(StockMarket::Mainland as usize);
+        assert_eq!(
+            layout(&page).stocks_layout.unwrap().stock_rows[0].0,
+            "mock1"
+        );
+    }
 
     #[test]
     fn action_and_hit_targets_follow_the_visible_tab_order() {

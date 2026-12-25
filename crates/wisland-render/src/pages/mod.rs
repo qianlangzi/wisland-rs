@@ -23,6 +23,8 @@ pub struct M4PagesData {
     pub stock_subtab_velocity: f32,
     pub stock_subtab_slide: f32,
     pub stock_market: usize,
+    /// First watchlist row, retaining fractional wheel input between events.
+    pub watchlist_scroll: f32,
     pub stock_market_anim: f32,
     pub research_sec_anim: f32,
     pub clash_mode_anim: f32,

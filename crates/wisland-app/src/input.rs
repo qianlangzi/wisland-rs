@@ -456,6 +456,10 @@ impl AppState<'_> {
                             }
                             continue;
                         }
+                        if let Some(layout) = &zones.stocks_layout {
+                            self.dirty |=
+                                layout.scroll_watchlist(&mut self.expanded.m4, logical, delta);
+                        }
                     }
                     if self.expanded.active_tab == PageKey::Knowledge {
                         let zones = layout_expanded_hit_zones(body, &self.expanded);

@@ -223,6 +223,11 @@ impl<'a> AppState<'a> {
         {
             self.handle_home_target(target, now);
         } else if let Some(action) = zones.hit_stocks(logical) {
+            if let wisland_render::StocksAction::SelectStock(code) = &action
+                && let Some(layout) = &zones.stocks_layout
+            {
+                layout.reveal_stock(&mut self.expanded.m4, code);
+            }
             self.handle_stocks_action(action);
         } else if zones.hit_stock_research_report(logical)
             && let Some(report) = &self.research_report

@@ -906,7 +906,10 @@ impl AppState<'_> {
                             if stock_watchlist::extend(&mut list, [code.as_str()]) {
                                 self.save_stock_watchlist(list);
                             }
-                            self.expanded.m4.stock_market = StockMarket::from_key(&market) as usize;
+                            let index = StockMarket::from_key(&market) as usize;
+                            if self.expanded.m4.stock_market != index {
+                                self.expanded.m4.select_market(index);
+                            }
                             self.expanded.m4.stock_status = if name.is_empty() {
                                 format!("已添加 {code}")
                             } else {
@@ -939,8 +942,7 @@ impl AppState<'_> {
                                 self.select_fund(&quote.code);
                                 self.minute_request_id += 1;
                                 let m = &mut self.expanded.m4;
-                                m.stock_market = StockMarket::Fund as usize;
-                                m.stock_status.clear();
+                                m.select_market(StockMarket::Fund as usize);
                                 m.stock_selected = Some(quote.code.clone());
                                 m.stock_minute_points.clone_from(&quote.recent_navs);
                                 m.stock_minute_loading = false;

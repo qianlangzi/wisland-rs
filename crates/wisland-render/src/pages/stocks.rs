@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1DeviceContext};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
-use wisland_core::shape::RectF;
+use wisland_core::shape::{PointF, RectF};
 use wisland_core::theme::{Palette, Rgba};
 
 use crate::compact::{TextFormats, d2d_color};
@@ -60,6 +60,15 @@ pub enum StocksAction {
     ResearchOpenFull,
 }
 
+const ROW_HEIGHT: f32 = 33.0;
+const DETAIL_HEIGHT: f32 = 88.0;
+const DETAIL_GAP: f32 = 8.0;
+
+fn row_capacity(height: f32) -> usize {
+    // Four pixels above the first row and two below the last.
+    ((height - 6.0) / ROW_HEIGHT).floor() as usize
+}
+
 #[derive(Clone, Debug)]
 pub struct StocksLayout {
     portfolio: Vec<(StocksAction, RectF)>,
@@ -72,6 +81,9 @@ pub struct StocksLayout {
     pub detail_remove_btn: Option<RectF>,
     pub detail_close_btn: Option<RectF>,
     pub stock_rows: Vec<(String, RectF)>,
+    list_box: RectF,
+    first_row: usize,
+    max_offset: usize,
     pub research_section_tabs: Vec<(usize, RectF)>,
     pub research_full_btn: Option<RectF>,
 }
@@ -129,6 +141,9 @@ impl StocksLayout {
                 detail_remove_btn: None,
                 detail_close_btn: None,
                 stock_rows: Vec::new(),
+                list_box: RectF::default(),
+                first_row: 0,
+                max_offset: 0,
                 research_section_tabs,
                 research_full_btn,
             };
@@ -145,6 +160,9 @@ impl StocksLayout {
                 detail_remove_btn: None,
                 detail_close_btn: None,
                 stock_rows: Vec::new(),
+                list_box: RectF::default(),
+                first_row: 0,
+                max_offset: 0,
                 research_section_tabs: Vec::new(),
                 research_full_btn: None,
             };
@@ -181,7 +199,7 @@ impl StocksLayout {
                     x: content.x,
                     y: list_y,
                     w: content.w,
-                    h: 88.0,
+                    h: DETAIL_HEIGHT,
                 };
                 let close_btn = RectF {
                     x: card.x + card.w - 30.0,
@@ -201,7 +219,7 @@ impl StocksLayout {
                     w: 58.0,
                     h: 22.0,
                 };
-                list_y = card.y + card.h + 8.0;
+                list_y = card.y + card.h + DETAIL_GAP;
                 (
                     Some(card),
                     Some(research_btn),
@@ -212,23 +230,25 @@ impl StocksLayout {
                 (None, None, None, None)
             };
 
-        let row_h = 33.0;
+        let list_box = RectF {
+            y: list_y,
+            h: (content.y + content.h - list_y).max(0.0),
+            ..content
+        };
+        let capacity = row_capacity(list_box.h);
+        let max_offset = filtered.len().saturating_sub(capacity);
+        let first_row = (data.watchlist_scroll.round() as usize).min(max_offset);
         let mut stock_rows = Vec::new();
-        let mut y = list_y + 4.0;
-        for row in filtered {
-            if y + row_h > content.y + content.h - 2.0 {
-                break;
-            }
+        for (slot, row) in filtered.iter().skip(first_row).take(capacity).enumerate() {
             stock_rows.push((
                 row.code.clone(),
                 RectF {
                     x: content.x,
-                    y,
+                    y: list_y + 4.0 + slot as f32 * ROW_HEIGHT,
                     w: content.w,
-                    h: row_h,
+                    h: ROW_HEIGHT,
                 },
             ));
-            y += row_h;
         }
 
         Self {
@@ -242,8 +262,30 @@ impl StocksLayout {
             detail_remove_btn,
             detail_close_btn,
             stock_rows,
+            list_box,
+            first_row,
+            max_offset,
             research_section_tabs: Vec::new(),
             research_full_btn: None,
+        }
+    }
+
+    pub fn scroll_watchlist(&self, data: &mut M4PagesData, pt: PointF, delta: f32) -> bool {
+        if self.stock_rows.is_empty() || !crate::expanded::contains(self.list_box, pt) {
+            return false;
+        }
+        let max = self.max_offset as f32;
+        let next = (data.watchlist_scroll.clamp(0.0, max) - delta).clamp(0.0, max);
+        data.watchlist_scroll = next;
+        next.round() as usize != self.first_row
+    }
+
+    pub fn reveal_stock(&self, data: &mut M4PagesData, code: &str) {
+        if self.detail_card.is_none()
+            && let Some(slot) = self.stock_rows.iter().position(|(id, _)| id == code)
+        {
+            let capacity = row_capacity(self.list_box.h - DETAIL_HEIGHT - DETAIL_GAP);
+            data.watchlist_scroll = (self.first_row + (slot + 1).saturating_sub(capacity)) as f32;
         }
     }
 
