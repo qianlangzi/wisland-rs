@@ -20,7 +20,9 @@ if (!$PortableExe) {
 }
 
 $Dist = Join-Path $Root "dist"
-$Stage = Join-Path $Dist "Wisland-portable-$Version-x64"
+$PackageName = "Wisland-portable-$Version-x64"
+if ($PortableExe) { $PackageName += "-preview" }
+$Stage = Join-Path $Dist $PackageName
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 $Exe = if ($PortableExe) { $PortableExe } else { "target\release\wisland-app.exe" }
@@ -37,7 +39,7 @@ foreach ($file in @(
     Copy-Item -LiteralPath $file -Destination $destination
 }
 
-$ZipPath = Join-Path $Dist "Wisland-portable-$Version-x64.zip"
+$ZipPath = Join-Path $Dist "$PackageName.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 Compress-Archive -Path "$Stage\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 Write-Host "==> Portable ZIP created: $ZipPath" -ForegroundColor Green
