@@ -1,35 +1,68 @@
 # Wisland 插件开发指南
 
-Wisland 同时支持两种插件方式，**均无需修改灵动岛本体**：
-1. **外部热插拔插件（推荐给用户与快速二创）**：用 `manifest.json` + `main.rhai` 脚本编写，在设置 → **插件管理** 中一键**安装 / 热重载 / 卸载**，无需编译主程序。
-2. **源码级 Rust 插件（`wisland-sdk`）**：适合需要高性能或接入复杂 Rust 生态的内置功能扩展。
+想添加一个标签页，可以先试 [Rhai 计数器](../examples/plugin-counter/)。它只需要两个文件，安装后无需重启或编译 Wisland。需要直接调用 Rust 库时，可以选择下文的源码插件方式。
 
----
+## 安装并试用计数器
 
-## 一、外部热插拔插件（推荐，免编译、支持一键安装与卸载）
+1. 将 [manifest.json](../examples/plugin-counter/manifest.json) 和 [main.rhai](../examples/plugin-counter/main.rhai) 保存到同一个空文件夹。使用 GitHub 时请下载两个文件的原始内容。已有源码的用户可以直接使用 `examples/plugin-counter/`。
+2. 打开「设置 → 插件管理 → 安装外部插件」，选择该文件夹中的 `manifest.json`。
+3. 在导航栏打开「计数器」。初始值为 **0**，连续点击两次「+1」应显示 **2**，点击「清零」回到 **0**。
+4. 要修改示例，点击「打开 plugins 目录」，编辑已安装的 `wisland_example_counter/main.rhai`，再点「重新加载外部插件」。重新加载会重新扫描所有外部插件。示例只在内存中计数，重新加载或重启后从零开始。
+5. 在「卸载外部插件」中选择「计数器」。卸载会删除 `plugins/wisland_example_counter/` 整个目录。请将需要保留的修改另存到安装目录之外。
 
-仓库自带一个可直接安装的完整示例：[examples/plugin-countdown](file:///d:/wisland-rs/examples/plugin-countdown/main.rhai)。
+安装时，宿主会把源文件夹顶层的文件复制到 `plugins/<id>/`，不复制子目录。从其他目录安装同 ID 的外部插件会替换原目录。制作自己的插件时，请先改用独立的 ID。
 
-### 1. 如何安装 / 卸载 / 热重载
-- **安装插件**：打开 Wisland 设置 → **插件管理** → 点击 **「安装外部插件」**，选中插件文件夹内的 `manifest.json`，验证通过后会立刻出现在灵动岛导航栏，无需重启。
-- **卸载插件**：打开设置 → **插件管理** → 点击 **「卸载外部插件」**，选择要删除的插件，会彻底删除 `plugins/<id>/` 并立即移除标签页。
-- **修改脚本后热重载**：直接改 `plugins/<id>/main.rhai`，然后点击 **「重新加载外部插件」** 即可生效。
+## 编写 Rhai 插件
 
-### 2. 插件目录结构
-每个外部插件只需 2 个文件：
-- `manifest.json`：声明插件 ID、导航栏名称、图标、高度、作者与入口脚本。
-- `main.rhai`：实现 `init(state, config)`、`on_event(state, ev)`、`tick(state, dt, now_secs)`（可选）、`view(state)`。
+### 清单
 
-### 3. 内置 UI 积木与宿主函数（脚本内可直接调用）
-- **布局与组件**：`column(gap, [...])`、`row(gap, [...])`、`card(child)`、`titled_card(title, subtitle, child)`、`display_text(t)`、`title(t)`、`text(t)`、`caption(t)`、`badge(t, tone)`、`button(id, label)`、`accent_button(id, label)`、`toggle(id, label, checked)`、`progress(val, tone)`、`slider(id, label, val, display)`、`divider()`、`space(px)`
-- **宿主能力**：`notify_banner(title, detail, ms)`、`desktop_popup(title, body)`、`copy_to_clipboard(text)`、`open_url(url)`、`save_config(map)`
+将清单命名为 `manifest.json`，使用 UTF-8 无 BOM 编码。字段以[宿主加载器](../crates/wisland-app/src/plugin_runtime.rs)为准。
 
----
+| 字段 | 用途 |
+| --- | --- |
+| `id` | 必填，1–32 个字符，只能用小写英文字母、数字、`-` 和 `_`。不能与内置插件或保留页面 ID 重名。 |
+| `name` | 必填，导航栏显示的非空名称。 |
+| `entry` | 同目录的脚本文件名，默认 `main.rhai`。 |
+| `preferred_height` | 默认 240，清单值限制在 140–420 个逻辑像素之间。 |
+| `glyph` | 取字符串的首个字符，省略时使用闪电图标。 |
+| `description`、`version`、`author` | 可选，在插件管理中描述插件。 |
 
-## 二、源码级 Rust 插件（`wisland-sdk`）
+保留的页面 ID 有 `home`、`msg`、`stock`、`weather`、`ctl`、`clip`、`trans` 和 `knowledge`。
 
-完整示例参考内置的打卡插件：[crates/wisland-plugin-habit/src/lib.rs](file:///d:/wisland-rs/crates/wisland-plugin-habit/src/lib.rs)。
+### 状态与事件
 
-1. 在 `crates/` 下新建 crate，仅依赖 `wisland-sdk`。
-2. 实现 `IslandPlugin` trait（可复用 `AnimatedValue` 弹簧动效与 `UiNode` 声明式组件）。
-3. 在 [crates/wisland-app/src/plugins.rs](file:///d:/wisland-rs/crates/wisland-app/src/plugins.rs) 的 `PluginManager::with_default_plugins()` 中加一行 `mgr.register(MyPlugin::new());`，重新编译即可。
+脚本只需定义 `view`。宿主会先用空映射尝试构建界面，因此第一次访问状态字段时应提供默认值。计数器使用 `state.count ?? 0`。
+
+| 函数 | 返回值及调用时机 |
+| --- | --- |
+| `fn view(state)` | 返回一个 UI 节点，或 `#{ root: text("你好"), height: 200 }`。界面重建时可能多次调用，请只在这里构建界面。 |
+| `fn init(state, config)` | 可选。安装、启动或重新加载时返回初始状态。未保存过配置时，`config` 可能为 `()`。 |
+| `fn on_event(state, ev)` | 可选。处理事件后返回完整的新状态。没有处理的事件也要返回 `state`，否则下一次收到的状态可能变成 `()`。 |
+| `fn tick(state, dt, now_secs)` | 可选。两个时间参数以秒为单位。返回 `#{ state: state, dirty: true }` 时，宿主保存新状态并重建视图。界面不变时可用 `dirty: false`，仅更新状态。 |
+
+用 `ev.type` 区分事件。按钮和开关收到 `"click"` 与 `ev.id`，开关需要脚本自行切换状态。滑块收到 `"slider"`、`ev.id` 和 `ev.value`。滚轮事件为 `"scroll"` 与 `ev.delta`。切换标签页时还会收到 `"activate"` 或 `"deactivate"`。
+
+### 组件与宿主操作
+
+如果安装时出现 `Expression exceeds maximum complexity`，可以像计数器示例一样先用 `let` 保存按钮行等子节点，再组合成卡片。
+
+- 布局可用 `column(gap, children)`、`row(gap, children)`、`card(child)`、`titled_card(title, subtitle, child)`、`divider()` 和 `space(px)`。间距用整数，子节点列表用数组。
+- 文本可用 `display_text(t)`、`title(t)`、`text(t)`、`caption(t)` 和 `badge(t, tone)`。
+- 控件可用 `button(id, label)`、`accent_button(id, label)`、`toggle(id, label, checked)`、`progress(value, tone)` 和 `slider(id, label, value, display)`。进度和滑块使用 `0.0` 到 `1.0` 的浮点数。色调可选 `neutral`、`accent`、`success`、`warning`、`danger`、`muted`。
+- 在初始化、事件或计时回调中可以调用 `notify_banner(title, detail, ms)`、`desktop_popup(title, body)`、`copy_to_clipboard(text)`、`open_url(url)` 和 `save_config(map)`。网址必须以 `https://` 或 `http://` 开头。`save_config` 会写入 `config.json` 的 `plugins.<id>`，下次初始化时通过 `config` 读取。卸载不会清除此配置。
+
+## 接入 Rust 源码插件
+
+源码插件需要重新编译 Wisland。可参考[宿主注册代码及测试中的 DummyPlugin](../crates/wisland-app/src/plugins.rs)，其中测试展示了最小实现和注册流程。
+
+1. 在 `wisland-app` 中新增并声明模块，使用 `use wisland_sdk::prelude::*;`。若单独创建 crate，还要将它加入[工作区](../Cargo.toml)，让新 crate 依赖 [wisland-sdk](../crates/wisland-sdk/src/lib.rs)，并在 [wisland-app 的依赖表](../crates/wisland-app/Cargo.toml)中添加新 crate。
+2. 实现 [IslandPlugin](../crates/wisland-sdk/src/plugin.rs) 的 `meta(&self) -> PluginMeta` 和 `view(&self) -> PluginView`。内置插件的 `external` 设为 `false`。用 [UiNode](../crates/wisland-sdk/src/ui.rs) 构建视图，按需实现 `init`、`tick` 和 `on_event`。
+3. 在 `PluginManager::with_default_plugins()` 中，在扫描外部插件前使用 `mgr.register(...)` 注册插件实例。编辑后运行 `cargo build --locked -p wisland-app`。
+
+## 验证仓库示例
+
+在 Windows 上从仓库根目录运行以下命令。测试通过插件管理器安装仓库里的两个文件，检查按钮点击、重新加载与卸载，使用独立的临时目录。
+
+```powershell
+cargo test --locked -p wisland-app --bin wisland-app bundled_counter_install_click_reload_and_uninstall
+```

@@ -263,6 +263,90 @@ mod tests {
     use super::*;
     use wisland_sdk::UiNode;
 
+    #[test]
+    fn bundled_counter_install_click_reload_and_uninstall() {
+        // Settings resolves plugins/ relative to the working directory. Isolate the
+        // real manager in a child process instead of changing cwd for other tests.
+        const ROOT: &str = "WISLAND_COUNTER_TEST_ROOT";
+        let Some(root) = std::env::var_os(ROOT) else {
+            let dir =
+                std::env::temp_dir().join(format!("wisland-counter-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(&dir)
+                .env(ROOT, &dir)
+                .args([
+                    "--exact",
+                    "plugins::tests::bundled_counter_install_click_reload_and_uninstall",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            std::fs::remove_dir(dir.join("plugins")).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+            return;
+        };
+        assert_eq!(std::env::current_dir().unwrap(), Path::new(&root));
+        assert!(!plugin_runtime::plugins_dir().exists());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/plugin-counter/manifest.json");
+        let config = Config::default();
+        let mut manager = PluginManager::new();
+        let (meta, effects) = manager.install_external(&manifest, 0., &config).unwrap();
+        assert!(effects.is_empty());
+        assert!(meta.external);
+        assert_eq!(meta.id, "wisland_example_counter");
+        let mut page = ExpandedRenderState {
+            active_tab: PageKey::Plugin(meta.id),
+            plugin_tabs: manager.tab_infos(),
+            ..Default::default()
+        };
+        crate::config_sync::sync_tabs(&config, &mut page);
+        assert_eq!(page.active_tab, PageKey::Plugin(meta.id));
+        let count = |manager: &PluginManager| {
+            let view = manager.build_view(PageKey::Plugin(meta.id)).unwrap();
+            let UiNode::Card { child, .. } = view.root else {
+                panic!("missing counter card")
+            };
+            let UiNode::Column { children, .. } = *child else {
+                panic!("missing counter column")
+            };
+            children[0].clone()
+        };
+        assert_eq!(count(&manager), UiNode::display_text("0"));
+        for (button, expected) in [("inc", "1"), ("inc", "2"), ("reset", "0"), ("inc", "1")] {
+            manager.sync_active_view(&mut page);
+            let body = wisland_sdk::RectF {
+                w: wisland_core::state::EXP_W,
+                h: crate::input::page_content_height(&page),
+                ..Default::default()
+            };
+            let zones = wisland_render::layout_expanded_hit_zones(body, &page);
+            let (_, rect) = zones
+                .plugin_buttons
+                .iter()
+                .find(|(id, _)| id == button)
+                .unwrap();
+            assert!(rect.y + rect.h <= body.h);
+            let id = zones.hit_plugin_button(rect.center()).unwrap();
+            assert_eq!(id, button);
+            let (changed, effects) = manager.dispatch_event(
+                meta.id,
+                PluginEvent::Click { id: id.into() },
+                1.,
+                true,
+                &config,
+            );
+            assert!(changed && effects.is_empty());
+            assert_eq!(count(&manager), UiNode::display_text(expected));
+        }
+        assert_eq!(manager.reload_external(2., &config), (1, vec![]));
+        assert_eq!(count(&manager), UiNode::display_text("0"));
+        manager.uninstall_external(meta.id).unwrap();
+        assert!(manager.tab_infos().is_empty());
+        assert!(!plugin_runtime::plugins_dir().join(meta.id).exists());
+    }
+
     struct DummyPlugin;
     impl IslandPlugin for DummyPlugin {
         fn meta(&self) -> PluginMeta {

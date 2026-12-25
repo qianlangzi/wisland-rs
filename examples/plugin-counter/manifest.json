@@ -1,0 +1,8 @@
+{
+  "id": "wisland_example_counter",
+  "name": "计数器",
+  "description": "手动加一或清零，重新加载后从零开始。",
+  "version": "1.0.0",
+  "preferred_height": 200,
+  "entry": "main.rhai"
+}
