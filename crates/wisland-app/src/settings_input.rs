@@ -1201,6 +1201,22 @@ pub fn choose(owner: &IslandWindow, choices: &[String]) -> Option<usize> {
     owner.choose_menu(&items).map(|id| usize::from(id) - 1)
 }
 
+// Standalone executables and the minimal updater archive have no docs directory.
+// Keep the fallback read-only and compile it from the same files as the ZIP.
+fn open_plugin_guide(root: &Path, open: impl FnOnce(&str) -> bool, show: impl FnOnce(&str)) {
+    let guide = root.join("docs").join("PLUGIN_DEV.md");
+    if guide.is_file() && open(&guide.to_string_lossy()) {
+        return;
+    }
+    show(concat!(
+        include_str!("../../../docs/PLUGIN_DEV.md"),
+        "\n\n## 计数器示例文件\n\n将以下两段内容分别保存到同一个空文件夹。\n\nmanifest.json\n\n",
+        include_str!("../../../examples/plugin-counter/manifest.json"),
+        "\n\nmain.rhai\n\n",
+        include_str!("../../../examples/plugin-counter/main.rhai"),
+    ));
+}
+
 pub fn edit(
     key: &str,
     view: &SettingsViewState,
@@ -1223,16 +1239,10 @@ pub fn edit(
             }
         }
         "!open_plugin_guide" => {
-            let guide = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("docs")
-                .join("PLUGIN_DEV.md");
-            if !guide.is_file() {
-                return Err("未找到 docs/PLUGIN_DEV.md".into());
-            }
-            if !launch_app(&guide.to_string_lossy()) {
-                return Err("无法打开插件开发指南".into());
-            }
+            let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            open_plugin_guide(&root, launch_app, |text| {
+                wisland_win32::view_text(owner.hwnd(), "插件开发指南", text)
+            });
         }
         key if key.starts_with("!plugin_toggle:") => {
             let plugin_id = &key["!plugin_toggle:".len()..];
@@ -2199,6 +2209,30 @@ mod tests {
         assert_ne!(result, draft.config);
         draft.config.set("hotkeys.clipboard", json!("ctrl+ALT+i"));
         assert!(validate(&draft.config, &original).is_err());
+    }
+
+    #[test]
+    fn plugin_guide_opens_local_file_or_shows_embedded_example() {
+        let root = std::env::temp_dir().join(format!("wisland-guide-{}", uuid::Uuid::new_v4()));
+        let guide = root.join("docs/PLUGIN_DEV.md");
+        let check_example = |text: &str| {
+            assert!(text.contains("# Wisland 插件开发指南"));
+            assert!(text.contains("wisland_example_counter"));
+            assert!(text.contains("fn on_event(state, ev)"));
+        };
+        open_plugin_guide(&root, |_| panic!("no local guide"), check_example);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(&guide, "local guide").unwrap();
+        open_plugin_guide(
+            &root,
+            |path| {
+                assert_eq!(Path::new(path), guide);
+                true
+            },
+            |_| panic!("local guide should take priority"),
+        );
+        open_plugin_guide(&root, |_| false, check_example);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

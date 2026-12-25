@@ -39,6 +39,9 @@ Name: "autostart"; Description: "开机自动启动 Wisland"; GroupDescription: 
 Source: "..\target\release\wisland-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\wisland.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\docs\PLUGIN_DEV.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\examples\plugin-counter\manifest.json"; DestDir: "{app}\examples\plugin-counter"; Flags: ignoreversion
+Source: "..\examples\plugin-counter\main.rhai"; DestDir: "{app}\examples\plugin-counter"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
