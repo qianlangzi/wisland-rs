@@ -473,7 +473,7 @@ impl ExpandedHitZones {
             .iter()
             .rev()
             .find(|(_, r)| contains(*r, pt) && r.w > 1.0)
-            .map(|(id, r)| (id.as_str(), ((pt.x - r.x) / r.w).clamp(0.0, 1.0)))
+            .map(|(id, r)| (id.as_str(), Self::plugin_slider_ratio(*r, pt.x)))
     }
 
     /// Returns true if `pt` hits any interactive expanded control other than the Home pet

@@ -201,6 +201,45 @@ fn slider_track_rect(area: RectF) -> RectF {
     }
 }
 
+/// The whole track accepts clicks, but the knob center travels between inset ends.
+struct SliderAxis {
+    start: f32,
+    travel: f32,
+    radius: f32,
+}
+
+impl SliderAxis {
+    fn new(track: RectF) -> Self {
+        let width = track.w.max(0.0);
+        // On narrow tracks reserve at least half the width for travel.
+        let radius = (width * 0.25).min(6.0);
+        Self {
+            start: track.x + radius,
+            travel: width - 2.0 * radius,
+            radius,
+        }
+    }
+
+    fn center(&self, value: f32) -> f32 {
+        self.start + self.travel * value.clamp(0.0, 1.0)
+    }
+}
+
+impl ExpandedHitZones {
+    /// Also used while the mouse is captured and may be outside the track.
+    pub fn plugin_slider_ratio(track: RectF, x: f32) -> f32 {
+        let axis = SliderAxis::new(track);
+        if axis.travel <= 0.0 {
+            return 0.0;
+        }
+        // Preserve an exact maximum even when the layout has fractional coordinates.
+        if x >= axis.center(1.0) {
+            return 1.0;
+        }
+        ((x - axis.start) / axis.travel).clamp(0.0, 1.0)
+    }
+}
+
 /// Computes interactive hit zones for a plugin's declarative [`PluginView`].
 pub(super) fn layout_plugin_page(content: RectF, view: &PluginView, zones: &mut ExpandedHitZones) {
     layout_node(&view.root, content, zones);
@@ -636,6 +675,8 @@ fn paint_node(
                 );
             }
             let hit_track = slider_track_rect(area);
+            let axis = SliderAxis::new(hit_track);
+            let knob_x = axis.center(v);
             let bar = RectF {
                 x: hit_track.x,
                 y: hit_track.y + (hit_track.h - 6.0) * 0.5,
@@ -647,19 +688,18 @@ fn paint_node(
                 fill_rr(
                     ctx,
                     RectF {
-                        w: (bar.w * v).max(6.0).min(bar.w),
+                        w: if v == 1.0 { bar.w } else { knob_x - bar.x },
                         ..bar
                     },
                     3.0,
                     d2d_color(palette.on, alpha),
                 );
             }
-            let knob_x = bar.x + bar.w * v;
             fill_circle(
                 ctx,
-                knob_x.clamp(bar.x + 6.0, (bar.x + bar.w - 6.0).max(bar.x)),
+                knob_x,
                 bar.y + bar.h * 0.5,
-                6.0,
+                axis.radius,
                 d2d_color(palette.on_fg, alpha),
             );
         }
@@ -680,6 +720,73 @@ fn paint_node(
 mod tests {
     use super::*;
     use wisland_core::shape::PointF;
+
+    #[test]
+    fn plugin_slider_hits_the_drawn_endpoints_and_midpoint() {
+        let body = RectF {
+            x: 8.0,
+            y: 0.0,
+            w: 224.0,
+            h: 200.0,
+        };
+        let tab = crate::PageKey::Plugin("demo");
+        let page = ExpandedRenderState {
+            active_tab: tab,
+            visible_tabs: vec![crate::PageKey::Home, tab],
+            plugin_view: Some(PluginView::new(UiNode::slider("amount", "数量", 0.0, "0"))),
+            nav_progress: 0.5,
+            ..Default::default()
+        };
+        let zones = crate::layout_expanded_hit_zones(body, &page);
+        let track = zones.plugin_sliders[0].1;
+        assert_eq!(track.w, 200.0);
+        for (x, value) in [(26.0, 0.0), (120.0, 0.5), (214.0, 1.0)] {
+            assert_eq!(SliderAxis::new(track).center(value), x);
+            let painted = PointF::new(x + page.content_slide(), track.center().y);
+            let point = page.layout_point(body, painted);
+            assert_eq!(zones.hit_plugin_slider(point), Some(("amount", value)));
+            assert_eq!(ExpandedHitZones::plugin_slider_ratio(track, point.x), value);
+        }
+        for (x, value) in [(20.0, 0.0), (220.0, 1.0)] {
+            let point = PointF::new(x, track.center().y);
+            assert_eq!(zones.hit_plugin_slider(point), Some(("amount", value)));
+        }
+        assert_eq!(ExpandedHitZones::plugin_slider_ratio(track, -50.0), 0.0);
+        assert_eq!(ExpandedHitZones::plugin_slider_ratio(track, 300.0), 1.0);
+    }
+
+    #[test]
+    fn narrow_plugin_sliders_keep_the_knob_inside_and_preserve_travel() {
+        for w in [0.0, 1.0, 2.0, 8.0, 12.0, 13.0, 13.37, 24.0] {
+            let mut zones = ExpandedHitZones::default();
+            let view = PluginView::new(UiNode::slider("x", "", 0.5, ""));
+            let area = RectF {
+                x: 10.0,
+                y: 20.0,
+                w,
+                h: 36.0,
+            };
+            layout_plugin_page(area, &view, &mut zones);
+            let track = zones.plugin_sliders[0].1;
+            let axis = SliderAxis::new(track);
+            assert!(axis.center(0.0) - axis.radius >= track.x - 1e-5);
+            assert!(axis.center(1.0) + axis.radius <= track.x + w + 1e-5);
+            if w <= 1.0 {
+                assert!(zones.hit_plugin_slider(track.center()).is_none());
+                assert!(ExpandedHitZones::plugin_slider_ratio(track, track.x).is_finite());
+                continue;
+            }
+            for value in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let point = PointF::new(axis.center(value), track.center().y);
+                let (_, actual) = zones.hit_plugin_slider(point).unwrap();
+                if value == 0.0 || value == 1.0 {
+                    assert_eq!(actual, value);
+                } else {
+                    assert!((actual - value).abs() < 1e-5);
+                }
+            }
+        }
+    }
 
     #[test]
     fn layout_collects_button_toggle_and_slider_hit_zones() {

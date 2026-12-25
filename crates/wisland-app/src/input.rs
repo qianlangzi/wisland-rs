@@ -826,7 +826,12 @@ impl AppState<'_> {
                                 } if track.w > 1.0 => {
                                     let pid = *plugin_id;
                                     let sid = slider_id.clone();
-                                    let ratio = ((logical.x - track.x) / track.w).clamp(0.0, 1.0);
+                                    let body = body_bounds(&self.placement.to_client(&self.geom));
+                                    let point = self.expanded.layout_point(body, logical);
+                                    let ratio =
+                                        wisland_render::ExpandedHitZones::plugin_slider_ratio(
+                                            *track, point.x,
+                                        );
                                     self.handle_plugin_event(
                                         pid,
                                         wisland_sdk::PluginEvent::SliderChange {
