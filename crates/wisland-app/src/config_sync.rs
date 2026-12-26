@@ -52,7 +52,14 @@ pub(crate) fn sync_clipboard_views(
     clip_path: &std::path::Path,
     expanded: &mut ExpandedRenderState,
 ) {
-    let mut items: Vec<_> = store.items().iter().collect();
+    let query = expanded.clipboard_query.trim().to_lowercase();
+    let mut items: Vec<_> = store
+        .items()
+        .iter()
+        .filter(|item| {
+            query.is_empty() || (item.kind != "image" && item.text.to_lowercase().contains(&query))
+        })
+        .collect();
     items.sort_by_key(|item| !item.pinned);
     expanded.clipboard_cards = items
         .into_iter()
@@ -1286,4 +1293,73 @@ mod knowledge_hint_tests {
         sync_knowledge_hint(&cfg, &mut view);
         assert!(view.knowledge_banner.is_none());
     }
+}
+
+#[test]
+fn clipboard_search_uses_full_text_and_preserves_card_targets() {
+    use wisland_core::shape::RectF;
+    use wisland_render::{ClipboardTarget, layout_expanded_hit_zones};
+
+    let mut store = ClipboardStore::default();
+    store.push_text("不相关", 30);
+    for i in 0..12 {
+        store.push_text(&format!("{i} {}中文Rust", "a".repeat(410)), 30);
+    }
+    let path = std::path::Path::new("synthetic.json");
+    let mut state = ExpandedRenderState {
+        active_tab: PageKey::Clipboard,
+        knowledge_query: "独立".into(),
+        ..Default::default()
+    };
+    let body = RectF {
+        x: 0.,
+        y: 0.,
+        w: 480.,
+        h: 420.,
+    };
+    sync_clipboard_views(&store, path, &mut state);
+    let zones = layout_expanded_hit_zones(body, &state);
+    assert!(zones.hit_search(zones.inline_search_btn.unwrap().center()));
+    let clear = zones.clipboard_clear_btn.unwrap().center();
+    state.search_query_mut().push_str("中文rUsT");
+    sync_clipboard_views(&store, path, &mut state);
+    assert_eq!(state.clipboard_cards.len(), 12);
+    assert!(!state.clipboard_cards[0].preview.contains("中文"));
+    let zones = layout_expanded_hit_zones(body, &state);
+    assert!(zones.clipboard_max_scroll > 0.);
+    assert_eq!(zones.hit_clipboard_target(clear), None);
+    assert!(zones.hit_search_clear(zones.search_clear_btn.unwrap().center()));
+    state.clipboard_scroll = zones.clipboard_max_scroll;
+    let zones = layout_expanded_hit_zones(body, &state);
+    let (id, card) = zones.clipboard_cards.last().unwrap();
+    assert_eq!(
+        zones.hit_clipboard_target(card.center()),
+        Some(ClipboardTarget::Copy(id.clone()))
+    );
+    assert_eq!(
+        zones.hit_clipboard_target(zones.clipboard_pins.last().unwrap().1.center()),
+        Some(ClipboardTarget::Pin(id.clone()))
+    );
+    store.toggle_pin(id);
+    sync_clipboard_views(&store, path, &mut state);
+    assert_eq!(&state.clipboard_cards[0].id, id);
+    state.clipboard_scroll = 0.;
+    let top = layout_expanded_hit_zones(body, &state);
+    assert_eq!(
+        top.hit_clipboard_target(top.clipboard_deletes[0].1.center()),
+        Some(ClipboardTarget::Delete(id.clone()))
+    );
+    store.remove(id);
+    sync_clipboard_views(&store, path, &mut state);
+    assert_eq!(state.clipboard_cards.len(), 11);
+    state.search_query_mut().push('无');
+    sync_clipboard_views(&store, path, &mut state);
+    let empty = layout_expanded_hit_zones(body, &state);
+    assert!(empty.clipboard_cards.is_empty());
+    assert_eq!(empty.clipboard_max_scroll, 0.);
+    assert!(empty.search_clear_btn.is_some() && empty.clipboard_clear_btn.is_none());
+    state.search_query_mut().clear();
+    sync_clipboard_views(&store, path, &mut state);
+    assert_eq!(state.clipboard_cards.len(), 12);
+    assert_eq!(state.knowledge_query, "独立");
 }

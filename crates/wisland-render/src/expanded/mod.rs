@@ -142,9 +142,10 @@ pub struct ExpandedRenderState {
     pub knowledge_filter_velocity: f32,
     pub knowledge_filter_slide: f32,
     pub knowledge_query: String,
-    pub knowledge_search_open: bool,
-    pub knowledge_search_select_all: bool,
-    pub knowledge_ime_preedit: String,
+    pub search_focus: Option<PageKey>,
+    pub clipboard_query: String,
+    pub search_select_all: bool,
+    pub search_ime_preedit: String,
     pub knowledge_scroll: f32,
     pub knowledge_cards: Vec<KnowledgeCardView>,
     pub knowledge_banner: Option<(String, String)>,
@@ -186,9 +187,10 @@ impl Default for ExpandedRenderState {
             knowledge_filter_velocity: 0.0,
             knowledge_filter_slide: 0.0,
             knowledge_query: String::new(),
-            knowledge_search_open: false,
-            knowledge_search_select_all: false,
-            knowledge_ime_preedit: String::new(),
+            search_focus: None,
+            clipboard_query: String::new(),
+            search_select_all: false,
+            search_ime_preedit: String::new(),
             knowledge_scroll: 0.0,
             knowledge_cards: Vec::new(),
             knowledge_banner: None,
@@ -228,8 +230,8 @@ pub struct ExpandedHitZones {
     pub knowledge_filters: Vec<(&'static str, RectF)>,
     pub knowledge_viewport: Option<RectF>,
     pub knowledge_max_scroll: f32,
-    pub knowledge_search_btn: Option<RectF>,
-    pub knowledge_search_clear_btn: Option<RectF>,
+    pub inline_search_btn: Option<RectF>,
+    pub search_clear_btn: Option<RectF>,
     pub knowledge_banner_btn: Option<RectF>,
     pub translate_src_lang_btn: Option<RectF>,
     pub translate_swap_btn: Option<RectF>,
@@ -420,13 +422,12 @@ impl ExpandedHitZones {
     }
 
     pub fn hit_search(&self, pt: PointF) -> bool {
-        self.knowledge_search_btn.is_some_and(|r| contains(r, pt))
+        self.inline_search_btn.is_some_and(|r| contains(r, pt))
             || self.search_btn.is_some_and(|r| contains(r, pt))
     }
 
-    pub fn hit_knowledge_search_clear(&self, pt: PointF) -> bool {
-        self.knowledge_search_clear_btn
-            .is_some_and(|r| contains(r, pt))
+    pub fn hit_search_clear(&self, pt: PointF) -> bool {
+        self.search_clear_btn.is_some_and(|r| contains(r, pt))
     }
 
     pub fn hit_translate_submit(&self, pt: PointF) -> bool {
@@ -482,7 +483,7 @@ impl ExpandedHitZones {
         self.hit_tab(pt).is_some()
             || self.hit_settings(pt)
             || self.hit_search(pt)
-            || self.hit_knowledge_search_clear(pt)
+            || self.hit_search_clear(pt)
             || self.hit_onboarding_skip(pt)
             || self.hit_onboarding_next(pt)
             || self.home.is_some_and(|home| {
@@ -534,6 +535,20 @@ pub(super) fn contains(r: RectF, pt: PointF) -> bool {
 }
 
 impl ExpandedRenderState {
+    pub fn search_query_mut(&mut self) -> &mut String {
+        if self.active_tab == PageKey::Clipboard {
+            &mut self.clipboard_query
+        } else {
+            &mut self.knowledge_query
+        }
+    }
+
+    pub fn end_search_edit(&mut self) {
+        self.search_focus = None;
+        self.search_select_all = false;
+        self.search_ime_preedit.clear();
+    }
+
     pub fn tab_label(&self, key: PageKey) -> &str {
         match key {
             PageKey::Plugin(id) => self

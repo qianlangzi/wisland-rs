@@ -179,7 +179,7 @@ mod tests {
         let zones = layout_expanded_hit_zones(body, &state);
         assert!(zones.search_btn.is_none());
         let search = zones
-            .knowledge_search_btn
+            .inline_search_btn
             .expect("inline search button on knowledge filter row");
         let (label, rect) = zones.knowledge_filters.last().unwrap();
         assert_eq!(*label, "回收站");

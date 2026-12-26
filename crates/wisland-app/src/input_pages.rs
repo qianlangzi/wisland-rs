@@ -162,21 +162,17 @@ impl<'a> AppState<'a> {
             } else {
                 ""
             });
-        } else if zones.hit_knowledge_search_clear(logical) {
-            self.expanded.knowledge_query.clear();
-            self.expanded.knowledge_search_open = false;
-            self.expanded.knowledge_search_select_all = false;
-            self.expanded.knowledge_scroll = 0.0;
+        } else if zones.hit_search_clear(logical) {
+            self.expanded.search_query_mut().clear();
+            self.expanded.end_search_edit();
             self.window.set_text_focus(false);
-            if let Some(store) = &self.knowledge_store {
-                sync_knowledge_views(store, &mut self.expanded);
-            }
+            self.refresh_search();
             self.dirty = true;
         } else if zones.hit_search(logical) {
-            self.expanded.knowledge_search_open = true;
-            self.expanded.knowledge_search_select_all = false;
+            self.expanded.search_focus = Some(self.expanded.active_tab);
+            self.expanded.search_select_all = false;
             self.hover_leave_at = None;
-            if let Some(sr) = zones.knowledge_search_btn {
+            if let Some(sr) = zones.inline_search_btn {
                 // Anchor IME below the expanded search input box.
                 let x = (sr.x + sr.w - 160.0).max(16.0);
                 self.window.set_ime_position(x, sr.y + sr.h + 4.0);
@@ -254,22 +250,25 @@ impl<'a> AppState<'a> {
                 .as_ref()
                 .and_then(|store| store.get(id).ok().flatten())
         {
-            if self.expanded.knowledge_search_open {
-                self.expanded.knowledge_search_open = false;
-                self.expanded.knowledge_search_select_all = false;
+            if self.expanded.search_focus.is_some() {
+                self.expanded.end_search_edit();
                 self.window.set_text_focus(false);
             }
             open_knowledge_material(&self.config, &task);
             self.dirty = true;
         } else if let Some(target) = zones.hit_clipboard_target(logical) {
+            if self.expanded.search_focus.is_some() {
+                self.expanded.end_search_edit();
+                self.window.set_text_focus(false);
+                self.dirty = true;
+            }
             self.handle_clipboard_target(target, now);
         } else if self.handle_translate_click(zones, logical) {
             // Handled by translation controls.
-        } else if self.expanded.translate.editing || self.expanded.knowledge_search_open {
+        } else if self.expanded.translate.editing || self.expanded.search_focus.is_some() {
             self.expanded.translate.editing = false;
             self.expanded.translate.select_all = false;
-            self.expanded.knowledge_search_open = false;
-            self.expanded.knowledge_search_select_all = false;
+            self.expanded.end_search_edit();
             self.window.set_text_focus(false);
             self.dirty = true;
         }
@@ -524,7 +523,7 @@ impl<'a> AppState<'a> {
         };
         match target {
             ClipboardTarget::Clear => {
-                if store.clear_unpinned() {
+                if self.expanded.clipboard_query.is_empty() && store.clear_unpinned() {
                     if let Err(error) = store.save(&self.clip_path) {
                         warn!(%error, "could not save clipboard history");
                     }

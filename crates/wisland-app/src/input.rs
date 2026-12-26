@@ -265,7 +265,7 @@ impl AppState<'_> {
         if should_schedule_hover_leave(
             self.geom.expanded,
             &self.isl_cfg.expand_mode,
-            self.expanded.translate.editing || self.expanded.knowledge_search_open,
+            self.expanded.translate.editing || self.expanded.search_focus.is_some(),
             inside,
         ) {
             self.hover_leave_at = Some(now);
@@ -533,7 +533,11 @@ impl AppState<'_> {
                     if self.expanded.active_tab == PageKey::Clipboard {
                         let zones = layout_expanded_hit_zones(body, &self.expanded);
                         if zones.clipboard_max_scroll > 0.0 {
-                            let next = (self.expanded.clipboard_scroll - delta * 64.0)
+                            let next = (self
+                                .expanded
+                                .clipboard_scroll
+                                .min(zones.clipboard_max_scroll)
+                                - delta * 64.0)
                                 .clamp(0.0, zones.clipboard_max_scroll);
                             if (next - self.expanded.clipboard_scroll).abs() > 0.1 {
                                 self.expanded.clipboard_scroll = next;
@@ -981,7 +985,7 @@ impl AppState<'_> {
                                         zones.hit_onboarding_skip(p),
                                         zones.hit_onboarding_next(p),
                                         zones.hit_search(p),
-                                        zones.hit_knowledge_search_clear(p),
+                                        zones.hit_search_clear(p),
                                         zones.hit_message(p),
                                         zones.hit_message_action(p),
                                         zones.hit_knowledge_filter(p),
@@ -1286,7 +1290,7 @@ impl AppState<'_> {
                         || (self.minimized_for_maximize && self.show_normal_compact))
                         && self.geom.mode != IslandMode::Dragging
                         && !self.expanded.translate.editing
-                        && !self.expanded.knowledge_search_open
+                        && self.expanded.search_focus.is_none()
                         && self.isl_cfg.expand_mode == "hover"
                     {
                         self.hover_leave_at = Some(now);
@@ -1453,12 +1457,15 @@ impl AppState<'_> {
                         .set_expanded(true, page_content_height(&self.expanded) * self.scale);
                     self.dirty = true;
                 }
-                WinEvent::ImePreedit(preedit) if self.expanded.knowledge_search_open => {
-                    if !preedit.is_empty() && self.expanded.knowledge_search_select_all {
-                        self.expanded.knowledge_query.clear();
-                        self.expanded.knowledge_search_select_all = false;
+                WinEvent::ImePreedit(preedit)
+                    if self.expanded.search_focus == Some(self.expanded.active_tab) =>
+                {
+                    if !preedit.is_empty() && self.expanded.search_select_all {
+                        self.expanded.search_query_mut().clear();
+                        self.refresh_search();
+                        self.expanded.search_select_all = false;
                     }
-                    self.expanded.knowledge_ime_preedit = preedit;
+                    self.expanded.search_ime_preedit = preedit;
                     self.dirty = true;
                 }
                 WinEvent::ImePreedit(preedit) if self.expanded.translate.editing => {
@@ -1469,13 +1476,15 @@ impl AppState<'_> {
                     self.expanded.translate.ime_preedit = preedit;
                     self.dirty = true;
                 }
-                WinEvent::TextInput(unit) if self.expanded.knowledge_search_open => {
-                    self.handle_knowledge_search_char(unit);
+                WinEvent::TextInput(unit)
+                    if self.expanded.search_focus == Some(self.expanded.active_tab) =>
+                {
+                    self.handle_search_char(unit);
                 }
-                WinEvent::Escape if self.expanded.knowledge_search_open => {
-                    self.expanded.knowledge_search_open = false;
-                    self.expanded.knowledge_search_select_all = false;
-                    self.expanded.knowledge_ime_preedit.clear();
+                WinEvent::Escape
+                    if self.expanded.search_focus == Some(self.expanded.active_tab) =>
+                {
+                    self.expanded.end_search_edit();
                     self.window.set_text_focus(false);
                     self.dirty = true;
                 }

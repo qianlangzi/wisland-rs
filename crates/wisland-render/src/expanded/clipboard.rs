@@ -37,7 +37,21 @@ pub(super) fn layout_clipboard(
     state: &ExpandedRenderState,
     zones: &mut ExpandedHitZones,
 ) {
-    if !state.clipboard_cards.is_empty() {
+    let search = RectF {
+        x: content.x + 22.0,
+        y: content.y,
+        w: (content.w - 118.0).max(80.0),
+        h: 28.0,
+    };
+    zones.inline_search_btn = Some(search);
+    if !state.clipboard_query.is_empty() || !state.search_ime_preedit.is_empty() {
+        zones.search_clear_btn = Some(RectF {
+            x: search.x + search.w - 26.0,
+            y: search.y + 2.0,
+            w: 24.0,
+            h: 24.0,
+        });
+    } else if !state.clipboard_cards.is_empty() {
         zones.clipboard_clear_btn = Some(RectF {
             x: content.x + content.w - 86.0,
             y: content.y,
@@ -114,12 +128,23 @@ pub(super) fn paint_clipboard_page(
     let text1 = d2d_color(palette.text, alpha);
     let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
+    super::knowledge::paint_search(
+        paint,
+        zones,
+        state,
+        &state.clipboard_query,
+        Some("搜索剪贴板文本"),
+    );
     if state.clipboard_cards.is_empty() {
         draw_text_aligned(
             ctx,
             &formats.body_medium,
-            "暂无剪贴板历史，复制文字或图片后将自动出现在此",
-            content,
+            if state.clipboard_query.trim().is_empty() {
+                "暂无剪贴板历史，复制文字或图片后将自动出现在此"
+            } else {
+                "没有匹配的文本，试试其他关键词"
+            },
+            zones.clipboard_viewport.unwrap_or(content),
             text3,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );

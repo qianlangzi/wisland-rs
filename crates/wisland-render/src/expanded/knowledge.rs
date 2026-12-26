@@ -42,7 +42,7 @@ pub enum CardTone {
 }
 
 fn search_expanded(state: &ExpandedRenderState) -> bool {
-    state.knowledge_search_open || !state.knowledge_query.is_empty()
+    state.search_focus.is_some() || !state.knowledge_query.is_empty()
 }
 
 pub(super) fn layout_knowledge(
@@ -60,9 +60,9 @@ pub(super) fn layout_knowledge(
         w: search_w,
         h: search_h,
     };
-    zones.knowledge_search_btn = Some(search_r);
+    zones.inline_search_btn = Some(search_r);
     if expanded {
-        zones.knowledge_search_clear_btn = Some(RectF {
+        zones.search_clear_btn = Some(RectF {
             x: search_r.x + search_r.w - 26.0,
             y: search_r.y + 2.0,
             w: 24.0,
@@ -176,6 +176,137 @@ fn draw_text_top_clipped(
     }
 }
 
+pub(super) fn paint_search(
+    paint: PaintContext<'_>,
+    zones: &ExpandedHitZones,
+    state: &ExpandedRenderState,
+    query: &str,
+    placeholder: Option<&str>,
+) {
+    let PaintContext {
+        ctx,
+        formats,
+        palette,
+        alpha,
+    } = paint;
+    let text1 = d2d_color(palette.text, alpha);
+    let text2 = d2d_color(palette.text, palette.t2 * alpha);
+    let text3 = d2d_color(palette.text, palette.t3 * alpha);
+
+    // Inline expandable search bar on the same row as secondary filters
+    if let Some(sr) = zones.inline_search_btn {
+        let expanded = placeholder.is_some() || search_expanded(state);
+        let hov = state.hover_pos.is_some_and(|p| contains(sr, p));
+        fill_rounded(
+            ctx,
+            sr,
+            14.0,
+            d2d_color(
+                if state.search_focus.is_some() || hov {
+                    palette.hover
+                } else {
+                    palette.card
+                },
+                (if state.search_focus.is_some() {
+                    0.95
+                } else {
+                    0.88
+                }) * alpha,
+            ),
+        );
+        stroke_rr(
+            ctx,
+            sr,
+            14.0,
+            d2d_color(
+                palette.text,
+                (if state.search_focus.is_some() {
+                    0.28
+                } else if hov {
+                    0.20
+                } else {
+                    0.12
+                }) * alpha,
+            ),
+            1.0,
+        );
+        if expanded {
+            draw_text_aligned(
+                ctx,
+                &formats.icon_sm,
+                &Glyphs::SEARCH.to_string(),
+                RectF {
+                    x: sr.x + 6.0,
+                    y: sr.y,
+                    w: 20.0,
+                    h: sr.h,
+                },
+                if state.search_focus.is_some() {
+                    text1
+                } else {
+                    text2
+                },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+            let query_rect = RectF {
+                x: sr.x + 28.0,
+                y: sr.y,
+                w: (sr.w - 54.0).max(20.0),
+                h: sr.h,
+            };
+            let (display, color) = if state.search_focus.is_some() {
+                if query.is_empty() && state.search_ime_preedit.is_empty() {
+                    ("▏".to_owned(), text1)
+                } else {
+                    (
+                        format!("{}{}▏", query, state.search_ime_preedit),
+                        if state.search_select_all {
+                            d2d_color(palette.on, alpha)
+                        } else {
+                            text1
+                        },
+                    )
+                }
+            } else if query.is_empty() {
+                (placeholder.unwrap_or_default().to_owned(), text3)
+            } else {
+                (query.to_owned(), text1)
+            };
+            draw_text_aligned(
+                ctx,
+                &formats.body_sub,
+                &display,
+                query_rect,
+                color,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            if let Some(clr) = zones.search_clear_btn {
+                let clr_hov = state.hover_pos.is_some_and(|p| contains(clr, p));
+                if clr_hov {
+                    fill_rounded(ctx, clr, 12.0, d2d_color(palette.card, 0.9 * alpha));
+                }
+                draw_text_aligned(
+                    ctx,
+                    &formats.body_sub,
+                    "×",
+                    clr,
+                    if clr_hov { text1 } else { text3 },
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                );
+            }
+        } else {
+            draw_text_aligned(
+                ctx,
+                &formats.icon_sm,
+                &Glyphs::SEARCH.to_string(),
+                sr,
+                if hov { text1 } else { text2 },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            );
+        }
+    }
+}
+
 pub(super) fn paint_knowledge_page(
     paint: PaintContext<'_>,
     images: &HomeImages,
@@ -191,7 +322,6 @@ pub(super) fn paint_knowledge_page(
     } = paint;
     let text1 = d2d_color(palette.text, alpha);
     let text2 = d2d_color(palette.text, palette.t2 * alpha);
-    let text3 = d2d_color(palette.text, palette.t3 * alpha);
 
     // Segmented filter bar with 165Hz elastic sliding pill
     if let (Some(&(_, first)), Some(&(_, last))) = (
@@ -249,116 +379,7 @@ pub(super) fn paint_knowledge_page(
         );
     }
 
-    // Inline expandable search bar on the same row as secondary filters
-    if let Some(sr) = zones.knowledge_search_btn {
-        let expanded = search_expanded(state);
-        let hov = state.hover_pos.is_some_and(|p| contains(sr, p));
-        fill_rounded(
-            ctx,
-            sr,
-            14.0,
-            d2d_color(
-                if state.knowledge_search_open || hov {
-                    palette.hover
-                } else {
-                    palette.card
-                },
-                (if state.knowledge_search_open {
-                    0.95
-                } else {
-                    0.88
-                }) * alpha,
-            ),
-        );
-        stroke_rr(
-            ctx,
-            sr,
-            14.0,
-            d2d_color(
-                palette.text,
-                (if state.knowledge_search_open {
-                    0.28
-                } else if hov {
-                    0.20
-                } else {
-                    0.12
-                }) * alpha,
-            ),
-            1.0,
-        );
-        if expanded {
-            draw_text_aligned(
-                ctx,
-                &formats.icon_sm,
-                &Glyphs::SEARCH.to_string(),
-                RectF {
-                    x: sr.x + 6.0,
-                    y: sr.y,
-                    w: 20.0,
-                    h: sr.h,
-                },
-                if state.knowledge_search_open {
-                    text1
-                } else {
-                    text2
-                },
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-            let query_rect = RectF {
-                x: sr.x + 28.0,
-                y: sr.y,
-                w: (sr.w - 54.0).max(20.0),
-                h: sr.h,
-            };
-            let (display, color) = if state.knowledge_search_open {
-                if state.knowledge_query.is_empty() && state.knowledge_ime_preedit.is_empty() {
-                    ("▏".to_owned(), text1)
-                } else {
-                    (
-                        format!("{}{}▏", state.knowledge_query, state.knowledge_ime_preedit),
-                        if state.knowledge_search_select_all {
-                            d2d_color(palette.on, alpha)
-                        } else {
-                            text1
-                        },
-                    )
-                }
-            } else {
-                (state.knowledge_query.clone(), text1)
-            };
-            draw_text_aligned(
-                ctx,
-                &formats.body_sub,
-                &display,
-                query_rect,
-                color,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-            if let Some(clr) = zones.knowledge_search_clear_btn {
-                let clr_hov = state.hover_pos.is_some_and(|p| contains(clr, p));
-                if clr_hov {
-                    fill_rounded(ctx, clr, 12.0, d2d_color(palette.card, 0.9 * alpha));
-                }
-                draw_text_aligned(
-                    ctx,
-                    &formats.body_sub,
-                    "×",
-                    clr,
-                    if clr_hov { text1 } else { text3 },
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                );
-            }
-        } else {
-            draw_text_aligned(
-                ctx,
-                &formats.icon_sm,
-                &Glyphs::SEARCH.to_string(),
-                sr,
-                if hov { text1 } else { text2 },
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
-        }
-    }
+    paint_search(paint, zones, state, &state.knowledge_query, None);
 
     let slide_dx = state.knowledge_filter_slide * 18.0;
     let body_alpha = alpha * (1.0 - state.knowledge_filter_slide.abs() * 0.35).clamp(0.45, 1.0);
