@@ -25,8 +25,8 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn desktop_popup_uses_the_existing_gpu_device() {
-    let window = IslandWindow::new(420.0, 150.0, "Wisland 集成测试").unwrap();
-    let host = DirectCompositionHost::new(window.hwnd()).unwrap();
+    let window = IslandWindow::new_island(420.0, 150.0, "Wisland 集成测试", true).unwrap();
+    let host = DirectCompositionHost::new(window.visual_hwnd()).unwrap();
     let (width, height) = window.physical_size();
     let renderer = unsafe {
         LiquidGlassRenderer::new_for_composition_visual(
@@ -75,9 +75,9 @@ fn layered_window_resizes_and_draws_every_page_and_secondary_surface() {
     use wisland_core::state::IslandPaths;
     use wisland_render::{CompactRenderState, GlassFrame};
 
-    let window = IslandWindow::new_layered(460., 128., "Wisland layered", false).unwrap();
+    let window = IslandWindow::new_island(460., 128., "Wisland layered", false).unwrap();
     let (w, h) = window.physical_size();
-    let mut renderer = LiquidGlassRenderer::new_layered(window.hwnd(), w, h, "").unwrap();
+    let mut renderer = LiquidGlassRenderer::new_layered(window.visual_hwnd(), w, h, "").unwrap();
     let palette = *ThemeState::new(ThemeMode::Dark).palette();
     let compact = CompactRenderState {
         time_text: "08:30".into(),
@@ -122,6 +122,7 @@ fn layered_window_resizes_and_draws_every_page_and_secondary_surface() {
                     expanded_alpha: if open { 1. } else { 0. },
                 })
                 .unwrap();
+            window.set_input_region(paths).unwrap();
             assert_eq!(window.physical_size(), (w, h));
         }
     }

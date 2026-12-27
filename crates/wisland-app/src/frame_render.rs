@@ -8,7 +8,7 @@ use wisland_win32::IslandWindow;
 
 use crate::backdrop;
 use crate::config_sync::{body_bounds, breath_band_px, viewport_size};
-use crate::frame_loop::{AppState, accepts_pointer, compact_pressure};
+use crate::frame_loop::{AppState, compact_pressure};
 use crate::workers::AsyncMsg;
 
 pub(crate) struct ProfileSampler {
@@ -163,21 +163,6 @@ impl<'a> AppState<'a> {
             let pad = 48.0 * self.scale;
             p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad
         });
-        let hit_island = near_island
-            && cursor.is_some_and(|p| match self.geom.mode {
-                IslandMode::Snapping => accepts_pointer(&self.geom, p),
-                IslandMode::Anchored => self.geom.hit_test(p),
-                IslandMode::Dragging => true,
-            });
-        // Outside the padded window there is nothing to pass through. Keep it
-        // ready for a quick entry and press between two idle cursor samples.
-        self.window.set_click_through(
-            self.geom.mode != IslandMode::Dragging
-                && self.pointer_press.is_none()
-                && cursor.is_some()
-                && (near_island || self.geom.mode == IslandMode::Snapping)
-                && !hit_island,
-        );
         let final_geometry_frame = self.geometry_in_motion && !animating;
         self.geometry_in_motion = animating;
         self.previous_animation = animating
@@ -296,9 +281,6 @@ impl<'a> AppState<'a> {
 
         if redraw {
             let local = self.placement.to_client(&self.geom);
-            if let Ok(mut guard) = self.hit_geom.lock() {
-                *guard = local.clone();
-            }
             let paths = local.build_paths();
             let bb = body_bounds(&local);
             let (len, dep) = if self.geom.edge.is_horizontal() {
@@ -321,13 +303,6 @@ impl<'a> AppState<'a> {
             let compact_alpha = (1.0 - exp_t * 2.5).clamp(0.0, 1.0) * (1.0 - mini_blend);
             let expanded_alpha = ((exp_t - 0.55) / 0.45).clamp(0.0, 1.0);
 
-            self.last_input_rgn.sync(
-                self.window,
-                &local,
-                &paths,
-                self.renderer.is_layered(),
-                animating,
-            );
             let frame = GlassFrame {
                 viewport_logical: (self.win_w, self.win_h),
                 dpi_scale: self.window.dpi_scale(),
@@ -385,6 +360,9 @@ impl<'a> AppState<'a> {
             };
             if let Err(err) = result {
                 warn!(%err, "render_frame error");
+                self.dirty = true;
+            } else if let Err(err) = self.window.set_input_region(paths) {
+                warn!(%err, "island input region update failed");
                 self.dirty = true;
             } else {
                 self.dirty = false;
@@ -447,7 +425,7 @@ impl<'a> AppState<'a> {
             self.profiler.record_capture();
             self.capturing = true;
             let view = backdrop::Viewport {
-                hwnd: self.window.hwnd(),
+                hwnd: self.window.visual_hwnd(),
                 origin: self.window.screen_origin(),
                 size: self.window.physical_size(),
                 excluded: self.excluded,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::config_sync::{glint_region, needs_region_update, viewport_size};
+use crate::config_sync::{glint_region, viewport_size};
 use wisland_core::shape::Edge;
 use wisland_core::state::{MINI_DEPTH, MINI_LENGTH};
 
@@ -411,20 +411,6 @@ fn glint_band_tracks_the_exposed_edge() {
     assert!(left.x < 280. && left.x + left.w >= 289.);
     let right = glint_region(body, Edge::Right, false);
     assert!(right.x <= 51. && right.x + right.w > 60.);
-}
-
-#[test]
-fn clipping_region_waits_for_collapse_but_allows_growth() {
-    let old = RectF {
-        x: 0.,
-        y: 0.,
-        w: 640.,
-        h: 466.,
-    };
-    let small = RectF { h: 240., ..old };
-    assert!(!needs_region_update(old, small, true));
-    assert!(needs_region_update(small, old, true));
-    assert!(needs_region_update(old, small, false));
 }
 
 #[test]

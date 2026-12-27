@@ -1,10 +1,9 @@
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
-    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -15,9 +14,9 @@ use windows::{
             HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM,
         },
         Graphics::Gdi::{
-            ClientToScreen, CreatePolygonRgn, CreateRectRgn, DeleteObject, EnumDisplayMonitors,
-            GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW,
-            MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, WINDING,
+            ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+            MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+            MonitorFromWindow, ScreenToClient,
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -41,7 +40,7 @@ use windows::{
     },
     core::{Error, PCWSTR, w},
 };
-use wisland_core::shape::{PathCmd, PointF, RectF, flatten_path};
+use wisland_core::shape::{PointF, RectF};
 
 use crate::{
     Win32Error,
@@ -145,7 +144,6 @@ const WINDOW_CLASS: PCWSTR = w!("WislandRustIsland");
 const WM_MOUSELEAVE: u32 = 0x02a3;
 pub const WM_WISLAND_WAKE: u32 = 0x8042;
 pub const WM_WISLAND_TRAY_COMMAND: u32 = WM_APP + 1;
-pub type HitTestFn = Arc<dyn Fn(PointF) -> bool + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
@@ -213,8 +211,8 @@ struct WindowState {
     scale: Cell<f32>,
     tracking: Cell<bool>,
     releasing_capture: Cell<bool>,
+    visual: Cell<HWND>,
     passthrough: Cell<bool>,
-    click_through: Cell<bool>,
     clipboard_changed: Cell<bool>,
     text_focus: Cell<bool>,
     high_surrogate: Cell<Option<u16>>,
@@ -222,16 +220,19 @@ struct WindowState {
     last_topmost_check: Cell<Option<(isize, bool, Instant)>>,
     panel: bool,
     shellhook_msg: Cell<u32>,
-    hit_test: RefCell<Option<HitTestFn>>,
     events: RefCell<Vec<WinEvent>>,
     tray_menu: RefCell<Option<Rc<[TrayMenuItem]>>>,
 }
 
 pub struct IslandWindow {
     state: Rc<WindowState>,
+    input: RefCell<island_surface::InputRegion>,
     ole_drop: bool,
     dev_notify: Option<HDEVNOTIFY>,
 }
+
+#[path = "island_surface.rs"]
+mod island_surface;
 
 #[path = "knowledge_drop.rs"]
 mod knowledge_drop;
@@ -332,6 +333,7 @@ impl IslandWindow {
             )?
         };
         let mut window = Self {
+            input: RefCell::default(),
             ole_drop: false,
             dev_notify: None,
             state: Rc::new(WindowState {
@@ -565,7 +567,7 @@ impl IslandWindow {
     }
 
     pub fn show(&self) {
-        let _ = unsafe { ShowWindow(self.state.hwnd.get(), SW_SHOWNOACTIVATE) };
+        self.show_windows(SW_SHOWNOACTIVATE);
     }
 
     pub fn raise_panel(&self) {
@@ -580,68 +582,14 @@ impl IslandWindow {
     }
 
     pub fn hide(&self) {
-        let _ = unsafe { ShowWindow(self.state.hwnd.get(), SW_HIDE) };
+        self.show_windows(SW_HIDE);
     }
 
-    pub fn set_hit_test(&self, cb: HitTestFn) {
-        self.state.hit_test.replace(Some(cb));
-    }
-
-    /// HTTRANSPARENT alone cannot route clicks to another application's thread.
-    /// Clip the native window itself, using the same closed path as Direct2D.
-    pub fn set_compact_region(&self, body: &[PathCmd]) -> bool {
-        let scale = self.dpi_scale();
-        let points: Vec<_> = flatten_path(body, 0.25 / scale)
-            .into_iter()
-            .map(|p| POINT {
-                x: (p.x * scale).round() as i32,
-                y: (p.y * scale).round() as i32,
-            })
-            .collect();
-        if points.len() < 3 {
-            return false;
-        }
-        unsafe {
-            let region = CreatePolygonRgn(&points, WINDING);
-            if region.is_invalid() {
-                return false;
+    fn show_windows(&self, command: SHOW_WINDOW_CMD) {
+        for hwnd in [self.state.hwnd.get(), self.state.visual.get()] {
+            if !hwnd.is_invalid() {
+                let _ = unsafe { ShowWindow(hwnd, command) };
             }
-            if SetWindowRgn(self.state.hwnd.get(), region, false) == 0 {
-                let _ = DeleteObject(region);
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Expanded panels keep room for the outer shadow and edge fillets.
-    pub fn set_input_region(&self, rect: RectF) {
-        let scale = self.state.scale.get().max(0.5);
-        let (pw, ph) = self.physical_size();
-        let pad = 20.0;
-        let left = ((rect.x - pad) * scale).floor().clamp(0.0, pw as f32) as i32;
-        let top = ((rect.y - pad) * scale).floor().clamp(0.0, ph as f32) as i32;
-        let right = ((rect.x + rect.w + pad) * scale)
-            .ceil()
-            .clamp(0.0, pw as f32) as i32;
-        let bottom = ((rect.y + rect.h + pad) * scale)
-            .ceil()
-            .clamp(0.0, ph as f32) as i32;
-        unsafe {
-            let rgn = CreateRectRgn(left, top, right.max(left + 1), bottom.max(top + 1));
-            if !rgn.is_invalid() {
-                // SetWindowRgn takes ownership of `rgn` on success.
-                if SetWindowRgn(self.state.hwnd.get(), rgn, false) == 0 {
-                    let _ = DeleteObject(rgn);
-                }
-            }
-        }
-    }
-
-    /// Clears any OS-level input region restriction (used briefly during active dragging).
-    pub fn clear_input_region(&self) {
-        unsafe {
-            let _ = SetWindowRgn(self.state.hwnd.get(), None, false);
         }
     }
 
@@ -738,44 +686,9 @@ impl IslandWindow {
         }
     }
 
-    pub fn set_passthrough(&self, on: bool) {
-        self.state.passthrough.set(on);
-        self.update_transparency();
-    }
-
-    /// Temporary pass-through while the window has no native contour.
-    pub fn set_click_through(&self, on: bool) {
-        if self.state.click_through.replace(on) != on {
-            self.update_transparency();
-        }
-    }
-
-    fn update_transparency(&self) {
-        let on = self.state.passthrough.get() || self.state.click_through.get();
-        let hwnd = self.state.hwnd.get();
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let bit = WS_EX_TRANSPARENT.0 as isize;
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                if on { style | bit } else { style & !bit },
-            );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
-
     pub fn set_exclude_from_capture(&self, on: bool) -> bool {
         let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-        unsafe { SetWindowDisplayAffinity(self.state.hwnd.get(), affinity) }.is_ok()
+        unsafe { SetWindowDisplayAffinity(self.visual_handle(), affinity) }.is_ok()
     }
 
     pub fn primary_monitor_work_rect() -> RectF {
@@ -1105,6 +1018,13 @@ unsafe extern "system" fn window_proc(
             bound.ptMinTrackSize.y = (540.0 * dpi).round() as i32;
             return LRESULT(0);
         }
+        WM_WINDOWPOSCHANGED if !state.visual.get().is_invalid() => {
+            let pos = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+            if !pos.flags.contains(SWP_NOMOVE | SWP_NOSIZE) {
+                island_surface::sync_bounds(state.visual.get(), pos);
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
         WM_SIZE if state.panel => WinEvent::Resized,
         WM_IME_STARTCOMPOSITION if state.panel || state.text_focus.get() => {
             if let Some((px, py)) = state.ime_pos.get() {
@@ -1193,9 +1113,9 @@ unsafe extern "system" fn window_proc(
         {
             WinEvent::SaveShortcut
         }
-        WM_NCHITTEST => {
+        WM_NCHITTEST if state.panel => {
             let mut client = message_point(lparam);
-            if state.panel && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
+            if unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
                 let mut rect = RECT::default();
                 if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
                     let margin = (6.0 * state.scale.get()).round() as i32;
@@ -1221,21 +1141,8 @@ unsafe extern "system" fn window_proc(
                     };
                     return LRESULT(code as isize);
                 }
-                return LRESULT(HTCLIENT as isize);
             }
-            // The cursor may have entered the glass since the last render.
-            // Trust this message's coordinates over temporary margin pass-through,
-            // but always honor the user's explicit pass-through setting.
-            let cb = state.hit_test.borrow().clone();
-            let hit = !state.passthrough.get()
-                && unsafe { ScreenToClient(hwnd, &mut client) }.as_bool()
-                && cb.map_or(!state.click_through.get(), |cb| {
-                    catch_unwind(AssertUnwindSafe(|| {
-                        cb(physical_to_logical(client.x, client.y, state.scale.get()))
-                    }))
-                    .unwrap_or(false)
-                });
-            return LRESULT((if hit { HTCLIENT as i32 } else { HTTRANSPARENT }) as isize);
+            return LRESULT(HTCLIENT as isize);
         }
         WM_MOUSEACTIVATE if !state.panel && !state.text_focus.get() => {
             return LRESULT(MA_NOACTIVATE as isize);
@@ -1636,13 +1543,15 @@ mod tests {
 
     #[test]
     fn mini_region_excludes_the_shadow_and_round_corners_on_all_edges() {
-        use windows::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion};
+        use windows::Win32::Graphics::Gdi::{
+            CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion,
+        };
         use wisland_core::shape::Edge;
         use wisland_core::state::{IslandGeometry, MINI_DEPTH, MINI_LENGTH};
 
         let _dpi = PhysicalDpiContext::enter();
         for layered in [false, true] {
-            let window = IslandWindow::create(180., 180., "mini region", false, layered).unwrap();
+            let window = IslandWindow::new_island(180., 180., "mini region", !layered).unwrap();
             let scale = window.dpi_scale();
             for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
                 let (w, h) = if edge.is_horizontal() {
@@ -1657,7 +1566,7 @@ mod tests {
                     h: 180.,
                 };
                 let geom = IslandGeometry::new(bounds, edge, 0.5, w, h);
-                assert!(window.set_compact_region(&geom.build_paths().body));
+                window.set_input_region(geom.build_paths()).unwrap();
                 unsafe {
                     let rgn = CreateRectRgn(0, 0, 0, 0);
                     let kind = GetWindowRgn(window.state.hwnd.get(), rgn);
@@ -1691,44 +1600,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn fresh_hit_test_can_enter_glass_between_cursor_samples() {
-        let window = IslandWindow::new(120., 40., "rapid entry").unwrap();
-        let hwnd = window.state.hwnd.get();
-        let hit = |x| unsafe {
-            let mut pt = POINT { x, y: 10 };
-            assert!(ClientToScreen(hwnd, &mut pt).as_bool());
-            let coords = (pt.y << 16) | (pt.x & 0xffff);
-            SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(coords as isize)).0 as i32
-        };
-        window.set_click_through(true);
-        assert_eq!(hit(30), HTTRANSPARENT as i32);
-        window.set_hit_test(Arc::new(|pt| pt.x >= 5.));
-        assert_eq!(hit(0), HTTRANSPARENT as i32);
-        assert_eq!(hit(30), HTCLIENT as i32);
-        window.set_passthrough(true);
-        assert_eq!(hit(30), HTTRANSPARENT as i32);
-    }
-
-    #[test]
-    fn click_through_toggles_transparency_without_clearing_passthrough() {
-        let window = IslandWindow::new(120., 40., "click through").unwrap();
-        let transparent = || unsafe {
-            GetWindowLongPtrW(window.state.hwnd.get(), GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0
-                != 0
-        };
-        assert!(!transparent());
-        window.set_click_through(true);
-        assert!(transparent());
-        window.set_click_through(false);
-        assert!(!transparent());
-        window.set_passthrough(true);
-        window.set_click_through(false);
-        assert!(transparent(), "passthrough must stay fully transparent");
-        window.set_passthrough(false);
-        assert!(!transparent());
     }
 
     #[test]

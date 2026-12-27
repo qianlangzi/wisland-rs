@@ -1,6 +1,4 @@
-use crate::config_sync::{
-    InputRegion, body_bounds, clear_unread_kind, save_tab_order, sync_clipboard_views,
-};
+use crate::config_sync::{body_bounds, clear_unread_kind, save_tab_order, sync_clipboard_views};
 use crate::home_state;
 use crate::input::{PointerPress, TabDragState, page_content_height};
 use crate::knowledge_capture::CaptureRequest;
@@ -11,7 +9,7 @@ use crate::workers::{AsyncMsg, ControlCommand, MediaCommand, PageWake};
 use chrono::Local;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -241,15 +239,6 @@ fn compact_cycle_supports_custom_items_and_per_view_durations() {
     assert_eq!(fixed, Monitor);
 }
 
-// Allow a small grab margin during snap-back, when the bridge and drip
-// extend outside the body and the anchored window region has been removed.
-pub(crate) fn accepts_pointer(geom: &IslandGeometry, point: PointF) -> bool {
-    let rect = geom.body_rect();
-    let dx = (point.x - rect.center().x).abs() - rect.w * 0.5;
-    let dy = (point.y - rect.center().y).abs() - rect.h * 0.5;
-    (dx <= 4. && dy <= 4.) || geom.hit_test(point)
-}
-
 pub(crate) fn compact_pressure(
     geom: &IslandGeometry,
     cursor: Option<PointF>,
@@ -282,45 +271,6 @@ fn pressure_tracks_pointer_depth_without_feeding_back_the_squashed_size() {
     assert_eq!(compact_pressure(&geom, Some(center), false), hover);
     geom.begin_drag();
     assert_eq!(geom.poke.x, 0.);
-}
-
-#[test]
-fn only_the_visible_contour_blocks_clicks_to_other_apps() {
-    use wisland_core::shape::Edge;
-    let bounds = RectF {
-        x: 0.,
-        y: 0.,
-        w: 900.,
-        h: 680.,
-    };
-    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-        let (w, h) = if edge.is_horizontal() {
-            (160., 36.)
-        } else {
-            (50., 100.)
-        };
-        let geom = IslandGeometry::new(bounds, edge, 0.5, w, h);
-        let body = crate::config_sync::body_bounds(&geom);
-        let c = body.center();
-        assert!(accepts_pointer(&geom, c), "{edge:?}");
-        // Inside the old padded rectangle, but clearly outside the glass.
-        let (outside, near) = if edge.is_horizontal() {
-            (
-                PointF::new(body.x + body.w + 16., c.y),
-                PointF::new(body.x + body.w + 3., c.y),
-            )
-        } else {
-            (
-                PointF::new(c.x, body.y + body.h + 16.),
-                PointF::new(c.x, body.y + body.h + 3.),
-            )
-        };
-        assert!(!accepts_pointer(&geom, outside), "{edge:?}");
-        assert!(
-            accepts_pointer(&geom, near),
-            "{edge:?} keeps a small grab margin"
-        );
-    }
 }
 
 pub(crate) enum ActiveSlider {
@@ -519,9 +469,7 @@ pub(crate) struct AppState<'a> {
     pub(crate) body_preview: Vec<String>,
     pub(crate) launcher_icons_pending: bool,
     pub(crate) geom: IslandGeometry,
-    pub(crate) hit_geom: Arc<Mutex<IslandGeometry>>,
     pub(crate) hotkeys: HotkeyManager,
-    pub(crate) last_input_rgn: InputRegion,
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) tx: mpsc::UnboundedSender<AsyncMsg>,
     pub(crate) rx: mpsc::UnboundedReceiver<AsyncMsg>,

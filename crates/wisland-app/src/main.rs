@@ -41,7 +41,7 @@ mod workers;
 use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -238,17 +238,13 @@ fn main() {
         GpuPreference::Auto
     };
     let mut create = |composition: bool| -> Result<_, Box<dyn std::error::Error>> {
-        let window = if composition {
-            IslandWindow::new(win_w, win_h, &window_title)?
-        } else {
-            IslandWindow::new_layered(win_w, win_h, &window_title, false)?
-        };
+        let window = IslandWindow::new_island(win_w, win_h, &window_title, composition)?;
         window.set_keep_on_top(isl_cfg.keep_on_top);
         window.set_passthrough(isl_cfg.passthrough);
         placement.position_window(&window, PointF::new(initial_x, initial_y), win_w, win_h);
         let (w, h) = window.physical_size();
         let (host, renderer) = if composition {
-            let host = DirectCompositionHost::new(window.hwnd())?;
+            let host = DirectCompositionHost::new(window.visual_hwnd())?;
             let expanded = isl_cfg.expand_mode == "always";
             let (w, h) = if expanded {
                 (w, h)
@@ -268,7 +264,7 @@ fn main() {
             (Some(surface), renderer)
         } else {
             let renderer =
-                LiquidGlassRenderer::new_layered(window.hwnd(), w, h, &isl_cfg.font_family)?;
+                LiquidGlassRenderer::new_layered(window.visual_hwnd(), w, h, &isl_cfg.font_family)?;
             (None, renderer)
         };
         Ok((window, host, renderer))
@@ -359,14 +355,6 @@ fn main() {
         geom.set_expanded(true, page_content_height(&expanded) * scale);
     }
 
-    let hit_geom = Arc::new(Mutex::new(placement.to_client(&geom)));
-    {
-        let hit_geom = Arc::clone(&hit_geom);
-        window.set_hit_test(Arc::new(move |pt: PointF| {
-            hit_geom.lock().map(|g| g.hit_test(pt)).unwrap_or(false)
-        }));
-    }
-
     let mut hotkeys = HotkeyManager::default();
     if let Some(spec) = config.get_str("hotkeys.toggle") {
         let _ = hotkeys.register(window.hwnd(), HOTKEY_TOGGLE_ID, spec);
@@ -392,14 +380,6 @@ fn main() {
     let initial_geometry = placement.to_client(&geom);
     let paths = initial_geometry.build_paths();
     let initial_body = body_bounds(&initial_geometry);
-    let mut last_input_rgn = config_sync::InputRegion::default();
-    last_input_rgn.sync(
-        &window,
-        &initial_geometry,
-        &paths,
-        renderer.is_layered(),
-        false,
-    );
     let first_frame = GlassFrame {
         viewport_logical: (win_w, win_h),
         dpi_scale: dpi,
@@ -423,6 +403,9 @@ fn main() {
         renderer.render_frame(&first_frame)
     }
     .expect("first frame render failed");
+    window
+        .set_input_region(paths)
+        .expect("initial island input region");
     window.show();
 
     let cold_start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
@@ -687,9 +670,7 @@ fn main() {
         body_preview,
         launcher_icons_pending,
         geom,
-        hit_geom,
         hotkeys,
-        last_input_rgn,
         rt,
         tx,
         rx,

@@ -68,7 +68,7 @@ pub use text_dialog::{
 };
 pub use tray::{TrayIcon, TrayMenuItem};
 pub use window::{
-    HitTestFn, IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,
+    IslandInstance, IslandWindow, MouseButton, WinEvent, attach_parent_console,
     enable_per_monitor_dpi, process_working_set_mb,
 };
 
@@ -135,6 +135,8 @@ pub enum Win32Error {
     Windows(#[from] windows::core::Error),
     #[error("window dimensions must be positive, finite, and fit in physical pixels")]
     InvalidWindowSize,
+    #[error("failed to apply the island input region")]
+    InputRegion,
     #[error("a tray icon is already attached to this window")]
     TrayIconAlreadyAttached,
     #[error("Shell_NotifyIconW could not add the tray icon")]
