@@ -614,6 +614,8 @@ pub(crate) struct AppState<'a> {
     pub(crate) media_timeline: home_state::MediaTimeline,
     pub(crate) profiler: crate::frame_render::ProfileSampler,
     pub(crate) plugins: crate::plugins::PluginManager,
+    pub(crate) sounds: crate::audio::AudioService,
+    pub(crate) visible_plugin: Option<&'static str>,
 }
 
 impl AppState<'_> {
@@ -648,6 +650,12 @@ impl AppState<'_> {
     ) {
         for (plugin_id, effect) in effects {
             match effect {
+                wisland_sdk::PluginEffect::Audio(request) => {
+                    if self.geom.expanded && self.expanded.active_tab == PageKey::Plugin(plugin_id)
+                    {
+                        self.sounds.request(plugin_id, request, &self.config);
+                    }
+                }
                 wisland_sdk::PluginEffect::NotifyBanner {
                     title,
                     detail,
@@ -822,12 +830,6 @@ impl AppState<'_> {
             self.expanded.home.cover_hover = 0.;
             self.expanded.retarget_nav(prev, self.geom.w.x);
             self.previous_tab = next;
-            if let PageKey::Plugin(old_id) = prev {
-                self.handle_plugin_event(old_id, wisland_sdk::PluginEvent::Deactivate, now);
-            }
-            if let PageKey::Plugin(new_id) = next {
-                self.handle_plugin_event(new_id, wisland_sdk::PluginEvent::Activate, now);
-            }
             self.plugins.sync_active_view(&mut self.expanded);
             self.nav_spring
                 .snap(if self.geom.motion_mode == MotionMode::Quiet {
@@ -847,6 +849,21 @@ impl AppState<'_> {
             } else {
                 None
             };
+            if self.visible_plugin != active_plugin {
+                if let Some(id) = self.visible_plugin.take() {
+                    self.sounds.cancel(id);
+                    self.handle_plugin_event(id, wisland_sdk::PluginEvent::Deactivate, now);
+                }
+                self.visible_plugin = active_plugin;
+                if let Some(id) = active_plugin {
+                    self.handle_plugin_event(id, wisland_sdk::PluginEvent::Activate, now);
+                }
+            }
+            if let Some((id, ok)) = self.sounds.poll()
+                && Some(id) == active_plugin
+            {
+                self.handle_plugin_event(id, wisland_sdk::PluginEvent::AudioEnded { ok }, now);
+            }
             let now_secs = now.duration_since(self.t_start).as_secs_f64();
             let (plugin_dirty, plugin_effects) =
                 self.plugins

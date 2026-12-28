@@ -112,6 +112,9 @@ const LOOK: &[Field] = &[
     ),
     ("island.exclude_from_capture", "防截屏", Bool),
     ("island.blur_fps", "背景刷新率（帧/秒）", Integer(2, 30)),
+    ("audio.click_enabled", "主界面点击音效", Bool),
+    ("audio.click_volume", "点击音量（%）", Integer(0, 100)),
+    ("audio.plugin_volume", "插件音量（%）", Integer(0, 100)),
     (
         "island.expand_mode",
         "展开方式",
@@ -832,6 +835,7 @@ fn section_heading(key: &str) -> Option<&'static str> {
     Some(match key {
         "island.edge" => "位置与屏幕",
         "island.theme" => "主题与效果",
+        "audio.click_enabled" => "声音反馈",
         "island.expand_mode" => "展开与收起",
         "island.compact_view" => "收起态",
         "island.pet_pack" => "小形象",
@@ -892,6 +896,9 @@ fn description(key: &str) -> &'static str {
         "island.font_family" => "更改灵动岛字体，可预览或手动填写本机字体名称。",
         "island.font_color" => "更改灵动岛文字颜色。默认黑色在深色主题下自动反白。",
         "island.blur_fps" => "背景变化的采样频率。",
+        "audio.click_enabled" => "单击灵动岛和切换标签时播放轻提示音。插件内容区保持安静。",
+        "audio.click_volume" => "只控制界面点击声，0 为静音。",
+        "audio.plugin_volume" => "设置插件播放音量的上限，不改变系统音量。",
         "island.expand_mode" => "悬停展开、常驻展开或保持收起。",
         "island.hover_expand" => "关闭后可以单击胶囊展开。",
         "island.compact_view" => "滚轮可以在时间天气、小形象、音乐和系统监控之间切换。",

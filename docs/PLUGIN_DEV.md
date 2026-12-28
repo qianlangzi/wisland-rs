@@ -66,3 +66,23 @@
 ```powershell
 cargo test --locked -p wisland-app --bin wisland-app bundled_counter_install_click_reload_and_uninstall
 ```
+
+## 通用音频服务
+
+主界面和插件共用 Windows 输出设备。可以在「设置 → 外观与个性化 → 声音反馈」关闭点击声、调整点击音量或插件音量上限。插件内容区不自动插入点击声。
+
+仅在插件标签展开并可见时发起播放。Rhai 在事件或计时回调里调用下列函数。Rust 插件可以用 `ctx.emit(PluginEffect::Audio(request))` 发送 `AudioRequest`。
+
+| Rhai 函数 | 行为 |
+| --- | --- |
+| `play_sound("click")` | 播放内置提示音，可选 click、expand、success。 |
+| `play_audio("alert.wav")` | 播放本插件目录顶层的 WAV 或 MP3。限 8 MiB、30 秒、单声道或双声道、8–96 kHz。拒绝子目录、绝对路径和目录外链接。 |
+| `play_note(69, 500)` | 播放单音，参数为 MIDI 音号和持续毫秒数。 |
+| `play_chord([60,64,67], 600)` | 同时播放 1–8 个音。 |
+| `play_sequence([60,[60,64,67]], 500, 120, "soft")` | 依次播放单音或和弦，参数为步骤数组、每步时长、步间静音毫秒数和音色（pure 或 soft）。 |
+| `set_volume(0.7)` | 设置本插件的相对音量（0.0–1.0），与全局插件音量相乘。重载后需要重新设置。 |
+| `stop_audio()` | 停止本插件播放。 |
+
+每次回调只保留最后一条播放或停止请求及最后一次音量调整。新播放替换上一段，连续内容请合并到一个序列中。每段最多 32 步、30 秒，MIDI 音号 0–127，每步 30–5000 毫秒，间隔 0–3000 毫秒。
+
+自然结束或播放失败时，Rhai 收到 `ev.type == "audio_end"`，`ev.ok` 为布尔值。Rust 对应 `PluginEvent::AudioEnded { ok }`。停止、替换、切换标签、收起、重载及卸载会取消原播放，不发送旧播放的完成事件。请在 `deactivate` 中清理本插件的计时和播放标记。

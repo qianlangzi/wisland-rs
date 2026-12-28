@@ -755,6 +755,7 @@ impl AppState<'_> {
                         let path = PathBuf::from(selected);
                         match self.plugins.install_external(&path, now_secs, &self.config) {
                             Ok((meta, effects)) => {
+                                self.sounds.forget(meta.id);
                                 self.expanded.plugin_tabs = self.plugins.tab_infos();
                                 sync_tabs(&self.config, &mut self.expanded);
                                 self.plugins.sync_active_view(&mut self.expanded);
@@ -797,6 +798,7 @@ impl AppState<'_> {
                             let target_name = target.name.clone();
                             match self.plugins.uninstall_external(target_id) {
                                 Ok(()) => {
+                                    self.sounds.forget(target_id);
                                     self.expanded.plugin_tabs = self.plugins.tab_infos();
                                     sync_tabs(&self.config, &mut self.expanded);
                                     self.plugins.sync_active_view(&mut self.expanded);
@@ -817,6 +819,9 @@ impl AppState<'_> {
                 }
                 PanelAction::ReloadPlugins => {
                     let now_secs = now.duration_since(self.t_start).as_secs_f64();
+                    for meta in self.plugins.external_metas() {
+                        self.sounds.forget(meta.id);
+                    }
                     let (count, effects) = self.plugins.reload_external(now_secs, &self.config);
                     self.expanded.plugin_tabs = self.plugins.tab_infos();
                     sync_tabs(&self.config, &mut self.expanded);
