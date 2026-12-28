@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod backdrop;
 mod bilibili_bridge;
 mod composition;
@@ -812,6 +813,8 @@ fn main() {
         media_timeline,
         profiler,
         plugins,
+        sounds: audio::AudioService::new(),
+        visible_plugin: None,
     };
     let mut app = app;
     if !init_plugin_effects.is_empty() {

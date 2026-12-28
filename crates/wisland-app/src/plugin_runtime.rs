@@ -189,6 +189,32 @@ impl RhaiPlugin {
                 self.cached_view = error_view(&format!("view() 运行错误：{err}"));
             }
         }
+        // Building a view is not a user action. Do not defer playback to another callback.
+        if let Ok(mut effects) = self.effects_buf.lock() {
+            effects.retain(|effect| !matches!(effect, PluginEffect::Audio(_)));
+        }
+    }
+}
+
+// serde_json's arbitrary_precision feature serializes numbers as special maps.
+// Convert JSON values directly so persisted slider values and counters remain numeric.
+fn config_dynamic(value: &serde_json::Value) -> Dynamic {
+    use serde_json::Value;
+    match value {
+        Value::Null => Dynamic::UNIT,
+        Value::Bool(b) => (*b).into(),
+        Value::String(s) => s.clone().into(),
+        Value::Number(n) => n
+            .as_i64()
+            .map(Dynamic::from)
+            .or_else(|| n.as_f64().map(Dynamic::from))
+            .unwrap_or(Dynamic::UNIT),
+        Value::Array(a) => Dynamic::from_array(a.iter().map(config_dynamic).collect()),
+        Value::Object(m) => Dynamic::from_map(
+            m.iter()
+                .map(|(key, item)| (key.clone().into(), config_dynamic(item)))
+                .collect(),
+        ),
     }
 }
 
@@ -199,7 +225,7 @@ impl IslandPlugin for RhaiPlugin {
 
     fn init(&mut self, ctx: &mut PluginContext<'_>) {
         if self.has_init {
-            let cfg_dyn = rhai::serde::to_dynamic(ctx.config).unwrap_or(Dynamic::UNIT);
+            let cfg_dyn = config_dynamic(ctx.config);
             let mut scope = Scope::new();
             match self.engine.call_fn::<Dynamic>(
                 &mut scope,
@@ -273,6 +299,10 @@ impl IslandPlugin for RhaiPlugin {
                 ev_map.insert("type".into(), Dynamic::from("scroll"));
                 ev_map.insert("delta".into(), Dynamic::from(delta as f64));
             }
+            PluginEvent::AudioEnded { ok } => {
+                ev_map.insert("type".into(), Dynamic::from("audio_end"));
+                ev_map.insert("ok".into(), Dynamic::from(ok));
+            }
             PluginEvent::Activate => {
                 ev_map.insert("type".into(), Dynamic::from("activate"));
             }
@@ -321,7 +351,10 @@ pub(crate) fn scan_external_plugins(dir: &Path) -> Vec<RhaiPlugin> {
     let mut out = Vec::new();
     for path in dirs {
         match RhaiPlugin::load_from_dir(&path) {
-            Ok(plugin) => out.push(plugin),
+            Ok(plugin) => {
+                tracing::info!(plugin = plugin.meta.id, "loaded external plugin");
+                out.push(plugin);
+            }
             Err(err) => {
                 tracing::warn!(path = %path.display(), %err, "skipped invalid external plugin");
             }
@@ -403,6 +436,19 @@ fn build_engine(effects_buf: Arc<Mutex<Vec<PluginEffect>>>) -> Engine {
     engine.set_max_string_size(32 * 1024);
     engine.set_max_array_size(512);
     engine.set_max_map_size(256);
+
+    let audio_effects = Arc::clone(&effects_buf);
+    crate::audio::register(&mut engine, move |request| {
+        if let Ok(mut buffer) = audio_effects.lock() {
+            // Each callback needs only its last volume and playback commands.
+            let volume = matches!(request, wisland_sdk::AudioRequest::Volume(_));
+            buffer.retain(|e| {
+                !matches!(e, PluginEffect::Audio(r)
+                if matches!(r, wisland_sdk::AudioRequest::Volume(_)) == volume)
+            });
+            buffer.push(PluginEffect::Audio(request));
+        }
+    });
 
     // Host side-effect functions
     let eff = Arc::clone(&effects_buf);
@@ -738,6 +784,43 @@ fn parse_children(map: &Map) -> Result<Vec<UiNode>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_api_uses_scoped_effects_and_numeric_config() {
+        use wisland_sdk::AudioRequest;
+        let effects = Arc::new(Mutex::new(Vec::new()));
+        let engine = build_engine(effects.clone());
+        let config = config_dynamic(&serde_json::json!({"gain":0.4,"notes":[60,64,67]}));
+        let mut scope = Scope::new();
+        scope.push_dynamic("cfg", config);
+        engine
+            .run_with_scope(
+                &mut scope,
+                r#"
+            set_volume(cfg.gain);
+            play_note(60, 500);
+            play_sequence([69, cfg.notes], 420, 110, "soft");
+        "#,
+            )
+            .unwrap();
+        assert_eq!(
+            *effects.lock().unwrap(),
+            vec![
+                PluginEffect::Audio(AudioRequest::Volume(0.4)),
+                PluginEffect::Audio(AudioRequest::Sequence {
+                    steps: vec![vec![69], vec![60, 64, 67]],
+                    duration_ms: 420,
+                    gap_ms: 110,
+                    timbre: "soft".into()
+                })
+            ]
+        );
+        engine.run(r#"play_chord([60,64,67],400);play_audio("alert.wav");play_sound("click");stop_audio();"#).unwrap();
+        assert_eq!(
+            effects.lock().unwrap().last(),
+            Some(&PluginEffect::Audio(AudioRequest::Stop))
+        );
+    }
 
     #[test]
     fn install_run_and_uninstall_rhai_plugin_end_to_end() {

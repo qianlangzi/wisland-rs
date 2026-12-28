@@ -78,6 +78,8 @@ impl From<PluginMeta> for PluginTabInfo {
 /// User interaction or lifecycle event delivered to a plugin.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginEvent {
+    /// Current playback completed, or failed to start. Cancelled clips produce no event.
+    AudioEnded { ok: bool },
     /// User clicked a [`crate::UiNode::Button`] or [`crate::UiNode::Toggle`].
     Click { id: String },
     /// User clicked or dragged a [`crate::UiNode::Slider`] (`value` in `0.0..=1.0`).
@@ -90,9 +92,25 @@ pub enum PluginEvent {
     Deactivate,
 }
 
+/// Audio requests are scoped to the visible plugin, with durations in milliseconds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AudioRequest {
+    Sound(String),
+    File(String),
+    Sequence {
+        steps: Vec<Vec<u8>>,
+        duration_ms: u32,
+        gap_ms: u32,
+        timbre: String,
+    },
+    Volume(f32),
+    Stop,
+}
+
 /// Side-effect a plugin can request from the Wisland host without touching Win32 or the island body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginEffect {
+    Audio(AudioRequest),
     /// Show an activity banner in the compact island (with subtle breathing glow).
     NotifyBanner {
         title: String,
@@ -100,7 +118,10 @@ pub enum PluginEffect {
         duration_ms: u64,
     },
     /// Show a native Wisland desktop toast popup.
-    DesktopPopup { title: String, body: String },
+    DesktopPopup {
+        title: String,
+        body: String,
+    },
     /// Copy plain text into the Windows clipboard.
     CopyToClipboard(String),
     /// Open a web URL in the user's default browser.

@@ -1093,6 +1093,13 @@ impl AppState<'_> {
                         continue;
                     }
                     if let Some(drag) = self.tab_drag.take() {
+                        if !drag.active
+                            && self.pointer_press.as_ref().is_some_and(|p| {
+                                p.is_click(screen, IslandWindow::foreground_window())
+                            })
+                        {
+                            self.sounds.click(&self.config);
+                        }
                         // The pressed tab has already been selected. During its spring,
                         // a different tab can move beneath the same screen coordinate.
                         self.pointer_press = None;
@@ -1168,6 +1175,15 @@ impl AppState<'_> {
                     } else {
                         logical
                     };
+                    // Let plugins control their own click feedback. Sliders and drags already returned.
+                    if press.is_click(screen, foreground)
+                        && (!self.geom.expanded
+                            || !matches!(self.expanded.active_tab, PageKey::Plugin(_))
+                            || layout_expanded_hit_zones(body_bounds(&local), &self.expanded)
+                                .hit_settings(logical))
+                    {
+                        self.sounds.click(&self.config);
+                    }
                     let release = if self.minimized_for_maximize
                         && !self.show_normal_compact
                         && !self.geom.expanded

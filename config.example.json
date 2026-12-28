@@ -1,4 +1,9 @@
 {
+  "audio": {
+    "click_enabled": true,
+    "click_volume": 25,
+    "plugin_volume": 65
+  },
   "island": {
     "edge": "top",
     "pos": 0.5,
